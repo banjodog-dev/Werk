@@ -67,28 +67,82 @@ enum WorkoutService {
 
     // MARK: - Scheduling
 
-    /// The next (week, dayIndex) to train, derived from completed-session count — a simple linear
-    /// schedule that suits a single user training in programme order.
+    /// The next (week, dayIndex) to train, derived from *resolved* (completed OR skipped) session
+    /// count. Schedule follows training order, not the calendar — missed days never drop a
+    /// session, they just shift everything later, and an explicit skip advances past one.
     static func nextUp(for programme: Programme, context: ModelContext) -> (week: Int, dayIndex: Int) {
         let id = programme.uuid
-        var descriptor = FetchDescriptor<WorkoutSession>(
-            predicate: #Predicate { $0.programmeID == id && $0.isComplete }
+        let descriptor = FetchDescriptor<WorkoutSession>(
+            predicate: #Predicate { $0.programmeID == id && ($0.isComplete || $0.isSkipped) }
         )
-        descriptor.sortBy = [SortDescriptor(\.date)]
-        let completed = (try? context.fetch(descriptor))?.count ?? 0
+        let resolved = (try? context.fetch(descriptor))?.count ?? 0
         let perWeek = max(1, programme.daysPerWeek)
-        return (week: completed / perWeek + 1, dayIndex: completed % perWeek)
+        return (week: resolved / perWeek + 1, dayIndex: resolved % perWeek)
     }
 
     /// Find or create the session for a (week, dayIndex). Reuses an in-progress one if present.
+    /// When a fresh session is built after a layoff, applies a gap-aware re-entry first.
     static func session(for programme: Programme, week: Int, dayIndex: Int, context: ModelContext) -> WorkoutSession? {
         guard let day = programme.sortedDays.first(where: { $0.dayIndex == dayIndex }) else { return nil }
         let id = programme.uuid
         let descriptor = FetchDescriptor<WorkoutSession>(
-            predicate: #Predicate { $0.programmeID == id && $0.week == week && $0.dayIndex == dayIndex && !$0.isComplete }
+            predicate: #Predicate { $0.programmeID == id && $0.week == week && $0.dayIndex == dayIndex && !$0.isComplete && !$0.isSkipped }
         )
         if let existing = try? context.fetch(descriptor).first { return existing }
-        return build(day: day, programme: programme, week: week, context: context)
+
+        let reentry = applyReentryIfNeeded(programme: programme, context: context)
+        let session = build(day: day, programme: programme, week: week, context: context)
+        if reentry.applied {
+            session.isReentry = true
+            session.reentryGapDays = reentry.gapDays
+            session.reentryPercent = reentry.percent
+            try? context.save()
+        }
+        return session
+    }
+
+    /// Skip the current session: advance the sequence without logging or progressing any lifts.
+    static func skip(_ session: WorkoutSession, context: ModelContext) {
+        session.isSkipped = true
+        try? context.save()
+    }
+
+    // MARK: - Gap-aware re-entry
+
+    /// If enough days have passed since the last *completed* session, reduce every lift's working
+    /// load (tiered by gap length) and reset rep targets so you re-acclimate and climb back. Runs
+    /// at most once per gap — a later skip won't re-trigger it.
+    private static func applyReentryIfNeeded(programme: Programme, context: ModelContext) -> (applied: Bool, gapDays: Int, percent: Int) {
+        let id = programme.uuid
+        var d = FetchDescriptor<WorkoutSession>(predicate: #Predicate { $0.programmeID == id && $0.isComplete })
+        d.sortBy = [SortDescriptor(\.date, order: .reverse)]
+        d.fetchLimit = 1
+        guard let lastDone = (try? context.fetch(d))?.first?.date else { return (false, 0, 0) }
+
+        let gapDays = Calendar.current.dateComponents([.day], from: lastDone, to: Date()).day ?? 0
+        guard gapDays >= programme.reentryGapDays else { return (false, 0, 0) }
+        if let ref = programme.lastReentryReferenceDate, ref == lastDone { return (false, 0, 0) }
+
+        let mult = reentryMultiplier(gapDays: gapDays)
+        for day in programme.sortedDays {
+            for p in day.sortedPrescriptions where p.currentLoad > 0 {
+                p.currentLoad = Estimators.round(p.currentLoad * mult, to: p.loadIncrement)
+                p.blockStartLoad = Estimators.round(p.blockStartLoad * mult, to: p.loadIncrement)
+                p.currentRepTarget = p.repMin
+            }
+        }
+        programme.lastReentryReferenceDate = lastDone
+        try? context.save()
+        return (true, gapDays, Int(((1 - mult) * 100).rounded()))
+    }
+
+    /// Longer layoffs warrant a bigger back-off.
+    private static func reentryMultiplier(gapDays: Int) -> Double {
+        switch gapDays {
+        case 35...: return 0.80
+        case 21...: return 0.85
+        default:    return 0.90
+        }
     }
 
     /// Build a fresh session from current prescription state, applying the week's block position.

@@ -43,6 +43,16 @@ enum DebugSeed {
             }
             WorkoutService.complete(session, programme: programme, context: context)
         }
+
+        // `--gap`: backdate completed sessions to simulate returning from a trip (triggers re-entry).
+        if ProcessInfo.processInfo.arguments.contains("--gap") {
+            let id = programme.uuid
+            let completed = (try? context.fetch(
+                FetchDescriptor<WorkoutSession>(predicate: #Predicate { $0.programmeID == id && $0.isComplete })
+            )) ?? []
+            for s in completed { s.date = Date().addingTimeInterval(-15 * 86_400) }
+            try? context.save()
+        }
     }
 }
 #endif

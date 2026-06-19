@@ -96,6 +96,49 @@ final class IntegrationTests: XCTestCase {
         XCTAssertTrue(working.allSatisfy { $0.exerciseID == unwrapped.id }, "session rows now reference the swapped exercise")
     }
 
+    func testSkipAdvancesSequenceWithoutProgressing() throws {
+        let context = try makeContext()
+        let programme = WorkoutService.insert(ProgrammeFactory.make(input: input), into: context)
+        let firstPx = programme.sortedDays[0].sortedPrescriptions[0]
+        let loadBefore = firstPx.currentLoad
+
+        let session = try XCTUnwrap(WorkoutService.session(for: programme, week: 1, dayIndex: 0, context: context))
+        WorkoutService.skip(session, context: context)
+
+        XCTAssertTrue(session.isSkipped)
+        XCTAssertFalse(session.isComplete)
+        XCTAssertEqual(firstPx.currentLoad, loadBefore, accuracy: 0.001, "skipped lifts must not progress")
+        let next = WorkoutService.nextUp(for: programme, context: context)
+        XCTAssertEqual(next.dayIndex, 1, "sequence advances past the skipped day")
+        XCTAssertEqual(next.week, 1)
+    }
+
+    func testReentryReducesAllLoadsAfterLayoff() throws {
+        let context = try makeContext()
+        let programme = WorkoutService.insert(ProgrammeFactory.make(input: input), into: context)
+
+        // Complete week 1 day 0, then backdate it 15 days to simulate a trip.
+        let s0 = try XCTUnwrap(WorkoutService.session(for: programme, week: 1, dayIndex: 0, context: context))
+        for log in s0.sortedLogs where !log.isWarmup { log.actualReps = log.prescribedReps; log.completed = true }
+        WorkoutService.complete(s0, programme: programme, context: context)
+        s0.date = Date().addingTimeInterval(-15 * 86_400)
+        try context.save()
+
+        let day1Primary = programme.sortedDays[1].sortedPrescriptions[0]
+        let before = day1Primary.currentLoad
+
+        let next = WorkoutService.nextUp(for: programme, context: context)
+        let s1 = try XCTUnwrap(WorkoutService.session(for: programme, week: next.week, dayIndex: next.dayIndex, context: context))
+
+        XCTAssertTrue(s1.isReentry)
+        XCTAssertEqual(s1.reentryPercent, 10, "15 days off → ~10% lighter")
+        XCTAssertLessThan(day1Primary.currentLoad, before, "all lifts reduced for re-entry")
+
+        // Re-entry must not re-trigger on the very next build (same gap reference).
+        let s1Again = try XCTUnwrap(WorkoutService.session(for: programme, week: next.week, dayIndex: next.dayIndex, context: context))
+        XCTAssertEqual(s1Again.persistentModelID, s1.persistentModelID, "reuses the same session, no second reduction")
+    }
+
     func testDeloadBuildOmitsWarmups() throws {
         let context = try makeContext()
         let programme = WorkoutService.insert(ProgrammeFactory.make(input: input), into: context)

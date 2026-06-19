@@ -11,6 +11,10 @@ final class WorkoutSession {
     var dayName: String = ""
     var programmeID: String = ""    // PersistentIdentifier-free link by a stable UUID string
     var isComplete: Bool = false
+    var isSkipped: Bool = false      // advanced past without training (e.g. travel)
+    var isReentry: Bool = false      // first session back after a layoff — loads reduced
+    var reentryGapDays: Int = 0      // days off that triggered the re-entry (for display)
+    var reentryPercent: Int = 0      // how much lighter the re-entry is (for display)
     var sessionNotes: String = ""
 
     @Relationship(deleteRule: .cascade, inverse: \SetLog.session)

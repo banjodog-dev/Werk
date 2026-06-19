@@ -6,6 +6,7 @@ struct TodayView: View {
     @Environment(\.modelContext) private var context
     @State private var session: WorkoutSession?
     @State private var reloadToken = 0
+    @State private var showSkipConfirm = false
 
     var body: some View {
         NavigationStack {
@@ -23,6 +24,28 @@ struct TodayView: View {
                 }
             }
             .navigationTitle("Today")
+            .toolbar {
+                if session != nil {
+                    Menu {
+                        Button(role: .destructive) { showSkipConfirm = true } label: {
+                            Label("Skip this workout", systemImage: "forward.end")
+                        }
+                    } label: { Image(systemName: "ellipsis.circle") }
+                }
+            }
+            .confirmationDialog("Skip this workout?",
+                                isPresented: $showSkipConfirm, titleVisibility: .visible) {
+                Button("Skip workout", role: .destructive) {
+                    if let s = session {
+                        WorkoutService.skip(s, context: context)
+                        session = nil
+                        reloadToken += 1
+                    }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("It won't be logged and these lifts won't progress, but the programme moves on to the next session.")
+            }
             .task(id: reloadToken) { resolveSession() }
             .task {
                 #if DEBUG
@@ -86,6 +109,11 @@ private struct SessionView: View {
                 }
                 Text("\(session.dayName) · target \(Format.rir(Periodization.targetRIR(at: pos)))")
                     .font(.subheadline).foregroundStyle(.secondary)
+                if session.isReentry {
+                    Label("Back after \(session.reentryGapDays) days off — starting ~\(session.reentryPercent)% lighter to re-acclimate.",
+                          systemImage: "arrow.uturn.backward.circle")
+                        .font(.caption).foregroundStyle(.blue)
+                }
             }
 
             ForEach(orders, id: \.self) { order in

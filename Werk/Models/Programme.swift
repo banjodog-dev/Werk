@@ -11,6 +11,8 @@ final class Programme {
     var totalWeeks: Int = 12
     var accumulationWeeks: Int = 5   // progressive weeks before each deload
     var daysPerWeek: Int = 4
+    var reentryGapDays: Int = 10     // days off that trigger a lighter re-entry session
+    var lastReentryReferenceDate: Date? = nil  // last-completed date a re-entry has reacted to
     var unitsRaw: String = Units.kg.rawValue
     var startDate: Date = Date()
     var createdAt: Date = Date()
