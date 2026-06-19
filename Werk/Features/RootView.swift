@@ -1,0 +1,45 @@
+import SwiftUI
+import SwiftData
+
+/// Gates onboarding vs the main tabbed app based on whether an active programme exists.
+struct RootView: View {
+    @Environment(\.modelContext) private var context
+    @Query(filter: #Predicate<Programme> { $0.isActive }) private var activePrograms: [Programme]
+
+    var body: some View {
+        Group {
+            if let programme = activePrograms.first {
+                MainTabView(programme: programme)
+            } else {
+                OnboardingView()
+            }
+        }
+        #if DEBUG
+        .onAppear { DebugSeed.seedIfRequested(context: context, existing: activePrograms) }
+        #endif
+    }
+}
+
+struct MainTabView: View {
+    let programme: Programme
+    @State private var selection: Int = {
+        #if DEBUG
+        return DebugSeed.initialTab
+        #else
+        return 0
+        #endif
+    }()
+
+    var body: some View {
+        TabView(selection: $selection) {
+            TodayView(programme: programme)
+                .tabItem { Label("Today", systemImage: "figure.strengthtraining.traditional") }.tag(0)
+            ProgrammeView(programme: programme)
+                .tabItem { Label("Programme", systemImage: "calendar") }.tag(1)
+            HistoryView(programme: programme)
+                .tabItem { Label("Progress", systemImage: "chart.line.uptrend.xyaxis") }.tag(2)
+            SettingsView()
+                .tabItem { Label("Settings", systemImage: "gearshape") }.tag(3)
+        }
+    }
+}

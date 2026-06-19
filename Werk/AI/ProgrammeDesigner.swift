@@ -1,0 +1,147 @@
+import Foundation
+
+/// Decoded AI design: a split into days, each an ordered list of catalog exercises + roles.
+/// Deliberately minimal — the LLM chooses the *creative* structure; the deterministic engine
+/// supplies every number (sets/reps/RIR/special sets/loads/progression).
+struct AIDesign: Decodable {
+    struct Day: Decodable {
+        let name: String
+        let exercises: [Item]
+    }
+    struct Item: Decodable {
+        let exerciseID: String
+        let role: String   // primary | secondary | accessory | isolation
+    }
+    let title: String
+    let split: String
+    let days: [Day]
+}
+
+/// Produces a ProgrammeBlueprint, preferring Claude for exercise selection and falling back to
+/// the deterministic factory if there is no key, no network, or an invalid response.
+struct ProgrammeDesigner {
+    let catalog: ExerciseCatalog
+
+    init(catalog: ExerciseCatalog = .shared) { self.catalog = catalog }
+
+    enum Source { case ai, fallback(reason: String) }
+
+    func design(input: TrainingInput) async -> (ProgrammeBlueprint, Source) {
+        guard let key = KeychainStore.apiKey() else {
+            return (ProgrammeFactory.make(input: input, catalog: catalog), .fallback(reason: "No API key — using built-in best-practice template."))
+        }
+        do {
+            let design = try await requestDesign(input: input, key: key)
+            if let blueprint = map(design, input: input) {
+                return (blueprint, .ai)
+            }
+            return (ProgrammeFactory.make(input: input, catalog: catalog), .fallback(reason: "AI plan didn't validate — used built-in template."))
+        } catch {
+            return (ProgrammeFactory.make(input: input, catalog: catalog), .fallback(reason: "AI unavailable (\(error.localizedDescription)) — used built-in template."))
+        }
+    }
+
+    // MARK: - AI request
+
+    private func requestDesign(input: TrainingInput, key: String) async throws -> AIDesign {
+        let client = AnthropicClient(apiKey: key)
+        let available = catalog.available(with: input.equipment)
+        let menu = available.map { "\($0.id): \($0.name) [\($0.primaryMuscle.rawValue), \($0.pattern.rawValue)]" }
+            .joined(separator: "\n")
+
+        let (split, dayKinds) = SplitLibrary.days(for: input.daysPerWeek, experience: input.experience)
+        let perSession = ProgrammeFactory.exerciseBudget(minutes: input.sessionMinutes)
+
+        let system = """
+        You are an expert strength & hypertrophy coach. Design a weekly training split by \
+        selecting exercises from the provided catalog ONLY (use exact ids). Respect the athlete's \
+        equipment, injuries and preferences. Prioritise ~2x weekly frequency per muscle, balanced \
+        antagonists, compound-before-isolation ordering, and a sensible exercise count per session. \
+        Assign each exercise a role: primary (heaviest compound), secondary (supporting compound), \
+        accessory (smaller compound/loaded isolation), isolation (single-joint). Do NOT specify \
+        sets, reps, loads or RIR — those are computed downstream.
+        """
+
+        let user = """
+        Athlete profile:
+        - Goal: \(input.goal.display)
+        - Experience: \(input.experience.display)
+        - Days/week: \(input.daysPerWeek) (suggested structure: \(split.display) = \(dayKinds.map { "\($0)" }.joined(separator: ", ")))
+        - Session length: \(input.sessionMinutes) min (≈ \(perSession) exercises per session)
+        - Equipment: \(input.equipment.map(\.display).sorted().joined(separator: ", "))
+        - Injuries/limitations: \(input.injuries.isEmpty ? "none" : input.injuries)
+        - Likes: \(input.likes.isEmpty ? "none stated" : input.likes)
+        - Dislikes/avoid: \(input.dislikes.isEmpty ? "none stated" : input.dislikes)
+
+        Exercise catalog (id: name [primaryMuscle, pattern]):
+        \(menu)
+
+        Produce \(input.daysPerWeek) days. Each exercise must reference a catalog id above.
+        """
+
+        let schema: [String: Any] = [
+            "type": "object",
+            "properties": [
+                "title": ["type": "string"],
+                "split": ["type": "string"],
+                "days": [
+                    "type": "array",
+                    "items": [
+                        "type": "object",
+                        "properties": [
+                            "name": ["type": "string"],
+                            "exercises": [
+                                "type": "array",
+                                "items": [
+                                    "type": "object",
+                                    "properties": [
+                                        "exerciseID": ["type": "string"],
+                                        "role": ["type": "string", "enum": ["primary", "secondary", "accessory", "isolation"]]
+                                    ],
+                                    "required": ["exerciseID", "role"]
+                                ]
+                            ]
+                        ],
+                        "required": ["name", "exercises"]
+                    ]
+                ]
+            ],
+            "required": ["title", "split", "days"]
+        ]
+
+        let tool = ToolSpec(name: "submit_programme",
+                            description: "Submit the designed training split.",
+                            inputSchema: schema)
+        return try await client.generate(system: system, userPrompt: user, tool: tool, as: AIDesign.self)
+    }
+
+    // MARK: - Map AI output → blueprint (validates ids; engine supplies numbers)
+
+    private func map(_ design: AIDesign, input: TrainingInput) -> ProgrammeBlueprint? {
+        var days: [DayBlueprint] = []
+        for day in design.days {
+            var prescriptions: [PrescriptionBlueprint] = []
+            var targets = Set<Muscle>()
+            for item in day.exercises {
+                guard let def = catalog.exercise(id: item.exerciseID) else { continue }
+                let role = ExerciseRole(rawValue: item.role) ?? .accessory
+                prescriptions.append(ProgrammeFactory.makePrescription(def: def, role: role, input: input))
+                targets.insert(def.primaryMuscle)
+            }
+            guard !prescriptions.isEmpty else { continue }
+            days.append(DayBlueprint(name: day.name, targetMuscles: Array(targets), exercises: prescriptions))
+        }
+        guard days.count >= max(1, input.daysPerWeek - 1) else { return nil }
+        let split = SplitType(rawValue: design.split) ?? SplitLibrary.days(for: input.daysPerWeek, experience: input.experience).0
+        return ProgrammeBlueprint(
+            title: design.title.isEmpty ? "\(input.goal.display) Programme" : design.title,
+            goal: input.goal,
+            split: split,
+            totalWeeks: 12,
+            accumulationWeeks: 5,
+            daysPerWeek: input.daysPerWeek,
+            units: input.units,
+            days: days
+        )
+    }
+}

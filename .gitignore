@@ -1,0 +1,19 @@
+# Xcode / Swift build artifacts
+build/
+DerivedData/
+*.xcuserstate
+*.xcuserdatad/
+xcuserdata/
+
+# XcodeGen-generated project — regenerate with `xcodegen generate`
+Werk.xcodeproj/
+
+# Swift Package Manager
+.build/
+.swiftpm/
+
+# macOS
+.DS_Store
+
+# Secrets — the Anthropic API key lives in the Keychain, never in the repo
+*.secret

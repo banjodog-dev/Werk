@@ -1,0 +1,204 @@
+import Foundation
+import SwiftData
+
+/// App-side glue between the pure engine and SwiftData: materialises blueprints, builds each
+/// session from current prescription state, and runs auto-progression on completion.
+@MainActor
+enum WorkoutService {
+
+    // MARK: - Programme creation
+
+    @discardableResult
+    static func insert(_ blueprint: ProgrammeBlueprint, into context: ModelContext) -> Programme {
+        // Deactivate any existing active programmes.
+        let existing = (try? context.fetch(FetchDescriptor<Programme>())) ?? []
+        for p in existing { p.isActive = false }
+
+        let programme = Programme()
+        programme.title = blueprint.title
+        programme.goalRaw = blueprint.goal.rawValue
+        programme.splitTypeRaw = blueprint.split.rawValue
+        programme.totalWeeks = blueprint.totalWeeks
+        programme.accumulationWeeks = blueprint.accumulationWeeks
+        programme.daysPerWeek = blueprint.daysPerWeek
+        programme.unitsRaw = blueprint.units.rawValue
+        programme.startDate = Date()
+        programme.isActive = true
+        context.insert(programme)
+
+        var days: [TrainingDay] = []
+        for (i, dayBP) in blueprint.days.enumerated() {
+            let day = TrainingDay()
+            day.dayIndex = i
+            day.name = dayBP.name
+            day.targetMusclesRaw = dayBP.targetMuscles.map(\.rawValue)
+            day.programme = programme
+            context.insert(day)
+
+            for (j, ex) in dayBP.exercises.enumerated() {
+                let p = ExercisePrescription()
+                p.order = j
+                p.exerciseID = ex.exerciseID
+                p.exerciseName = ex.exerciseName
+                p.primaryMuscleRaw = ex.primaryMuscle.rawValue
+                p.roleRaw = ex.role.rawValue
+                p.sets = ex.sets
+                p.baseSets = ex.sets
+                p.repMin = ex.repMin
+                p.repMax = ex.repMax
+                p.targetRIR = ex.targetRIR
+                p.restSeconds = ex.restSeconds
+                p.specialSetRaw = ex.specialSet.rawValue
+                p.progressionRuleRaw = ex.progressionRule.rawValue
+                p.loadIncrement = ex.loadIncrement
+                p.currentLoad = ex.initialLoad
+                p.currentRepTarget = ex.repMin
+                p.currentRIR = ex.targetRIR
+                p.blockStartLoad = ex.initialLoad
+                p.day = day
+                context.insert(p)
+            }
+            days.append(day)
+        }
+        programme.days = days
+        try? context.save()
+        return programme
+    }
+
+    // MARK: - Scheduling
+
+    /// The next (week, dayIndex) to train, derived from completed-session count — a simple linear
+    /// schedule that suits a single user training in programme order.
+    static func nextUp(for programme: Programme, context: ModelContext) -> (week: Int, dayIndex: Int) {
+        let id = programme.uuid
+        var descriptor = FetchDescriptor<WorkoutSession>(
+            predicate: #Predicate { $0.programmeID == id && $0.isComplete }
+        )
+        descriptor.sortBy = [SortDescriptor(\.date)]
+        let completed = (try? context.fetch(descriptor))?.count ?? 0
+        let perWeek = max(1, programme.daysPerWeek)
+        return (week: completed / perWeek + 1, dayIndex: completed % perWeek)
+    }
+
+    /// Find or create the session for a (week, dayIndex). Reuses an in-progress one if present.
+    static func session(for programme: Programme, week: Int, dayIndex: Int, context: ModelContext) -> WorkoutSession? {
+        guard let day = programme.sortedDays.first(where: { $0.dayIndex == dayIndex }) else { return nil }
+        let id = programme.uuid
+        let descriptor = FetchDescriptor<WorkoutSession>(
+            predicate: #Predicate { $0.programmeID == id && $0.week == week && $0.dayIndex == dayIndex && !$0.isComplete }
+        )
+        if let existing = try? context.fetch(descriptor).first { return existing }
+        return build(day: day, programme: programme, week: week, context: context)
+    }
+
+    /// Build a fresh session from current prescription state, applying the week's block position.
+    static func build(day: TrainingDay, programme: Programme, week: Int, context: ModelContext) -> WorkoutSession {
+        let pos = Periodization.position(week: week, accumulationWeeks: programme.accumulationWeeks)
+        let session = WorkoutSession()
+        session.date = Date()
+        session.week = week
+        session.blockNumber = pos.blockNumber
+        session.dayIndex = day.dayIndex
+        session.dayName = day.name
+        session.programmeID = programme.uuid
+        context.insert(session)
+
+        var logs: [SetLog] = []
+        for p in day.sortedPrescriptions {
+            logs.append(contentsOf: sets(for: p, isDeload: pos.isDeload, session: session, context: context))
+        }
+        session.setLogs = logs
+        try? context.save()
+        return session
+    }
+
+    /// Generate warm-up + working set placeholders for one prescription.
+    private static func sets(for p: ExercisePrescription, isDeload: Bool, session: WorkoutSession, context: ModelContext) -> [SetLog] {
+        var result: [SetLog] = []
+        var index = 0
+
+        func make(load: Double, reps: Int, warmup: Bool, special: SpecialSet) -> SetLog {
+            let log = SetLog()
+            log.order = p.order
+            log.exerciseID = p.exerciseID
+            log.exerciseName = p.exerciseName
+            log.setIndex = index
+            log.isWarmup = warmup
+            log.specialSetRaw = special.rawValue
+            log.prescribedReps = reps
+            log.prescribedLoad = load
+            log.actualReps = reps
+            log.actualLoad = load
+            log.rir = warmup ? 5 : p.currentRIR
+            log.completed = false
+            log.session = session
+            context.insert(log)
+            index += 1
+            return log
+        }
+
+        // Warm-ups for heavier compound work only.
+        if p.currentLoad > 0 && (p.role == .primary || p.role == .secondary) && !isDeload {
+            result.append(make(load: Estimators.round(p.currentLoad * 0.5, to: p.loadIncrement), reps: 8, warmup: true, special: .none))
+            result.append(make(load: Estimators.round(p.currentLoad * 0.75, to: p.loadIncrement), reps: 4, warmup: true, special: .none))
+        }
+
+        // Working sets.
+        let workingCount = max(1, p.sets)
+        if p.specialSet == .topSetBackoff && !isDeload {
+            // One top set at the working load, then lighter backoff sets.
+            result.append(make(load: p.currentLoad, reps: p.repMin, warmup: false, special: .topSetBackoff))
+            let backoff = Estimators.round(p.currentLoad * 0.9, to: p.loadIncrement)
+            for _ in 1..<workingCount {
+                result.append(make(load: backoff, reps: p.currentRepTarget, warmup: false, special: .backoff))
+            }
+        } else {
+            for s in 0..<workingCount {
+                // Tag the final set with any intensity technique.
+                let isLast = s == workingCount - 1
+                let special: SpecialSet = (isLast && !isDeload) ? p.specialSet : .none
+                result.append(make(load: p.currentLoad, reps: p.currentRepTarget, warmup: false,
+                                   special: special == .topSetBackoff ? .none : special))
+            }
+        }
+        return result
+    }
+
+    // MARK: - Completion + auto-progression
+
+    /// Mark the session complete and advance every prescription to next week per the engine.
+    static func complete(_ session: WorkoutSession, programme: Programme, context: ModelContext) {
+        let completedWeek = Periodization.position(week: session.week, accumulationWeeks: programme.accumulationWeeks)
+        let nextWeek = Periodization.position(week: session.week + 1, accumulationWeeks: programme.accumulationWeeks)
+        guard let day = programme.sortedDays.first(where: { $0.dayIndex == session.dayIndex }) else {
+            session.isComplete = true; try? context.save(); return
+        }
+
+        for p in day.sortedPrescriptions {
+            let working = session.workingSets(forOrder: p.order)
+            guard !working.isEmpty else { continue }
+            let results = working.map {
+                WorkingSetResult(prescribedReps: $0.prescribedReps,
+                                 actualReps: $0.actualReps,
+                                 load: $0.actualLoad,
+                                 rir: $0.completed ? $0.rir : nil,
+                                 completed: $0.completed)
+            }
+            let input = ExerciseProgressInput(
+                repMin: p.repMin, repMax: p.repMax, prescribedSets: p.baseSets,
+                currentLoad: p.currentLoad, currentRepTarget: p.currentRepTarget,
+                loadIncrement: p.loadIncrement, rule: p.progressionRule,
+                results: results, blockStartLoad: p.blockStartLoad
+            )
+            let update = ProgressionEngine.advance(input, completedWeek: completedWeek, nextWeek: nextWeek)
+            p.currentLoad = update.newLoad
+            p.currentRepTarget = update.newRepTarget
+            p.currentRIR = update.newTargetRIR
+            p.sets = update.newSets
+            if update.action == .newBlock { p.blockStartLoad = update.newLoad }
+        }
+
+        session.isComplete = true
+        try? context.save()
+    }
+}

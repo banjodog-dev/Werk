@@ -1,0 +1,37 @@
+import Foundation
+import SwiftData
+
+/// The athlete's inputs that drive programme design. Single active instance in practice.
+@Model
+final class TrainingProfile {
+    var goalRaw: String = Goal.hypertrophy.rawValue
+    var experienceRaw: String = Experience.intermediate.rawValue
+    var daysPerWeek: Int = 4
+    var sessionMinutes: Int = 60
+    var equipmentRaw: [String] = []
+    var injuries: String = ""
+    var likes: String = ""
+    var dislikes: String = ""
+    var unitsRaw: String = Units.kg.rawValue
+    var bodyweight: Double = 80
+    var createdAt: Date = Date()
+
+    init() {}
+
+    var goal: Goal {
+        get { Goal(rawValue: goalRaw) ?? .hypertrophy }
+        set { goalRaw = newValue.rawValue }
+    }
+    var experience: Experience {
+        get { Experience(rawValue: experienceRaw) ?? .intermediate }
+        set { experienceRaw = newValue.rawValue }
+    }
+    var units: Units {
+        get { Units(rawValue: unitsRaw) ?? .kg }
+        set { unitsRaw = newValue.rawValue }
+    }
+    var equipment: Set<Equipment> {
+        get { Set(equipmentRaw.compactMap(Equipment.init(rawValue:))) }
+        set { equipmentRaw = newValue.map(\.rawValue).sorted() }
+    }
+}

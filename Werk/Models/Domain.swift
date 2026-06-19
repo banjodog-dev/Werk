@@ -1,0 +1,149 @@
+import Foundation
+
+// MARK: - Core domain enums
+// Shared by both the SwiftData @Model layer and the pure-Swift engine so there is a
+// single source of truth for the vocabulary of the app.
+
+enum Goal: String, Codable, CaseIterable, Identifiable, Sendable {
+    case strength, hypertrophy, powerbuilding, fatLossRecomp, endurance
+    var id: String { rawValue }
+    var display: String {
+        switch self {
+        case .strength: return "Strength"
+        case .hypertrophy: return "Hypertrophy"
+        case .powerbuilding: return "Powerbuilding"
+        case .fatLossRecomp: return "Fat loss / recomp"
+        case .endurance: return "Muscular endurance"
+        }
+    }
+}
+
+enum Experience: String, Codable, CaseIterable, Identifiable, Sendable {
+    case beginner, intermediate, advanced
+    var id: String { rawValue }
+    var display: String { rawValue.capitalized }
+}
+
+enum Equipment: String, Codable, CaseIterable, Identifiable, Sendable {
+    case barbell, dumbbell, machine, cable, smithMachine, kettlebell, bands, bodyweight, pullupBar, dipStation
+    var id: String { rawValue }
+    var display: String {
+        switch self {
+        case .smithMachine: return "Smith machine"
+        case .pullupBar: return "Pull-up bar"
+        case .dipStation: return "Dip station"
+        default: return rawValue.capitalized
+        }
+    }
+}
+
+enum Muscle: String, Codable, CaseIterable, Identifiable, Sendable {
+    case chest, back, lats, traps, frontDelts, sideDelts, rearDelts
+    case biceps, triceps, forearms
+    case quads, hamstrings, glutes, calves, adductors
+    case abs, lowerBack
+    var id: String { rawValue }
+    var display: String {
+        switch self {
+        case .frontDelts: return "Front delts"
+        case .sideDelts: return "Side delts"
+        case .rearDelts: return "Rear delts"
+        case .lowerBack: return "Lower back"
+        default: return rawValue.capitalized
+        }
+    }
+    /// Coarse grouping used for weekly volume accounting and split balance.
+    var group: MuscleGroup {
+        switch self {
+        case .chest: return .chest
+        case .back, .lats, .traps: return .back
+        case .frontDelts, .sideDelts, .rearDelts: return .shoulders
+        case .biceps, .triceps, .forearms: return .arms
+        case .quads, .hamstrings, .glutes, .calves, .adductors: return .legs
+        case .abs, .lowerBack: return .core
+        }
+    }
+}
+
+enum MuscleGroup: String, Codable, CaseIterable, Sendable {
+    case chest, back, shoulders, arms, legs, core
+}
+
+enum MovementPattern: String, Codable, CaseIterable, Sendable {
+    case squat, hinge, horizontalPush, verticalPush, horizontalPull, verticalPull, lunge, carry, isolation
+}
+
+/// The job an exercise does in a session — drives rep range, special-set choice and progression.
+enum ExerciseRole: String, Codable, CaseIterable, Sendable {
+    case primary      // big compound, heaviest, lowest reps
+    case secondary    // supporting compound
+    case accessory    // smaller compound / loaded isolation
+    case isolation     // single-joint, highest reps, finisher territory
+}
+
+enum SpecialSet: String, Codable, CaseIterable, Sendable {
+    case none
+    case topSetBackoff   // one heavy top set, then lighter backoff sets (strength primaries)
+    case backoff          // straight sets where last sets are an intentional backoff
+    case dropSet
+    case myoReps
+    case restPause
+    case amrapFinisher    // last set taken to technical failure
+    var display: String {
+        switch self {
+        case .none: return "Straight sets"
+        case .topSetBackoff: return "Top set + backoff"
+        case .backoff: return "Backoff sets"
+        case .dropSet: return "Drop set"
+        case .myoReps: return "Myo-reps"
+        case .restPause: return "Rest-pause"
+        case .amrapFinisher: return "AMRAP finisher"
+        }
+    }
+}
+
+enum ProgressionRule: String, Codable, CaseIterable, Sendable {
+    case doubleProgression   // progress reps to ceiling, then add load and reset (default)
+    case loadOnly            // add load each successful week, fixed reps
+    case repsOnly            // add reps only (e.g. bodyweight movements)
+}
+
+enum Units: String, Codable, CaseIterable, Identifiable, Sendable {
+    case kg, lb
+    var id: String { rawValue }
+    var display: String { rawValue.uppercased() }
+    /// Smallest practical load jump for accessory/isolation work in this unit.
+    var smallIncrement: Double { self == .kg ? 1.25 : 2.5 }
+    /// Typical jump for a barbell compound.
+    var barbellIncrement: Double { self == .kg ? 2.5 : 5.0 }
+}
+
+/// Sendable value snapshot of a TrainingProfile, used at the engine/AI boundary so non-Sendable
+/// SwiftData models never cross actor boundaries.
+struct TrainingInput: Sendable {
+    var goal: Goal
+    var experience: Experience
+    var daysPerWeek: Int
+    var sessionMinutes: Int
+    var units: Units
+    var bodyweight: Double
+    var equipment: Set<Equipment>
+    var injuries: String
+    var likes: String
+    var dislikes: String
+}
+
+enum SplitType: String, Codable, CaseIterable, Sendable {
+    case fullBody, upperLower, pushPullLegs, pplPlus, arnold, bro, custom
+    var display: String {
+        switch self {
+        case .fullBody: return "Full Body"
+        case .upperLower: return "Upper / Lower"
+        case .pushPullLegs: return "Push / Pull / Legs"
+        case .pplPlus: return "PPL + Upper/Lower"
+        case .arnold: return "Arnold"
+        case .bro: return "Bro split"
+        case .custom: return "Custom"
+        }
+    }
+}

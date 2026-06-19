@@ -1,0 +1,126 @@
+import SwiftUI
+import SwiftData
+
+/// Captures the training profile and generates the first programme (AI design + rules fallback).
+struct OnboardingView: View {
+    @Environment(\.modelContext) private var context
+
+    @State private var goal: Goal = .hypertrophy
+    @State private var experience: Experience = .intermediate
+    @State private var daysPerWeek = 4
+    @State private var sessionMinutes = 60
+    @State private var units: Units = .kg
+    @State private var bodyweight = 80.0
+    @State private var equipment: Set<Equipment> = [.barbell, .dumbbell, .machine, .cable, .pullupBar]
+    @State private var injuries = ""
+    @State private var likes = ""
+    @State private var dislikes = ""
+
+    @State private var isGenerating = false
+    @State private var statusMessage: String?
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Goal") {
+                    Picker("Objective", selection: $goal) {
+                        ForEach(Goal.allCases) { Text($0.display).tag($0) }
+                    }
+                    Picker("Experience", selection: $experience) {
+                        ForEach(Experience.allCases) { Text($0.display).tag($0) }
+                    }
+                }
+
+                Section("Schedule") {
+                    Stepper("Days per week: \(daysPerWeek)", value: $daysPerWeek, in: 2...6)
+                    Stepper("Session: \(sessionMinutes) min", value: $sessionMinutes, in: 30...120, step: 15)
+                }
+
+                Section("You") {
+                    Picker("Units", selection: $units) {
+                        ForEach(Units.allCases) { Text($0.display).tag($0) }
+                    }.pickerStyle(.segmented)
+                    HStack {
+                        Text("Bodyweight")
+                        Spacer()
+                        TextField("Bodyweight", value: $bodyweight, format: .number)
+                            .keyboardType(.decimalPad).multilineTextAlignment(.trailing)
+                        Text(units.display.lowercased()).foregroundStyle(.secondary)
+                    }
+                }
+
+                Section("Equipment") {
+                    ForEach(Equipment.allCases) { item in
+                        Toggle(item.display, isOn: Binding(
+                            get: { equipment.contains(item) },
+                            set: { on in if on { equipment.insert(item) } else { equipment.remove(item) } }
+                        ))
+                    }
+                }
+
+                Section("Preferences (optional)") {
+                    TextField("Injuries / limitations", text: $injuries, axis: .vertical)
+                    TextField("Exercises you like", text: $likes, axis: .vertical)
+                    TextField("Exercises to avoid", text: $dislikes, axis: .vertical)
+                }
+
+                Section {
+                    Button(action: generate) {
+                        if isGenerating {
+                            HStack { ProgressView(); Text("Designing your programme…") }
+                        } else {
+                            Text("Generate 12-week programme").bold()
+                        }
+                    }
+                    .disabled(isGenerating || equipment.isEmpty)
+                    if let statusMessage {
+                        Text(statusMessage).font(.footnote).foregroundStyle(.secondary)
+                    }
+                    if !KeychainStore.hasAPIKey {
+                        Text("No API key set — will use the built-in best-practice template. Add a key in Settings later for AI-designed splits.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .navigationTitle("Werk")
+        }
+    }
+
+    private func generate() {
+        isGenerating = true
+        statusMessage = nil
+
+        // Sendable snapshot for the async designer; the @Model is persisted separately on the main actor.
+        let snapshot = TrainingInput(
+            goal: goal, experience: experience, daysPerWeek: daysPerWeek, sessionMinutes: sessionMinutes,
+            units: units, bodyweight: bodyweight, equipment: equipment,
+            injuries: injuries, likes: likes, dislikes: dislikes
+        )
+
+        Task {
+            let designer = ProgrammeDesigner()
+            let (blueprint, source) = await designer.design(input: snapshot)
+            await MainActor.run {
+                let profile = TrainingProfile()
+                profile.goal = goal
+                profile.experience = experience
+                profile.daysPerWeek = daysPerWeek
+                profile.sessionMinutes = sessionMinutes
+                profile.units = units
+                profile.bodyweight = bodyweight
+                profile.equipment = equipment
+                profile.injuries = injuries
+                profile.likes = likes
+                profile.dislikes = dislikes
+                context.insert(profile)
+
+                WorkoutService.insert(blueprint, into: context)
+                switch source {
+                case .ai: statusMessage = "Designed by Claude."
+                case .fallback(let reason): statusMessage = reason
+                }
+                isGenerating = false
+            }
+        }
+    }
+}
