@@ -24,6 +24,12 @@ struct TodayView: View {
             }
             .navigationTitle("Today")
             .task(id: reloadToken) { resolveSession() }
+            .task {
+                #if DEBUG
+                if DebugSeed.isScreenshotMode { return }
+                #endif
+                NotificationManager.requestAuthorization()
+            }
         }
     }
 
@@ -39,6 +45,11 @@ private struct SessionView: View {
     let programme: Programme
     let onComplete: () -> Void
 
+    @Environment(\.modelContext) private var context
+    @Query private var profiles: [TrainingProfile]
+    @StateObject private var timer = RestTimer()
+    @State private var swapTarget: ExercisePrescription?
+
     private var prescriptionsByOrder: [Int: ExercisePrescription] {
         guard let day = programme.sortedDays.first(where: { $0.dayIndex == session.dayIndex }) else { return [:] }
         return Dictionary(uniqueKeysWithValues: day.sortedPrescriptions.map { ($0.order, $0) })
@@ -48,8 +59,18 @@ private struct SessionView: View {
         Periodization.position(week: session.week, accumulationWeeks: programme.accumulationWeeks)
     }
 
-    private var orders: [Int] {
-        Array(Set(session.sortedLogs.map(\.order))).sorted()
+    private var orders: [Int] { Array(Set(session.sortedLogs.map(\.order))).sorted() }
+
+    private var equipment: Set<Equipment> {
+        profiles.first?.equipment ?? Set(Equipment.allCases)
+    }
+
+    private var trainingInput: TrainingInput {
+        profiles.first?.input ?? TrainingInput(
+            goal: programme.goal, experience: .intermediate, daysPerWeek: programme.daysPerWeek,
+            sessionMinutes: 60, units: programme.units, bodyweight: 80,
+            equipment: equipment, injuries: "", likes: "", dislikes: ""
+        )
     }
 
     var body: some View {
@@ -71,7 +92,9 @@ private struct SessionView: View {
                 if let p = prescriptionsByOrder[order] {
                     ExerciseLogCard(prescription: p,
                                     logs: session.sortedLogs.filter { $0.order == order },
-                                    units: programme.units)
+                                    units: programme.units,
+                                    onSwap: { swapTarget = p },
+                                    onSetCompleted: { timer.start(seconds: p.restSeconds, exerciseName: p.exerciseName) })
                 }
             }
 
@@ -82,6 +105,23 @@ private struct SessionView: View {
                 .buttonStyle(.borderedProminent)
             }
         }
+        .safeAreaInset(edge: .bottom) {
+            if timer.isActive { RestTimerBar(timer: timer) }
+        }
+        #if DEBUG
+        .onAppear {
+            let day = programme.sortedDays.first { $0.dayIndex == session.dayIndex }
+            guard let first = day?.sortedPrescriptions.first else { return }
+            if DebugSeed.autoRest, !timer.isActive { timer.start(seconds: 95, exerciseName: first.exerciseName) }
+            if DebugSeed.autoSwap, swapTarget == nil { swapTarget = first }
+        }
+        #endif
+        .sheet(item: $swapTarget) { target in
+            ExerciseSwapView(prescription: target, equipment: equipment) { def in
+                WorkoutService.swap(prescription: target, to: def, input: trainingInput,
+                                    session: session, programme: programme, context: context)
+            }
+        }
     }
 }
 
@@ -89,23 +129,30 @@ private struct ExerciseLogCard: View {
     let prescription: ExercisePrescription
     let logs: [SetLog]
     let units: Units
+    let onSwap: () -> Void
+    let onSetCompleted: () -> Void
 
     var body: some View {
         Section {
             ForEach(logs) { log in
-                SetRow(log: log, units: units)
+                SetRow(log: log, units: units, onCompletedWorkingSet: onSetCompleted)
             }
         } header: {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(prescription.exerciseName).font(.headline).textCase(nil)
-                HStack(spacing: 8) {
-                    Text("\(prescription.sets)×\(Format.reps(min: prescription.repMin, max: prescription.repMax))")
-                    Text("·")
-                    Text(prescription.specialSet.display)
-                    Text("·")
-                    Text("\(prescription.restSeconds)s rest")
+            HStack(alignment: .firstTextBaseline) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(prescription.exerciseName).font(.headline).textCase(nil)
+                    HStack(spacing: 8) {
+                        Text("\(prescription.sets)×\(Format.reps(min: prescription.repMin, max: prescription.repMax))")
+                        Text("·"); Text(prescription.specialSet.display)
+                        Text("·"); Text("\(prescription.restSeconds)s rest")
+                    }
+                    .font(.caption).foregroundStyle(.secondary).textCase(nil)
                 }
-                .font(.caption).foregroundStyle(.secondary).textCase(nil)
+                Spacer()
+                Button(action: onSwap) {
+                    Image(systemName: "arrow.left.arrow.right").font(.subheadline)
+                }
+                .buttonStyle(.borderless)
             }
         }
     }
@@ -114,12 +161,13 @@ private struct ExerciseLogCard: View {
 private struct SetRow: View {
     @Bindable var log: SetLog
     let units: Units
+    let onCompletedWorkingSet: () -> Void
 
     var body: some View {
         HStack(spacing: 10) {
             Image(systemName: log.completed ? "checkmark.circle.fill" : "circle")
                 .foregroundStyle(log.completed ? .green : .secondary)
-                .onTapGesture { log.completed.toggle() }
+                .onTapGesture { toggle() }
 
             Text(label).font(.caption.monospaced()).frame(width: 52, alignment: .leading)
                 .foregroundStyle(log.isWarmup ? .secondary : .primary)
@@ -147,6 +195,11 @@ private struct SetRow: View {
         .textFieldStyle(.roundedBorder)
     }
 
+    private func toggle() {
+        log.completed.toggle()
+        if log.completed && !log.isWarmup { onCompletedWorkingSet() }
+    }
+
     private var label: String {
         if log.isWarmup { return "W\(log.setIndex + 1)" }
         switch log.specialSet {
@@ -158,5 +211,36 @@ private struct SetRow: View {
         case .amrapFinisher: return "AMRAP"
         case .none: return "Set"
         }
+    }
+}
+
+/// Bottom rest-timer bar with progress, ±15s and skip.
+private struct RestTimerBar: View {
+    @ObservedObject var timer: RestTimer
+
+    var body: some View {
+        VStack(spacing: 6) {
+            HStack {
+                Image(systemName: "timer")
+                Text("Rest · \(timer.exerciseName)").font(.subheadline).lineLimit(1)
+                Spacer()
+                Text(timer.label).font(.title3.monospacedDigit().bold())
+            }
+            ProgressView(value: timer.progress)
+            HStack {
+                Button("−15s") { timer.add(-15) }
+                Spacer()
+                Button("+15s") { timer.add(15) }
+                Spacer()
+                Button("Skip") { timer.skip() }.bold()
+            }
+            .font(.subheadline)
+            .buttonStyle(.bordered)
+        }
+        .padding(12)
+        .background(.regularMaterial)
+        .clipShape(RoundedRectangle(cornerRadius: 14))
+        .padding(.horizontal)
+        .padding(.bottom, 6)
     }
 }

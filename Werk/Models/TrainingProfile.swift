@@ -34,4 +34,11 @@ final class TrainingProfile {
         get { Set(equipmentRaw.compactMap(Equipment.init(rawValue:))) }
         set { equipmentRaw = newValue.map(\.rawValue).sorted() }
     }
+
+    /// Sendable value snapshot for the engine/factory boundary.
+    var input: TrainingInput {
+        TrainingInput(goal: goal, experience: experience, daysPerWeek: daysPerWeek,
+                      sessionMinutes: sessionMinutes, units: units, bodyweight: bodyweight,
+                      equipment: equipment, injuries: injuries, likes: likes, dislikes: dislikes)
+    }
 }

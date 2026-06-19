@@ -75,6 +75,27 @@ final class IntegrationTests: XCTestCase {
         XCTAssertEqual(next2.week, 1)
     }
 
+    func testSwapReplacesExerciseInPrescriptionAndSession() throws {
+        let context = try makeContext()
+        let programme = WorkoutService.insert(ProgrammeFactory.make(input: input), into: context)
+        let p = programme.sortedDays[0].sortedPrescriptions[0]
+        let originalID = p.exerciseID
+        let alt = ExerciseCatalog.shared
+            .candidates(for: p.primaryMuscle, equipment: input.equipment)
+            .first { $0.id != originalID }
+        let unwrapped = try XCTUnwrap(alt, "an alternative for the same muscle should exist")
+
+        let session = try XCTUnwrap(WorkoutService.session(for: programme, week: 1, dayIndex: 0, context: context))
+        WorkoutService.swap(prescription: p, to: unwrapped, input: input,
+                            session: session, programme: programme, context: context)
+
+        XCTAssertEqual(p.exerciseID, unwrapped.id)
+        XCTAssertNotEqual(p.exerciseID, originalID)
+        let working = session.sortedLogs.filter { $0.order == 0 && !$0.isWarmup }
+        XCTAssertFalse(working.isEmpty)
+        XCTAssertTrue(working.allSatisfy { $0.exerciseID == unwrapped.id }, "session rows now reference the swapped exercise")
+    }
+
     func testDeloadBuildOmitsWarmups() throws {
         let context = try makeContext()
         let programme = WorkoutService.insert(ProgrammeFactory.make(input: input), into: context)

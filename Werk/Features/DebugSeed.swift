@@ -8,6 +8,11 @@ import SwiftData
 enum DebugSeed {
     static var isRequested: Bool { ProcessInfo.processInfo.arguments.contains("--seed") }
 
+    /// Screenshot helpers: auto-start the rest timer / auto-open the swap sheet on appear.
+    static var autoRest: Bool { ProcessInfo.processInfo.arguments.contains("--rest") }
+    static var autoSwap: Bool { ProcessInfo.processInfo.arguments.contains("--swap") }
+    static var isScreenshotMode: Bool { autoRest || autoSwap }
+
     /// Initial tab index from `--tab N` (defaults to 0).
     static var initialTab: Int {
         let args = ProcessInfo.processInfo.arguments

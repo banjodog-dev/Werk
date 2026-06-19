@@ -164,6 +164,43 @@ enum WorkoutService {
         return result
     }
 
+    // MARK: - Exercise swap
+
+    /// Replace the movement in a prescription with a different one (same role), recomputing its
+    /// prescription from scratch. Persists for all future weeks; if an in-progress session is
+    /// supplied, that exercise's set rows are rebuilt in place.
+    static func swap(prescription p: ExercisePrescription, to def: ExerciseDef,
+                     input: TrainingInput, session: WorkoutSession?,
+                     programme: Programme, context: ModelContext) {
+        let bp = ProgrammeFactory.makePrescription(def: def, role: p.role, input: input)
+        p.exerciseID = bp.exerciseID
+        p.exerciseName = bp.exerciseName
+        p.primaryMuscleRaw = bp.primaryMuscle.rawValue
+        p.sets = bp.sets
+        p.baseSets = bp.sets
+        p.repMin = bp.repMin
+        p.repMax = bp.repMax
+        p.targetRIR = bp.targetRIR
+        p.restSeconds = bp.restSeconds
+        p.specialSetRaw = bp.specialSet.rawValue
+        p.progressionRuleRaw = bp.progressionRule.rawValue
+        p.loadIncrement = bp.loadIncrement
+        p.currentLoad = bp.initialLoad
+        p.currentRepTarget = bp.repMin
+        p.currentRIR = bp.targetRIR
+        p.blockStartLoad = bp.initialLoad
+        if let session { rebuildLogs(for: p, in: session, programme: programme, context: context) }
+        try? context.save()
+    }
+
+    /// Remove and regenerate the set logs for one prescription in a session (used after a swap).
+    private static func rebuildLogs(for p: ExercisePrescription, in session: WorkoutSession,
+                                    programme: Programme, context: ModelContext) {
+        for log in (session.setLogs ?? []) where log.order == p.order { context.delete(log) }
+        let pos = Periodization.position(week: session.week, accumulationWeeks: programme.accumulationWeeks)
+        _ = sets(for: p, isDeload: pos.isDeload, session: session, context: context)
+    }
+
     // MARK: - Completion + auto-progression
 
     /// Mark the session complete and advance every prescription to next week per the engine.

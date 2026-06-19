@@ -1,11 +1,22 @@
 import SwiftUI
 import SwiftData
+import UserNotifications
+
+/// Lets rest-timer notifications present as a banner + sound even while the app is foregrounded.
+final class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
+    func userNotificationCenter(_ center: UNUserNotificationCenter,
+                                willPresent notification: UNNotification) async
+    -> UNNotificationPresentationOptions { [.banner, .sound] }
+}
 
 @main
 struct WerkApp: App {
     let container: ModelContainer
+    private let notificationDelegate = NotificationDelegate()
 
     init() {
+        UNUserNotificationCenter.current().delegate = notificationDelegate
+
         let schema = Schema([
             TrainingProfile.self,
             Programme.self,
