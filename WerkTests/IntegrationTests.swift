@@ -140,6 +140,33 @@ final class IntegrationTests: XCTestCase {
         XCTAssertEqual(next.week, 1)
     }
 
+    func testBackupExportRestoreRoundTrip() throws {
+        let context = try makeContext()
+        let programme = WorkoutService.insert(ProgrammeFactory.make(input: input), into: context)
+        let profile = TrainingProfile(); profile.bodyweight = 82; context.insert(profile)
+        let session = try XCTUnwrap(WorkoutService.session(for: programme, week: 1, dayIndex: 0, context: context))
+        for log in session.sortedLogs where !log.isWarmup { log.actualReps = 7; log.actualLoad = 60; log.completed = true }
+        WorkoutService.complete(session, programme: programme, context: context)
+        try context.save()
+
+        let data = try XCTUnwrap(BackupService.export(context: context))
+
+        // Restore into a fresh store and confirm the graph survived.
+        let restored = try makeContext()
+        try BackupService.restore(from: data, context: restored)
+
+        let programmes = try restored.fetch(FetchDescriptor<Programme>())
+        XCTAssertEqual(programmes.count, 1)
+        XCTAssertEqual(programmes.first?.uuid, programme.uuid)
+        XCTAssertEqual(programmes.first?.sortedDays.count, 4)
+        XCTAssertGreaterThan(programmes.first?.sortedDays.first?.sortedPrescriptions.count ?? 0, 0)
+        let sessions = try restored.fetch(FetchDescriptor<WorkoutSession>())
+        XCTAssertEqual(sessions.count, 1)
+        XCTAssertTrue(sessions.first?.isComplete ?? false)
+        XCTAssertFalse(sessions.first?.sortedLogs.isEmpty ?? true)
+        XCTAssertEqual(try restored.fetch(FetchDescriptor<TrainingProfile>()).first?.bodyweight, 82)
+    }
+
     func testAddOneOffExerciseIsSessionScopedAndClearedOnComplete() throws {
         let context = try makeContext()
         let programme = WorkoutService.insert(ProgrammeFactory.make(input: input), into: context)

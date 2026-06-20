@@ -1,5 +1,6 @@
 import SwiftUI
 import SwiftData
+import UniformTypeIdentifiers
 
 struct SettingsView: View {
     @Environment(\.modelContext) private var context
@@ -10,10 +11,18 @@ struct SettingsView: View {
     @State private var showDeleteConfirm = false
     @State private var healthConnected = HealthKitManager.shared.canShareWorkouts
 
+    @State private var showExporter = false
+    @State private var showImporter = false
+    @State private var exportDocument: BackupDocument?
+    @State private var pendingRestore: Data?
+    @State private var showRestoreConfirm = false
+    @State private var backupNote: String?
+
     var body: some View {
         WerkScreen(title: "Settings") {
             apiKeySection
             healthSection
+            backupSection
             if let programme = activePrograms.first { programmeSection(programme) }
             aboutSection
         }
@@ -21,6 +30,48 @@ struct SettingsView: View {
                             isPresented: $showDeleteConfirm, titleVisibility: .visible) {
             Button("Delete & restart", role: .destructive) { deleteActive() }
             Button("Cancel", role: .cancel) {}
+        }
+        .fileExporter(isPresented: $showExporter, document: exportDocument,
+                      contentType: .json, defaultFilename: "werk-backup") { result in
+            if case .success = result { backupNote = "Backup exported." }
+        }
+        .fileImporter(isPresented: $showImporter, allowedContentTypes: [.json]) { result in
+            guard case .success(let url) = result else { return }
+            guard url.startAccessingSecurityScopedResource() else { return }
+            defer { url.stopAccessingSecurityScopedResource() }
+            if let data = try? Data(contentsOf: url) {
+                pendingRestore = data
+                showRestoreConfirm = true
+            }
+        }
+        .confirmationDialog("Restore from this backup?",
+                            isPresented: $showRestoreConfirm, titleVisibility: .visible) {
+            Button("Replace everything", role: .destructive) {
+                if let data = pendingRestore {
+                    do { try BackupService.restore(from: data, context: context); backupNote = "Backup restored." }
+                    catch { backupNote = "Couldn't read that backup." }
+                }
+                pendingRestore = nil
+            }
+            Button("Cancel", role: .cancel) { pendingRestore = nil }
+        } message: {
+            Text("This replaces your current programme and all logs with the backup's contents.")
+        }
+    }
+
+    private var backupSection: some View {
+        CardSection(title: "Backup") {
+            Button("Export backup") {
+                if let data = BackupService.export(context: context) {
+                    exportDocument = BackupDocument(data: data); showExporter = true
+                }
+            }
+            Button("Restore from backup", role: .destructive) { showImporter = true }
+            if let backupNote {
+                Text(backupNote).font(.footnote).foregroundStyle(Theme.accent)
+            }
+            Text("Save your programme + logs to a file, or restore one. iCloud also backs you up automatically across reinstalls.")
+                .font(.footnote).foregroundStyle(Theme.secondaryText)
         }
     }
 
@@ -87,5 +138,18 @@ struct SettingsView: View {
     private func deleteActive() {
         for programme in activePrograms { context.delete(programme) }
         try? context.save()
+    }
+}
+
+/// Wraps the backup JSON for `.fileExporter`.
+struct BackupDocument: FileDocument {
+    static var readableContentTypes: [UTType] { [.json] }
+    var data: Data
+    init(data: Data) { self.data = data }
+    init(configuration: ReadConfiguration) throws {
+        data = configuration.file.regularFileContents ?? Data()
+    }
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        FileWrapper(regularFileWithContents: data)
     }
 }

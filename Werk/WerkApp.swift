@@ -26,14 +26,29 @@ struct WerkApp: App {
             WorkoutSession.self,
             SetLog.self
         ])
-        // Local store for now. To enable iCloud sync once an Apple Developer account + the
-        // CloudKit entitlement are configured, swap to:
-        //   ModelConfiguration(schema: schema, cloudKitDatabase: .automatic)
-        let config = ModelConfiguration(schema: schema, isStoredInMemoryOnly: false)
+        // CloudKit makes the programme survive reinstalls and sync across devices — but it only
+        // works where the container is provisioned (a real device built with the dev account).
+        // On the simulator the CloudKit container isn't valid and SwiftData *aborts* (an NSException
+        // we can't catch in Swift), so we use a local-only store there. Both write the same on-disk
+        // store, so switching never loses data.
+        func makeContainer(cloud: Bool) throws -> ModelContainer {
+            let config = cloud
+                ? ModelConfiguration(schema: schema, cloudKitDatabase: .automatic)
+                : ModelConfiguration(schema: schema, cloudKitDatabase: .none)
+            return try ModelContainer(for: schema, configurations: [config])
+        }
+
+        #if targetEnvironment(simulator)
+        let wantsCloud = false
+        #else
+        let wantsCloud = true
+        #endif
+
         do {
-            container = try ModelContainer(for: schema, configurations: [config])
+            container = try makeContainer(cloud: wantsCloud)
         } catch {
-            fatalError("Failed to create ModelContainer: \(error)")
+            // Last resort: local store, so a CloudKit hiccup never blocks launch or loses data.
+            container = try! makeContainer(cloud: false)
         }
     }
 
