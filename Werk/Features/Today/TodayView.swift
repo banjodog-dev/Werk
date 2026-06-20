@@ -14,6 +14,8 @@ struct TodayView: View {
                 if let session {
                     SessionView(session: session, programme: programme) {
                         WorkoutService.complete(session, programme: programme, context: context)
+                        let finished = session
+                        Task { await HealthKitManager.shared.save(session: finished) }
                         self.session = nil
                         reloadToken += 1
                     }
@@ -47,12 +49,6 @@ struct TodayView: View {
                 Text("It won't be logged and these lifts won't progress, but the programme moves on to the next session.")
             }
             .task(id: reloadToken) { resolveSession() }
-            .task {
-                #if DEBUG
-                if DebugSeed.isScreenshotMode { return }
-                #endif
-                NotificationManager.requestAuthorization()
-            }
         }
     }
 
@@ -123,7 +119,12 @@ private struct SessionView: View {
                                     logs: session.sortedLogs.filter { $0.order == order },
                                     units: programme.units,
                                     onSwap: { swapTarget = p },
-                                    onSetCompleted: { timer.start(seconds: p.restSeconds, exerciseName: p.exerciseName) })
+                                    onSetCompleted: {
+                                        // Ask for notification permission contextually, the first
+                                        // time a rest actually starts — not on tab load.
+                                        NotificationManager.requestAuthorization()
+                                        timer.start(seconds: p.restSeconds, exerciseName: p.exerciseName)
+                                    })
                 }
             }
 

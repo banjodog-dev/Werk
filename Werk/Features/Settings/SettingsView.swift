@@ -8,6 +8,7 @@ struct SettingsView: View {
     @State private var apiKey = ""
     @State private var keySaved = KeychainStore.hasAPIKey
     @State private var showDeleteConfirm = false
+    @State private var healthConnected = HealthKitManager.shared.canShareWorkouts
 
     var body: some View {
         NavigationStack {
@@ -29,6 +30,24 @@ struct SettingsView: View {
                         }
                         .disabled(apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         Text("Used only to design programmes. Stored locally; never leaves your device except to call api.anthropic.com.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
+
+                Section("Apple Health") {
+                    if !HealthKitManager.shared.isAvailable {
+                        Text("Not available on this device.").foregroundStyle(.secondary)
+                    } else if healthConnected {
+                        Label("Completed workouts sync to Apple Health", systemImage: "heart.fill")
+                            .foregroundStyle(.pink)
+                    } else {
+                        Button("Connect Apple Health") {
+                            Task {
+                                await HealthKitManager.shared.requestAuthorization()
+                                healthConnected = HealthKitManager.shared.canShareWorkouts
+                            }
+                        }
+                        Text("Saves your completed workouts (type and duration) to Health, and can read your bodyweight during setup.")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                 }

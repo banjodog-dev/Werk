@@ -18,12 +18,18 @@ targets:
     platform: iOS
     sources:
       - path: Werk
+    entitlements:
+      path: Werk/Werk.entitlements
+      properties:
+        com.apple.developer.healthkit: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.jvadnais.Werk
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
         INFOPLIST_KEY_CFBundleDisplayName: Werk
+        INFOPLIST_KEY_NSHealthShareUsageDescription: "Werk can read your most recent bodyweight to set up your programme."
+        INFOPLIST_KEY_NSHealthUpdateUsageDescription: "Werk saves your completed workouts to Apple Health."
         TARGETED_DEVICE_FAMILY: "1"
         SWIFT_EMIT_LOC_STRINGS: YES
         ENABLE_PREVIEWS: YES

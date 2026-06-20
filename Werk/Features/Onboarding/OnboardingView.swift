@@ -59,6 +59,17 @@ struct OnboardingView: View {
                             .keyboardType(.decimalPad).multilineTextAlignment(.trailing)
                         Text(units.display.lowercased()).foregroundStyle(.secondary)
                     }
+                    if HealthKitManager.shared.isAvailable {
+                        Button {
+                            Task {
+                                guard await HealthKitManager.shared.requestAuthorization(),
+                                      let kg = await HealthKitManager.shared.latestBodyweightKg() else { return }
+                                bodyweight = (units == .lb ? kg * 2.20462 : kg).rounded()
+                            }
+                        } label: {
+                            Label("Use Apple Health weight", systemImage: "heart.fill")
+                        }
+                    }
                 }
 
                 Section("Equipment") {
