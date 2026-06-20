@@ -26,9 +26,7 @@ struct OnboardingView: View {
             Form {
                 Section("Goal") {
                     HStack {
-                        Picker("Objective", selection: $goal) {
-                            ForEach(Goal.allCases) { Text($0.display).tag($0) }
-                        }
+                        Text("Objective")
                         Button {
                             showGoalInfo = true
                         } label: {
@@ -36,6 +34,11 @@ struct OnboardingView: View {
                         }
                         .buttonStyle(.borderless)
                         .accessibilityLabel("What do the objectives mean?")
+                        Spacer()
+                        Picker("Objective", selection: $goal) {
+                            ForEach(Goal.allCases) { Text($0.display).tag($0) }
+                        }
+                        .labelsHidden()
                     }
                     Picker("Experience", selection: $experience) {
                         ForEach(Experience.allCases) { Text($0.display).tag($0) }
