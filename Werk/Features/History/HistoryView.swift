@@ -57,9 +57,9 @@ struct HistoryView: View {
                         Text(trend.exercise).font(.serif(22)).foregroundStyle(.white)
                         Chart(trend.points, id: \.date) { point in
                             LineMark(x: .value("Date", point.date), y: .value("e1RM", point.e1rm))
-                                .foregroundStyle(Theme.accent)
+                                .foregroundStyle(Theme.accentGradient)
                             PointMark(x: .value("Date", point.date), y: .value("e1RM", point.e1rm))
-                                .foregroundStyle(Theme.accent)
+                                .foregroundStyle(Theme.accentGradient)
                         }
                         .frame(height: 150)
                         .chartYAxisLabel("est. 1RM (\(programme.units.display.lowercased()))")

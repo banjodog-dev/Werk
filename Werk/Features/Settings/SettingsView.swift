@@ -27,11 +27,11 @@ struct SettingsView: View {
     private var apiKeySection: some View {
         CardSection(title: "Anthropic API key") {
             if APIKeyProvider.usingHardcodedKey {
-                Label("Using built-in API key", systemImage: "checkmark.shield").foregroundStyle(Theme.accent)
+                Label("Using built-in API key", systemImage: "checkmark.shield").foregroundStyle(Theme.accentGradient)
                 Text("The key is baked into the app (Secrets.swift). To change it, edit that file and rebuild.")
                     .font(.footnote).foregroundStyle(Theme.secondaryText)
             } else if keySaved {
-                Label("Key saved in Keychain", systemImage: "checkmark.shield").foregroundStyle(Theme.accent)
+                Label("Key saved in Keychain", systemImage: "checkmark.shield").foregroundStyle(Theme.accentGradient)
                 Button("Remove key", role: .destructive) {
                     KeychainStore.deleteAPIKey(); keySaved = false; apiKey = ""
                 }

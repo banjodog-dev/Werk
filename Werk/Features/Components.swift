@@ -8,28 +8,19 @@ struct WerkScreen<Content: View>: View {
     @ViewBuilder var content: Content
 
     var body: some View {
-        ZStack {
-            Theme.background.ignoresSafeArea()
-            VStack(alignment: .leading, spacing: 0) {
-                HStack {
-                    Text("WERK").font(.system(size: 15, weight: .semibold))
-                        .tracking(6).foregroundStyle(Theme.secondaryText)
-                    Spacer()
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 22) {
+                    content
                 }
-                .padding(.horizontal, 20).padding(.top, 8)
-                PrideKeyline(height: 0.75, opacity: 0.45)
-                    .padding(.horizontal, 20).padding(.top, 10).padding(.bottom, 4)
-
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 22) {
-                        Text(title).font(.serif(40)).foregroundStyle(.white).padding(.top, 8)
-                        content
-                    }
-                    .padding(.horizontal, 20)
-                    .padding(.bottom, 30)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
+                .padding(.horizontal, 20)
+                .padding(.top, 8)
+                .padding(.bottom, 30)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
+            .background(Theme.background)
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.large)
         }
     }
 }

@@ -42,7 +42,7 @@ struct ProgrammeView: View {
                 Text(p.exerciseName).font(.subheadline.weight(.medium)).foregroundStyle(.white)
                 Spacer()
                 Text(Format.load(p.currentLoad, units: programme.units))
-                    .font(.subheadline.monospaced()).foregroundStyle(Theme.accent)
+                    .font(.subheadline.monospaced()).foregroundStyle(Theme.accentGradient)
             }
             HStack(spacing: 6) {
                 Text("\(p.sets)×\(Format.reps(min: p.repMin, max: p.repMax))")
@@ -65,7 +65,7 @@ private struct BlockTimeline: View {
                 let pos = Periodization.position(week: week, accumulationWeeks: accumulationWeeks)
                 VStack(spacing: 3) {
                     RoundedRectangle(cornerRadius: 3)
-                        .fill(pos.isDeload ? Color.orange : Theme.accent)
+                        .fill(pos.isDeload ? AnyShapeStyle(Color.orange) : AnyShapeStyle(Theme.accentGradient))
                         .frame(height: pos.isDeload ? 14 : 14 + CGFloat(pos.accumulationWeek ?? 1) * 4)
                     Text("\(week)").font(.system(size: 8)).foregroundStyle(Theme.secondaryText)
                 }

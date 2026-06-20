@@ -16,6 +16,7 @@ struct WerkApp: App {
 
     init() {
         UNUserNotificationCenter.current().delegate = notificationDelegate
+        NavBarStyle.apply()
 
         let schema = Schema([
             TrainingProfile.self,

@@ -2,8 +2,21 @@ import SwiftUI
 
 /// Central design tokens. Tweak here to retune the whole look.
 enum Theme {
-    /// Lime / chartreuse accent.
-    static let accent = Color(red: 0.80, green: 0.93, blue: 0.22)
+    /// Muted lime-green accent (solid) — used for system tints that require a Color.
+    static let accent = Color(red: 0.70, green: 0.84, blue: 0.38)
+
+    /// The accent as a muted green gradient (light at top, deeper at the bottom). Used for the
+    /// prominent accent fills and text so they get the same soft "emanating" treatment as the
+    /// title, while staying a single colour.
+    static var accentGradient: LinearGradient {
+        LinearGradient(
+            colors: [
+                Color(red: 0.81, green: 0.92, blue: 0.53),
+                Color(red: 0.47, green: 0.66, blue: 0.33),
+            ],
+            startPoint: .top, endPoint: .bottom
+        )
+    }
     /// Near-black app background.
     static let background = Color(red: 0.035, green: 0.045, blue: 0.05)
     /// Subtle elevated card fill + hairline stroke.

@@ -10,25 +10,40 @@ struct TodayView: View {
     @State private var showCancelConfirm = false
 
     var body: some View {
-        ZStack {
-            Theme.background.ignoresSafeArea()
-            VStack(alignment: .leading, spacing: 0) {
-                header
-                Group {
-                    if let session {
-                        SessionScroll(session: session, programme: programme) {
-                            WorkoutService.complete(session, programme: programme, context: context)
-                            let finished = session
-                            Task { await HealthKitManager.shared.save(session: finished) }
-                            self.session = nil
-                            reloadToken += 1
+        NavigationStack {
+            Group {
+                if let session {
+                    SessionScroll(session: session, programme: programme) {
+                        WorkoutService.complete(session, programme: programme, context: context)
+                        let finished = session
+                        Task { await HealthKitManager.shared.save(session: finished) }
+                        self.session = nil
+                        reloadToken += 1
+                    }
+                } else {
+                    ContentUnavailableView("Programme complete",
+                                           systemImage: "checkmark.seal",
+                                           description: Text("You've logged every session. Add or regenerate a programme in Settings."))
+                }
+            }
+            .background(Theme.background)
+            .navigationTitle("Today")
+            .navigationBarTitleDisplayMode(.large)
+            .toolbar {
+                if session != nil {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Menu {
+                            if session?.startedAt != nil {
+                                Button(role: .destructive) { showCancelConfirm = true } label: {
+                                    Label("Cancel workout", systemImage: "xmark.circle")
+                                }
+                            }
+                            Button(role: .destructive) { showSkipConfirm = true } label: {
+                                Label("Skip this workout", systemImage: "forward.end")
+                            }
+                        } label: {
+                            Image(systemName: "ellipsis.circle")
                         }
-                    } else {
-                        Spacer()
-                        ContentUnavailableView("Programme complete",
-                                               systemImage: "checkmark.seal",
-                                               description: Text("You've logged every session. Add or regenerate a programme in Settings."))
-                        Spacer()
                     }
                 }
             }
@@ -48,43 +63,6 @@ struct TodayView: View {
             Text("Discards the sets you've logged and resets the timer. This workout stays next in line and starts fresh — nothing is skipped or progressed.")
         }
         .task(id: reloadToken) { resolveSession() }
-    }
-
-    // MARK: - Header (WERK wordmark + overflow menu + the pride keyline)
-
-    private var header: some View {
-        VStack(spacing: 10) {
-            HStack {
-                Text("WERK")
-                    .font(.system(size: 15, weight: .semibold))
-                    .tracking(6)
-                    .foregroundStyle(Theme.secondaryText)
-                Spacer()
-                if session != nil {
-                    Menu {
-                        if session?.startedAt != nil {
-                            Button(role: .destructive) { showCancelConfirm = true } label: {
-                                Label("Cancel workout", systemImage: "xmark.circle")
-                            }
-                        }
-                        Button(role: .destructive) { showSkipConfirm = true } label: {
-                            Label("Skip this workout", systemImage: "forward.end")
-                        }
-                    } label: {
-                        Image(systemName: "ellipsis")
-                            .font(.headline)
-                            .foregroundStyle(.white)
-                            .frame(width: 36, height: 36)
-                            .background(Circle().fill(Theme.card))
-                            .overlay(Circle().strokeBorder(Theme.cardStroke))
-                    }
-                }
-            }
-            PrideKeyline(height: 0.75, opacity: 0.45)
-        }
-        .padding(.horizontal, 20)
-        .padding(.top, 8)
-        .padding(.bottom, 4)
     }
 
     private func resolve(_ action: (WorkoutSession) -> Void) {
@@ -127,10 +105,8 @@ private struct SessionScroll: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
-                Text("Today").font(.serif(40, .regular)).foregroundStyle(.white)
-                    .padding(.top, 8)
-
                 sessionCard
+                    .padding(.top, 8)
 
                 ForEach(orders, id: \.self) { order in
                     if let p = prescriptionsByOrder[order] {
@@ -148,7 +124,7 @@ private struct SessionScroll: View {
                 Button(action: onComplete) {
                     Text("Complete session").font(.headline)
                         .frame(maxWidth: .infinity).padding(.vertical, 15)
-                        .background(Theme.accent, in: RoundedRectangle(cornerRadius: 14))
+                        .background(Theme.accentGradient, in: RoundedRectangle(cornerRadius: 14))
                         .foregroundStyle(Theme.background)
                 }
                 .padding(.top, 4)
@@ -183,7 +159,7 @@ private struct SessionScroll: View {
                     .font(.subheadline.weight(.bold))
                     .foregroundStyle(Theme.background)
                     .frame(width: 30, height: 30)
-                    .background(Theme.accent, in: RoundedRectangle(cornerRadius: 8))
+                    .background(Theme.accentGradient, in: RoundedRectangle(cornerRadius: 8))
                 Text("Week \(session.week) · Block \(session.blockNumber)")
                     .font(.title3.weight(.semibold)).foregroundStyle(.white)
                 Spacer()
@@ -230,7 +206,7 @@ private struct WorkoutTimerRow: View {
             Button(action: onStart) {
                 Label("Start workout", systemImage: "play.fill")
                     .font(.headline).frame(maxWidth: .infinity).padding(.vertical, 10)
-                    .background(Theme.accent, in: RoundedRectangle(cornerRadius: 11))
+                    .background(Theme.accentGradient, in: RoundedRectangle(cornerRadius: 11))
                     .foregroundStyle(Theme.background)
             }
         }
@@ -260,7 +236,7 @@ private struct ExerciseCard: View {
                 }
                 Spacer()
                 Button(action: onSwap) {
-                    Image(systemName: "arrow.left.arrow.right").font(.headline).foregroundStyle(Theme.accent)
+                    Image(systemName: "arrow.left.arrow.right").font(.headline).foregroundStyle(Theme.accentGradient)
                 }
                 .buttonStyle(.plain)
             }
@@ -309,7 +285,7 @@ private struct SetRow: View {
             HStack(spacing: 10) {
                 Button { toggle() } label: {
                     Image(systemName: log.completed ? "checkmark.circle.fill" : "circle")
-                        .font(.title3).foregroundStyle(log.completed ? Theme.accent : Theme.secondaryText)
+                        .font(.title3).foregroundStyle(log.completed ? AnyShapeStyle(Theme.accentGradient) : AnyShapeStyle(Theme.secondaryText))
                 }
                 .buttonStyle(.plain)
                 Text(label).font(.subheadline)
@@ -337,7 +313,7 @@ private struct SetRow: View {
                 Text("×").foregroundStyle(Theme.secondaryText)
                 TextField("", value: $log.actualReps, format: .number)
                     .keyboardType(.numberPad).multilineTextAlignment(.leading)
-                    .font(.title3.weight(.medium)).foregroundStyle(Theme.accent).frame(width: 34)
+                    .font(.title3.weight(.medium)).foregroundStyle(Theme.accentGradient).frame(width: 34)
             }
             .frame(width: SetColumns.repsW, alignment: .center)
 
@@ -388,10 +364,10 @@ private struct RestTimerBar: View {
     var body: some View {
         VStack(spacing: 8) {
             HStack {
-                Image(systemName: "timer").foregroundStyle(Theme.accent)
+                Image(systemName: "timer").foregroundStyle(Theme.accentGradient)
                 Text("Rest · \(timer.exerciseName)").font(.subheadline).lineLimit(1).foregroundStyle(.white)
                 Spacer()
-                Text(timer.label).font(.title3.monospacedDigit().bold()).foregroundStyle(Theme.accent)
+                Text(timer.label).font(.title3.monospacedDigit().bold()).foregroundStyle(Theme.accentGradient)
             }
             ProgressView(value: timer.progress).tint(Theme.accent)
             HStack {
