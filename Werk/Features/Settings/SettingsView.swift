@@ -14,7 +14,12 @@ struct SettingsView: View {
         NavigationStack {
             Form {
                 Section("Anthropic API key") {
-                    if keySaved {
+                    if APIKeyProvider.usingHardcodedKey {
+                        Label("Using built-in API key", systemImage: "checkmark.shield")
+                            .foregroundStyle(.green)
+                        Text("The key is baked into the app (Secrets.swift). To change it, edit that file and rebuild.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    } else if keySaved {
                         Label("Key saved in Keychain", systemImage: "checkmark.shield")
                             .foregroundStyle(.green)
                         Button("Remove key", role: .destructive) {

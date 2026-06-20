@@ -16,5 +16,6 @@ Werk/Werk.entitlements
 # macOS
 .DS_Store
 
-# Secrets — the Anthropic API key lives in the Keychain, never in the repo
+# Secrets — hardcoded Anthropic API key, baked into the local build, never committed
 *.secret
+Werk/Secrets.swift

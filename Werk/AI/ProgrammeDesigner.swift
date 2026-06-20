@@ -27,7 +27,7 @@ struct ProgrammeDesigner {
     enum Source { case ai, fallback(reason: String) }
 
     func design(input: TrainingInput) async -> (ProgrammeBlueprint, Source) {
-        guard let key = KeychainStore.apiKey() else {
+        guard let key = APIKeyProvider.key else {
             return (ProgrammeFactory.make(input: input, catalog: catalog), .fallback(reason: "No API key — using built-in best-practice template."))
         }
         do {
