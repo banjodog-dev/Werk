@@ -7,43 +7,49 @@ struct ProgrammeView: View {
     let programme: Programme
 
     var body: some View {
-        NavigationStack {
-            List {
-                Section("Schedule") {
-                    LabeledContent("Goal", value: programme.goal.display)
-                    LabeledContent("Split", value: programme.splitType.display)
-                    LabeledContent("Length", value: "\(programme.totalWeeks) weeks")
-                    LabeledContent("Blocks", value: "\(programme.accumulationWeeks) build + 1 deload")
-                }
+        WerkScreen(title: "Programme") {
+            CardSection(title: "Schedule") {
+                InfoRow(label: "Goal", value: programme.goal.display)
+                InfoRow(label: "Split", value: programme.splitType.display)
+                InfoRow(label: "Length", value: "\(programme.totalWeeks) weeks")
+                InfoRow(label: "Blocks", value: "\(programme.accumulationWeeks) build + 1 deload")
+            }
 
-                Section("Block structure") {
-                    BlockTimeline(totalWeeks: programme.totalWeeks, accumulationWeeks: programme.accumulationWeeks)
-                        .padding(.vertical, 4)
-                }
+            CardSection(title: "Block structure") {
+                BlockTimeline(totalWeeks: programme.totalWeeks, accumulationWeeks: programme.accumulationWeeks)
+                    .padding(.vertical, 2)
+            }
 
-                ForEach(programme.sortedDays) { day in
-                    Section(day.name) {
-                        ForEach(day.sortedPrescriptions) { p in
-                            VStack(alignment: .leading, spacing: 3) {
-                                HStack {
-                                    Text(p.exerciseName).font(.subheadline.weight(.medium))
-                                    Spacer()
-                                    Text(Format.load(p.currentLoad, units: programme.units))
-                                        .font(.subheadline.monospaced())
-                                }
-                                HStack(spacing: 6) {
-                                    Text("\(p.sets)×\(Format.reps(min: p.repMin, max: p.repMax))")
-                                    Text("·"); Text(Format.rir(p.currentRIR))
-                                    if p.specialSet != .none { Text("·"); Text(p.specialSet.display) }
-                                }
-                                .font(.caption).foregroundStyle(.secondary)
-                            }
-                            .padding(.vertical, 2)
+            ForEach(programme.sortedDays) { day in
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(day.name).font(.serif(24)).foregroundStyle(.white)
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(Array(day.sortedPrescriptions.enumerated()), id: \.element.id) { index, p in
+                            if index > 0 { Keyline(color: .white, maxOpacity: 0.08).padding(.vertical, 10) }
+                            prescriptionRow(p)
                         }
                     }
+                    .padding(16)
+                    .werkCard()
                 }
             }
-            .navigationTitle("Programme")
+        }
+    }
+
+    private func prescriptionRow(_ p: ExercisePrescription) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack {
+                Text(p.exerciseName).font(.subheadline.weight(.medium)).foregroundStyle(.white)
+                Spacer()
+                Text(Format.load(p.currentLoad, units: programme.units))
+                    .font(.subheadline.monospaced()).foregroundStyle(Theme.accent)
+            }
+            HStack(spacing: 6) {
+                Text("\(p.sets)×\(Format.reps(min: p.repMin, max: p.repMax))")
+                Text("·"); Text(Format.rir(p.currentRIR))
+                if p.specialSet != .none { Text("·"); Text(p.specialSet.display) }
+            }
+            .font(.caption).foregroundStyle(Theme.secondaryText)
         }
     }
 }
@@ -57,11 +63,11 @@ private struct BlockTimeline: View {
         HStack(spacing: 4) {
             ForEach(1...totalWeeks, id: \.self) { week in
                 let pos = Periodization.position(week: week, accumulationWeeks: accumulationWeeks)
-                VStack(spacing: 2) {
+                VStack(spacing: 3) {
                     RoundedRectangle(cornerRadius: 3)
-                        .fill(pos.isDeload ? Color.orange : Color.accentColor)
+                        .fill(pos.isDeload ? Color.orange : Theme.accent)
                         .frame(height: pos.isDeload ? 14 : 14 + CGFloat(pos.accumulationWeek ?? 1) * 4)
-                    Text("\(week)").font(.system(size: 8)).foregroundStyle(.secondary)
+                    Text("\(week)").font(.system(size: 8)).foregroundStyle(Theme.secondaryText)
                 }
             }
         }

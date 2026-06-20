@@ -14,6 +14,8 @@ struct RootView: View {
                 OnboardingView()
             }
         }
+        .tint(Theme.accent)
+        .preferredColorScheme(.dark)
         #if DEBUG
         .onAppear { DebugSeed.seedIfRequested(context: context, existing: activePrograms) }
         #endif

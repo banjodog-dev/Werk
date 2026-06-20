@@ -7,49 +7,88 @@ struct TodayView: View {
     @State private var session: WorkoutSession?
     @State private var reloadToken = 0
     @State private var showSkipConfirm = false
+    @State private var showCancelConfirm = false
 
     var body: some View {
-        NavigationStack {
-            Group {
-                if let session {
-                    SessionView(session: session, programme: programme) {
-                        WorkoutService.complete(session, programme: programme, context: context)
-                        let finished = session
-                        Task { await HealthKitManager.shared.save(session: finished) }
-                        self.session = nil
-                        reloadToken += 1
+        ZStack {
+            Theme.background.ignoresSafeArea()
+            VStack(alignment: .leading, spacing: 0) {
+                header
+                Group {
+                    if let session {
+                        SessionScroll(session: session, programme: programme) {
+                            WorkoutService.complete(session, programme: programme, context: context)
+                            let finished = session
+                            Task { await HealthKitManager.shared.save(session: finished) }
+                            self.session = nil
+                            reloadToken += 1
+                        }
+                    } else {
+                        Spacer()
+                        ContentUnavailableView("Programme complete",
+                                               systemImage: "checkmark.seal",
+                                               description: Text("You've logged every session. Add or regenerate a programme in Settings."))
+                        Spacer()
                     }
-                } else {
-                    ContentUnavailableView("Programme complete",
-                                           systemImage: "checkmark.seal",
-                                           description: Text("You've logged every session. Add or regenerate a programme in Settings."))
                 }
             }
-            .navigationTitle("Today")
-            .toolbar {
+        }
+        .confirmationDialog("Skip this workout?",
+                            isPresented: $showSkipConfirm, titleVisibility: .visible) {
+            Button("Skip workout", role: .destructive) { resolve { WorkoutService.skip($0, context: context) } }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("It won't be logged and these lifts won't progress, but the programme moves on to the next session.")
+        }
+        .confirmationDialog("Cancel this workout?",
+                            isPresented: $showCancelConfirm, titleVisibility: .visible) {
+            Button("Cancel workout", role: .destructive) { resolve { WorkoutService.cancel($0, context: context) } }
+            Button("Keep going", role: .cancel) {}
+        } message: {
+            Text("Discards the sets you've logged and resets the timer. This workout stays next in line and starts fresh — nothing is skipped or progressed.")
+        }
+        .task(id: reloadToken) { resolveSession() }
+    }
+
+    // MARK: - Header (WERK wordmark + overflow menu + the pride keyline)
+
+    private var header: some View {
+        VStack(spacing: 10) {
+            HStack {
+                Text("WERK")
+                    .font(.system(size: 15, weight: .semibold))
+                    .tracking(6)
+                    .foregroundStyle(Theme.secondaryText)
+                Spacer()
                 if session != nil {
                     Menu {
+                        if session?.startedAt != nil {
+                            Button(role: .destructive) { showCancelConfirm = true } label: {
+                                Label("Cancel workout", systemImage: "xmark.circle")
+                            }
+                        }
                         Button(role: .destructive) { showSkipConfirm = true } label: {
                             Label("Skip this workout", systemImage: "forward.end")
                         }
-                    } label: { Image(systemName: "ellipsis.circle") }
-                }
-            }
-            .confirmationDialog("Skip this workout?",
-                                isPresented: $showSkipConfirm, titleVisibility: .visible) {
-                Button("Skip workout", role: .destructive) {
-                    if let s = session {
-                        WorkoutService.skip(s, context: context)
-                        session = nil
-                        reloadToken += 1
+                    } label: {
+                        Image(systemName: "ellipsis")
+                            .font(.headline)
+                            .foregroundStyle(.white)
+                            .frame(width: 36, height: 36)
+                            .background(Circle().fill(Theme.card))
+                            .overlay(Circle().strokeBorder(Theme.cardStroke))
                     }
                 }
-                Button("Cancel", role: .cancel) {}
-            } message: {
-                Text("It won't be logged and these lifts won't progress, but the programme moves on to the next session.")
             }
-            .task(id: reloadToken) { resolveSession() }
+            PrideKeyline(height: 0.75, opacity: 0.45)
         }
+        .padding(.horizontal, 20)
+        .padding(.top, 8)
+        .padding(.bottom, 4)
+    }
+
+    private func resolve(_ action: (WorkoutSession) -> Void) {
+        if let s = session { action(s); session = nil; reloadToken += 1 }
     }
 
     private func resolveSession() {
@@ -59,7 +98,9 @@ struct TodayView: View {
     }
 }
 
-private struct SessionView: View {
+// MARK: - Scrollable session content
+
+private struct SessionScroll: View {
     @Bindable var session: WorkoutSession
     let programme: Programme
     let onComplete: () -> Void
@@ -73,67 +114,47 @@ private struct SessionView: View {
         guard let day = programme.sortedDays.first(where: { $0.dayIndex == session.dayIndex }) else { return [:] }
         return Dictionary(uniqueKeysWithValues: day.sortedPrescriptions.map { ($0.order, $0) })
     }
-
-    private var pos: BlockPosition {
-        Periodization.position(week: session.week, accumulationWeeks: programme.accumulationWeeks)
-    }
-
+    private var pos: BlockPosition { Periodization.position(week: session.week, accumulationWeeks: programme.accumulationWeeks) }
     private var orders: [Int] { Array(Set(session.sortedLogs.map(\.order))).sorted() }
-
-    private var equipment: Set<Equipment> {
-        profiles.first?.equipment ?? Set(Equipment.allCases)
-    }
-
+    private var equipment: Set<Equipment> { profiles.first?.equipment ?? Set(Equipment.allCases) }
     private var trainingInput: TrainingInput {
         profiles.first?.input ?? TrainingInput(
             goal: programme.goal, experience: .intermediate, daysPerWeek: programme.daysPerWeek,
             sessionMinutes: 60, units: programme.units, bodyweight: 80,
-            equipment: equipment, injuries: "", likes: "", dislikes: ""
-        )
+            equipment: equipment, injuries: "", likes: "", dislikes: "")
     }
 
     var body: some View {
-        List {
-            Section {
-                HStack {
-                    Label("Week \(session.week) · Block \(session.blockNumber)", systemImage: "calendar")
-                    Spacer()
-                    if pos.isDeload {
-                        Text("DELOAD").font(.caption.bold()).padding(.horizontal, 8).padding(.vertical, 2)
-                            .background(.orange.opacity(0.2)).clipShape(Capsule())
+        ScrollView {
+            VStack(alignment: .leading, spacing: 22) {
+                Text("Today").font(.serif(40, .regular)).foregroundStyle(.white)
+                    .padding(.top, 8)
+
+                sessionCard
+
+                ForEach(orders, id: \.self) { order in
+                    if let p = prescriptionsByOrder[order] {
+                        ExerciseCard(prescription: p,
+                                     logs: session.sortedLogs.filter { $0.order == order },
+                                     units: programme.units,
+                                     onSwap: { swapTarget = p },
+                                     onSetCompleted: {
+                                         NotificationManager.requestAuthorization()
+                                         timer.start(seconds: p.restSeconds, exerciseName: p.exerciseName)
+                                     })
                     }
                 }
-                Text("\(session.dayName) · target \(Format.rir(Periodization.targetRIR(at: pos)))")
-                    .font(.subheadline).foregroundStyle(.secondary)
-                if session.isReentry {
-                    Label("Back after \(session.reentryGapDays) days off — starting ~\(session.reentryPercent)% lighter to re-acclimate.",
-                          systemImage: "arrow.uturn.backward.circle")
-                        .font(.caption).foregroundStyle(.blue)
-                }
-                WorkoutTimerRow(session: session) { WorkoutService.start(session, context: context) }
-            }
 
-            ForEach(orders, id: \.self) { order in
-                if let p = prescriptionsByOrder[order] {
-                    ExerciseLogCard(prescription: p,
-                                    logs: session.sortedLogs.filter { $0.order == order },
-                                    units: programme.units,
-                                    onSwap: { swapTarget = p },
-                                    onSetCompleted: {
-                                        // Ask for notification permission contextually, the first
-                                        // time a rest actually starts — not on tab load.
-                                        NotificationManager.requestAuthorization()
-                                        timer.start(seconds: p.restSeconds, exerciseName: p.exerciseName)
-                                    })
-                }
-            }
-
-            Section {
                 Button(action: onComplete) {
-                    Text("Complete session & progress").bold().frame(maxWidth: .infinity)
+                    Text("Complete session").font(.headline)
+                        .frame(maxWidth: .infinity).padding(.vertical, 15)
+                        .background(Theme.accent, in: RoundedRectangle(cornerRadius: 14))
+                        .foregroundStyle(Theme.background)
                 }
-                .buttonStyle(.borderedProminent)
+                .padding(.top, 4)
             }
+            .padding(.horizontal, 20)
+            .padding(.bottom, 30)
         }
         .safeAreaInset(edge: .bottom) {
             if timer.isActive { RestTimerBar(timer: timer) }
@@ -144,9 +165,7 @@ private struct SessionView: View {
             guard let first = day?.sortedPrescriptions.first else { return }
             if DebugSeed.autoRest, !timer.isActive { timer.start(seconds: 95, exerciseName: first.exerciseName) }
             if DebugSeed.autoSwap, swapTarget == nil { swapTarget = first }
-            if DebugSeed.autoRunning, session.startedAt == nil {
-                session.startedAt = Date().addingTimeInterval(-754) // 12:34 elapsed
-            }
+            if DebugSeed.autoRunning, session.startedAt == nil { session.startedAt = Date().addingTimeInterval(-754) }
         }
         #endif
         .sheet(item: $swapTarget) { target in
@@ -155,6 +174,39 @@ private struct SessionView: View {
                                     session: session, programme: programme, context: context)
             }
         }
+    }
+
+    private var sessionCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 12) {
+                Image(systemName: "calendar")
+                    .font(.subheadline.weight(.bold))
+                    .foregroundStyle(Theme.background)
+                    .frame(width: 30, height: 30)
+                    .background(Theme.accent, in: RoundedRectangle(cornerRadius: 8))
+                Text("Week \(session.week) · Block \(session.blockNumber)")
+                    .font(.title3.weight(.semibold)).foregroundStyle(.white)
+                Spacer()
+                if pos.isDeload {
+                    Text("DELOAD").font(.caption.bold()).foregroundStyle(.orange)
+                        .padding(.horizontal, 8).padding(.vertical, 3)
+                        .background(.orange.opacity(0.18), in: Capsule())
+                } else {
+                    Image(systemName: "chevron.right").foregroundStyle(Theme.secondaryText)
+                }
+            }
+            Text("\(session.dayName) · target \(Format.rir(Periodization.targetRIR(at: pos)))")
+                .font(.subheadline).foregroundStyle(Theme.secondaryText)
+            if session.isReentry {
+                Label("Back after \(session.reentryGapDays) days off — starting ~\(session.reentryPercent)% lighter.",
+                      systemImage: "arrow.uturn.backward.circle")
+                    .font(.caption).foregroundStyle(Theme.rir)
+            }
+            Rectangle().fill(Theme.cardStroke).frame(height: 1).padding(.vertical, 2)
+            WorkoutTimerRow(session: session) { WorkoutService.start(session, context: context) }
+        }
+        .padding(18)
+        .werkCard()
     }
 }
 
@@ -168,59 +220,82 @@ private struct WorkoutTimerRow: View {
             TimelineView(.periodic(from: .now, by: 1)) { context in
                 let elapsed = max(0, Int(context.date.timeIntervalSince(start)))
                 HStack {
-                    Label("Workout time", systemImage: "stopwatch").foregroundStyle(.secondary)
+                    Label("Workout time", systemImage: "stopwatch").font(.subheadline).foregroundStyle(Theme.secondaryText)
                     Spacer()
-                    Text(Format.duration(elapsed)).font(.title3.monospacedDigit().bold())
-                        .contentTransition(.numericText())
+                    Text(Format.duration(elapsed)).font(.title3.monospacedDigit().weight(.semibold))
+                        .foregroundStyle(.white).contentTransition(.numericText())
                 }
             }
         } else {
             Button(action: onStart) {
-                Label("Start workout", systemImage: "play.circle.fill")
-                    .font(.headline).frame(maxWidth: .infinity)
+                Label("Start workout", systemImage: "play.fill")
+                    .font(.headline).frame(maxWidth: .infinity).padding(.vertical, 10)
+                    .background(Theme.accent, in: RoundedRectangle(cornerRadius: 11))
+                    .foregroundStyle(Theme.background)
             }
-            .buttonStyle(.borderedProminent)
-            .padding(.top, 2)
         }
     }
 }
 
-private struct ExerciseLogCard: View {
+// MARK: - Exercise card
+
+private struct ExerciseCard: View {
     let prescription: ExercisePrescription
     let logs: [SetLog]
     let units: Units
     let onSwap: () -> Void
     let onSetCompleted: () -> Void
 
-    // The logged exercise name (reflects a this-session-only swap); the prescription supplies the
-    // role/goal-derived metadata, which is identical for any same-role alternative.
     private var displayName: String {
         logs.first(where: { !$0.isWarmup })?.exerciseName ?? prescription.exerciseName
     }
 
     var body: some View {
-        Section {
-            ForEach(logs) { log in
-                SetRow(log: log, units: units, onCompletedWorkingSet: onSetCompleted)
-            }
-        } header: {
-            HStack(alignment: .firstTextBaseline) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(displayName).font(.headline).textCase(nil)
-                    HStack(spacing: 8) {
-                        Text("\(prescription.sets)×\(Format.reps(min: prescription.repMin, max: prescription.repMax))")
-                        Text("·"); Text(prescription.specialSet.display)
-                        Text("·"); Text("\(prescription.restSeconds)s rest")
-                    }
-                    .font(.caption).foregroundStyle(.secondary).textCase(nil)
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(displayName).font(.serif(24, .regular)).foregroundStyle(.white)
+                    Text("\(prescription.sets)×\(Format.reps(min: prescription.repMin, max: prescription.repMax)) · \(prescription.specialSet.display) · \(prescription.restSeconds)s rest")
+                        .font(.caption).foregroundStyle(Theme.secondaryText)
                 }
                 Spacer()
                 Button(action: onSwap) {
-                    Image(systemName: "arrow.left.arrow.right").font(.subheadline)
+                    Image(systemName: "arrow.left.arrow.right").font(.headline).foregroundStyle(Theme.accent)
                 }
-                .buttonStyle(.borderless)
+                .buttonStyle(.plain)
             }
+
+            VStack(spacing: 0) {
+                SetColumns.header
+                Keyline().padding(.bottom, 2)
+                ForEach(Array(logs.enumerated()), id: \.element.id) { index, log in
+                    if index > 0 { Rectangle().fill(Theme.cardStroke).frame(height: 1) }
+                    SetRow(log: log, units: units, onCompletedWorkingSet: onSetCompleted)
+                }
+            }
+            .padding(14)
+            .werkCard()
         }
+    }
+}
+
+/// Shared column widths so the header lines up with the rows.
+private enum SetColumns {
+    static let setW: CGFloat = 96
+    static let weightW: CGFloat = 96
+    static let repsW: CGFloat = 64
+    static let rirW: CGFloat = 46
+
+    static var header: some View {
+        HStack(spacing: 8) {
+            Text("SET").frame(width: setW, alignment: .leading)
+            Spacer(minLength: 0)
+            Text("WEIGHT").frame(width: weightW, alignment: .center)
+            Text("REPS").frame(width: repsW, alignment: .center)
+            Color.clear.frame(width: rirW)
+        }
+        .font(.caption2).tracking(1.5).foregroundStyle(Theme.secondaryText)
+        .padding(.bottom, 8)
     }
 }
 
@@ -230,35 +305,61 @@ private struct SetRow: View {
     let onCompletedWorkingSet: () -> Void
 
     var body: some View {
-        HStack(spacing: 10) {
-            Image(systemName: log.completed ? "checkmark.circle.fill" : "circle")
-                .foregroundStyle(log.completed ? .green : .secondary)
-                .onTapGesture { toggle() }
-
-            Text(label).font(.caption.monospaced()).frame(width: 52, alignment: .leading)
-                .foregroundStyle(log.isWarmup ? .secondary : .primary)
-
-            if log.prescribedLoad > 0 {
-                TextField("load", value: $log.actualLoad, format: .number)
-                    .keyboardType(.decimalPad).frame(width: 56)
-                Text(units.display.lowercased()).font(.caption).foregroundStyle(.secondary)
-            } else {
-                Text("BW").font(.caption).foregroundStyle(.secondary).frame(width: 56 + 28, alignment: .leading)
-            }
-
-            Text("×").foregroundStyle(.secondary)
-            TextField("reps", value: $log.actualReps, format: .number)
-                .keyboardType(.numberPad).frame(width: 38)
-
-            Spacer()
-            if !log.isWarmup {
-                Picker("RIR", selection: $log.rir) {
-                    ForEach([0.0, 1, 2, 3, 4, 5], id: \.self) { Text("\(Int($0))").tag($0) }
+        HStack(spacing: 8) {
+            HStack(spacing: 10) {
+                Button { toggle() } label: {
+                    Image(systemName: log.completed ? "checkmark.circle.fill" : "circle")
+                        .font(.title3).foregroundStyle(log.completed ? Theme.accent : Theme.secondaryText)
                 }
-                .pickerStyle(.menu).labelsHidden().frame(width: 56)
+                .buttonStyle(.plain)
+                Text(label).font(.subheadline)
+                    .foregroundStyle(log.isWarmup ? Theme.secondaryText : .white)
+            }
+            .frame(width: SetColumns.setW, alignment: .leading)
+
+            Spacer(minLength: 0)
+
+            // WEIGHT
+            HStack(spacing: 4) {
+                if log.prescribedLoad > 0 {
+                    TextField("", value: $log.actualLoad, format: .number)
+                        .keyboardType(.decimalPad).multilineTextAlignment(.trailing)
+                        .font(.title3.weight(.medium)).foregroundStyle(.white).frame(width: 56)
+                    Text(units.display.lowercased()).font(.caption).foregroundStyle(Theme.secondaryText)
+                } else {
+                    Text("BW").font(.subheadline).foregroundStyle(Theme.secondaryText)
+                }
+            }
+            .frame(width: SetColumns.weightW, alignment: .center)
+
+            // REPS
+            HStack(spacing: 3) {
+                Text("×").foregroundStyle(Theme.secondaryText)
+                TextField("", value: $log.actualReps, format: .number)
+                    .keyboardType(.numberPad).multilineTextAlignment(.leading)
+                    .font(.title3.weight(.medium)).foregroundStyle(Theme.accent).frame(width: 34)
+            }
+            .frame(width: SetColumns.repsW, alignment: .center)
+
+            // RIR
+            if log.isWarmup {
+                Color.clear.frame(width: SetColumns.rirW, height: 1)
+            } else {
+                Menu {
+                    Picker("RIR", selection: $log.rir) {
+                        ForEach([0.0, 1, 2, 3, 4, 5], id: \.self) { Text("\(Int($0))").tag($0) }
+                    }
+                } label: {
+                    HStack(spacing: 3) {
+                        Text("\(Int(log.rir))").font(.body.weight(.medium))
+                        Image(systemName: "chevron.up.chevron.down").font(.caption2)
+                    }
+                    .foregroundStyle(Theme.rir)
+                    .frame(width: SetColumns.rirW, alignment: .trailing)
+                }
             }
         }
-        .textFieldStyle(.roundedBorder)
+        .padding(.vertical, 10)
     }
 
     private func toggle() {
@@ -285,14 +386,14 @@ private struct RestTimerBar: View {
     @ObservedObject var timer: RestTimer
 
     var body: some View {
-        VStack(spacing: 6) {
+        VStack(spacing: 8) {
             HStack {
-                Image(systemName: "timer")
-                Text("Rest · \(timer.exerciseName)").font(.subheadline).lineLimit(1)
+                Image(systemName: "timer").foregroundStyle(Theme.accent)
+                Text("Rest · \(timer.exerciseName)").font(.subheadline).lineLimit(1).foregroundStyle(.white)
                 Spacer()
-                Text(timer.label).font(.title3.monospacedDigit().bold())
+                Text(timer.label).font(.title3.monospacedDigit().bold()).foregroundStyle(Theme.accent)
             }
-            ProgressView(value: timer.progress)
+            ProgressView(value: timer.progress).tint(Theme.accent)
             HStack {
                 Button("−15s") { timer.add(-15) }
                 Spacer()
@@ -300,13 +401,12 @@ private struct RestTimerBar: View {
                 Spacer()
                 Button("Skip") { timer.skip() }.bold()
             }
-            .font(.subheadline)
-            .buttonStyle(.bordered)
+            .font(.subheadline).buttonStyle(.bordered).tint(Theme.accent)
         }
-        .padding(12)
-        .background(.regularMaterial)
-        .clipShape(RoundedRectangle(cornerRadius: 14))
-        .padding(.horizontal)
+        .padding(14)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16))
+        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Theme.cardStroke))
+        .padding(.horizontal, 16)
         .padding(.bottom, 6)
     }
 }

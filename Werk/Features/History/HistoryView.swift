@@ -23,13 +23,9 @@ struct HistoryView: View {
             var bestThisSession: [String: Double] = [:]
             for log in session.sortedLogs where !log.isWarmup && log.completed {
                 let e = log.e1RM
-                if e > (bestThisSession[log.exerciseName] ?? 0) {
-                    bestThisSession[log.exerciseName] = e
-                }
+                if e > (bestThisSession[log.exerciseName] ?? 0) { bestThisSession[log.exerciseName] = e }
             }
-            for (name, e) in bestThisSession {
-                byExercise[name, default: []].append((session.date, e))
-            }
+            for (name, e) in bestThisSession { byExercise[name, default: []].append((session.date, e)) }
         }
         return byExercise
             .map { (exercise: $0.key, points: $0.value.map { (date: $0.0, e1rm: $0.1) }) }
@@ -38,32 +34,39 @@ struct HistoryView: View {
     }
 
     var body: some View {
-        NavigationStack {
+        WerkScreen(title: "Progress") {
             if sessions.isEmpty {
-                ContentUnavailableView("No history yet",
-                                       systemImage: "chart.line.uptrend.xyaxis",
-                                       description: Text("Complete a session and your estimated-1RM trend will appear here."))
-                    .navigationTitle("Progress")
-            } else {
-                List {
-                    Section("Sessions completed") {
-                        LabeledContent("Total", value: "\(sessions.count)")
-                        if let last = sessions.last {
-                            LabeledContent("Latest", value: "Week \(last.week) · \(last.dayName)")
-                        }
-                    }
-                    ForEach(trends, id: \.exercise) { trend in
-                        Section(trend.exercise) {
-                            Chart(trend.points, id: \.date) { point in
-                                LineMark(x: .value("Date", point.date), y: .value("e1RM", point.e1rm))
-                                PointMark(x: .value("Date", point.date), y: .value("e1RM", point.e1rm))
-                            }
-                            .frame(height: 140)
-                            .chartYAxisLabel("est. 1RM (\(programme.units.display.lowercased()))")
-                        }
+                CardSection {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Label("No history yet", systemImage: "chart.line.uptrend.xyaxis")
+                            .font(.headline).foregroundStyle(.white)
+                        Text("Complete a session and your estimated-1RM trend will appear here.")
+                            .font(.subheadline).foregroundStyle(Theme.secondaryText)
                     }
                 }
-                .navigationTitle("Progress")
+            } else {
+                CardSection(title: "Sessions completed") {
+                    InfoRow(label: "Total", value: "\(sessions.count)")
+                    if let last = sessions.last {
+                        InfoRow(label: "Latest", value: "Week \(last.week) · \(last.dayName)")
+                    }
+                }
+
+                ForEach(trends, id: \.exercise) { trend in
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text(trend.exercise).font(.serif(22)).foregroundStyle(.white)
+                        Chart(trend.points, id: \.date) { point in
+                            LineMark(x: .value("Date", point.date), y: .value("e1RM", point.e1rm))
+                                .foregroundStyle(Theme.accent)
+                            PointMark(x: .value("Date", point.date), y: .value("e1RM", point.e1rm))
+                                .foregroundStyle(Theme.accent)
+                        }
+                        .frame(height: 150)
+                        .chartYAxisLabel("est. 1RM (\(programme.units.display.lowercased()))")
+                        .padding(16)
+                        .werkCard()
+                    }
+                }
             }
         }
     }
