@@ -3,7 +3,7 @@ import Security
 
 /// Minimal Keychain wrapper for the Anthropic API key. Never store secrets in UserDefaults.
 enum KeychainStore {
-    private static let service = "com.jvadnais.Werk"
+    private static let service = "com.banjodog.werk"
     private static let account = "anthropic_api_key"
 
     static func saveAPIKey(_ key: String) {
