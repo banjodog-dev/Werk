@@ -117,11 +117,13 @@ private struct SessionScroll: View {
                         ExerciseCard(prescription: p,
                                      logs: session.sortedLogs.filter { $0.order == order },
                                      units: programme.units,
+                                     isActive: session.startedAt != nil,
                                      onSwap: { swapTarget = p },
                                      onSetCompleted: {
                                          NotificationManager.requestAuthorization()
                                          timer.start(seconds: p.restSeconds, exerciseName: p.exerciseName)
-                                     })
+                                     },
+                                     onSetUncompleted: { timer.skip() })
                     }
                 }
 
@@ -237,8 +239,10 @@ private struct ExerciseCard: View {
     let prescription: ExercisePrescription
     let logs: [SetLog]
     let units: Units
+    let isActive: Bool
     let onSwap: () -> Void
     let onSetCompleted: () -> Void
+    let onSetUncompleted: () -> Void
 
     private var displayName: String {
         logs.first(where: { !$0.isWarmup })?.exerciseName ?? prescription.exerciseName
@@ -264,11 +268,13 @@ private struct ExerciseCard: View {
                 Keyline().padding(.bottom, 2)
                 ForEach(Array(logs.enumerated()), id: \.element.id) { index, log in
                     if index > 0 { Rectangle().fill(Theme.cardStroke).frame(height: 1) }
-                    SetRow(log: log, units: units, onCompletedWorkingSet: onSetCompleted)
+                    SetRow(log: log, units: units, isActive: isActive,
+                           onCompletedWorkingSet: onSetCompleted, onUncompleted: onSetUncompleted)
                 }
             }
             .padding(14)
             .werkCard()
+            .opacity(isActive ? 1 : 0.55)
         }
     }
 }
@@ -296,7 +302,9 @@ private enum SetColumns {
 private struct SetRow: View {
     @Bindable var log: SetLog
     let units: Units
+    let isActive: Bool
     let onCompletedWorkingSet: () -> Void
+    let onUncompleted: () -> Void
 
     var body: some View {
         HStack(spacing: 8) {
@@ -306,6 +314,7 @@ private struct SetRow: View {
                         .font(.title3).foregroundStyle(log.completed ? AnyShapeStyle(Theme.accentGradient) : AnyShapeStyle(Theme.secondaryText))
                 }
                 .buttonStyle(.plain)
+                .disabled(!isActive)
                 Text(label).font(.subheadline)
                     .foregroundStyle(log.isWarmup ? Theme.secondaryText : .white)
             }
@@ -357,8 +366,10 @@ private struct SetRow: View {
     }
 
     private func toggle() {
+        guard isActive else { return }   // can't log sets until the workout is started
         log.completed.toggle()
-        if log.completed && !log.isWarmup { onCompletedWorkingSet() }
+        guard !log.isWarmup else { return }
+        if log.completed { onCompletedWorkingSet() } else { onUncompleted() }   // untick stops the rest timer
     }
 
     private var label: String {
