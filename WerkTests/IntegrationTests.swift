@@ -86,7 +86,7 @@ final class IntegrationTests: XCTestCase {
         let unwrapped = try XCTUnwrap(alt, "an alternative for the same muscle should exist")
 
         let session = try XCTUnwrap(WorkoutService.session(for: programme, week: 1, dayIndex: 0, context: context))
-        WorkoutService.swap(prescription: p, to: unwrapped, input: input,
+        WorkoutService.swap(prescription: p, to: unwrapped, scope: .futureWeeks, input: input,
                             session: session, programme: programme, context: context)
 
         XCTAssertEqual(p.exerciseID, unwrapped.id)
@@ -94,6 +94,33 @@ final class IntegrationTests: XCTestCase {
         let working = session.sortedLogs.filter { $0.order == 0 && !$0.isWarmup }
         XCTAssertFalse(working.isEmpty)
         XCTAssertTrue(working.allSatisfy { $0.exerciseID == unwrapped.id }, "session rows now reference the swapped exercise")
+    }
+
+    func testSwapThisSessionLeavesPrescriptionUnchanged() throws {
+        let context = try makeContext()
+        let programme = WorkoutService.insert(ProgrammeFactory.make(input: input), into: context)
+        let p = programme.sortedDays[0].sortedPrescriptions[0]
+        let originalID = p.exerciseID
+        let alt = try XCTUnwrap(ExerciseCatalog.shared
+            .candidates(for: p.primaryMuscle, equipment: input.equipment).first { $0.id != originalID })
+
+        let session = try XCTUnwrap(WorkoutService.session(for: programme, week: 1, dayIndex: 0, context: context))
+        WorkoutService.swap(prescription: p, to: alt, scope: .thisSession, input: input,
+                            session: session, programme: programme, context: context)
+
+        XCTAssertEqual(p.exerciseID, originalID, "this-session swap must not touch the programme template")
+        let working = session.sortedLogs.filter { $0.order == 0 && !$0.isWarmup }
+        XCTAssertTrue(working.allSatisfy { $0.exerciseID == alt.id }, "today's rows use the swapped exercise")
+    }
+
+    func testWarmupsCanBeDisabled() throws {
+        let context = try makeContext()
+        var noWarmups = input
+        noWarmups.includeWarmups = false
+        let programme = WorkoutService.insert(ProgrammeFactory.make(input: noWarmups), into: context)
+        XCTAssertFalse(programme.includeWarmups)
+        let session = try XCTUnwrap(WorkoutService.session(for: programme, week: 1, dayIndex: 0, context: context))
+        XCTAssertTrue(session.sortedLogs.allSatisfy { !$0.isWarmup }, "no warm-up rows when disabled")
     }
 
     func testSkipAdvancesSequenceWithoutProgressing() throws {
@@ -137,6 +164,23 @@ final class IntegrationTests: XCTestCase {
         // Re-entry must not re-trigger on the very next build (same gap reference).
         let s1Again = try XCTUnwrap(WorkoutService.session(for: programme, week: next.week, dayIndex: next.dayIndex, context: context))
         XCTAssertEqual(s1Again.persistentModelID, s1.persistentModelID, "reuses the same session, no second reduction")
+    }
+
+    func testWorkoutTimerRecordsDurationOnCompletion() throws {
+        let context = try makeContext()
+        let programme = WorkoutService.insert(ProgrammeFactory.make(input: input), into: context)
+        let session = try XCTUnwrap(WorkoutService.session(for: programme, week: 1, dayIndex: 0, context: context))
+
+        WorkoutService.start(session, context: context)
+        XCTAssertNotNil(session.startedAt)
+        // Simulate ~25 minutes elapsed.
+        session.startedAt = Date().addingTimeInterval(-1500)
+        try context.save()
+
+        for log in session.sortedLogs where !log.isWarmup { log.actualReps = log.prescribedReps; log.completed = true }
+        WorkoutService.complete(session, programme: programme, context: context)
+
+        XCTAssertEqual(Double(session.durationSeconds), 1500, accuracy: 5, "duration captured from the start timer")
     }
 
     func testDeloadBuildOmitsWarmups() throws {

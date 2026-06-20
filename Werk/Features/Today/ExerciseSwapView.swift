@@ -1,12 +1,14 @@
 import SwiftUI
 
 /// Lists equipment-matched alternatives that train the same primary muscle, for swapping a
-/// prescribed movement. Selecting one calls `onSelect`; the caller performs the swap.
+/// prescribed movement. The scope control decides whether the swap is just for today or for the
+/// rest of the programme. Selecting an exercise calls `onSelect` with the chosen scope.
 struct ExerciseSwapView: View {
     let prescription: ExercisePrescription
     let equipment: Set<Equipment>
-    let onSelect: (ExerciseDef) -> Void
+    let onSelect: (ExerciseDef, WorkoutService.SwapScope) -> Void
     @Environment(\.dismiss) private var dismiss
+    @State private var scope: WorkoutService.SwapScope = .futureWeeks
 
     private var candidates: [ExerciseDef] {
         ExerciseCatalog.shared
@@ -18,10 +20,23 @@ struct ExerciseSwapView: View {
     var body: some View {
         NavigationStack {
             List {
+                Section("Apply to") {
+                    Picker("Scope", selection: $scope) {
+                        Text("This session").tag(WorkoutService.SwapScope.thisSession)
+                        Text("Future weeks").tag(WorkoutService.SwapScope.futureWeeks)
+                    }
+                    .pickerStyle(.segmented)
+                    Text(scope == .thisSession
+                         ? "Swaps just today's workout. Your programme keeps the original exercise."
+                         : "Replaces it in the programme — progression continues on the new lift.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+
                 Section("Currently") {
                     Label(prescription.exerciseName, systemImage: "checkmark.circle.fill")
                         .foregroundStyle(.secondary)
                 }
+
                 Section("Alternatives for \(prescription.primaryMuscle.display)") {
                     if candidates.isEmpty {
                         Text("No other \(prescription.primaryMuscle.display.lowercased()) movements for your equipment.")
@@ -29,7 +44,7 @@ struct ExerciseSwapView: View {
                     }
                     ForEach(candidates) { def in
                         Button {
-                            onSelect(def)
+                            onSelect(def, scope)
                             dismiss()
                         } label: {
                             VStack(alignment: .leading, spacing: 2) {

@@ -114,6 +114,7 @@ private struct SessionView: View {
                           systemImage: "arrow.uturn.backward.circle")
                         .font(.caption).foregroundStyle(.blue)
                 }
+                WorkoutTimerRow(session: session) { WorkoutService.start(session, context: context) }
             }
 
             ForEach(orders, id: \.self) { order in
@@ -142,13 +143,43 @@ private struct SessionView: View {
             guard let first = day?.sortedPrescriptions.first else { return }
             if DebugSeed.autoRest, !timer.isActive { timer.start(seconds: 95, exerciseName: first.exerciseName) }
             if DebugSeed.autoSwap, swapTarget == nil { swapTarget = first }
+            if DebugSeed.autoRunning, session.startedAt == nil {
+                session.startedAt = Date().addingTimeInterval(-754) // 12:34 elapsed
+            }
         }
         #endif
         .sheet(item: $swapTarget) { target in
-            ExerciseSwapView(prescription: target, equipment: equipment) { def in
-                WorkoutService.swap(prescription: target, to: def, input: trainingInput,
+            ExerciseSwapView(prescription: target, equipment: equipment) { def, scope in
+                WorkoutService.swap(prescription: target, to: def, scope: scope, input: trainingInput,
                                     session: session, programme: programme, context: context)
             }
+        }
+    }
+}
+
+/// "Start workout" button before the session begins; a live elapsed clock once started.
+private struct WorkoutTimerRow: View {
+    @Bindable var session: WorkoutSession
+    let onStart: () -> Void
+
+    var body: some View {
+        if let start = session.startedAt {
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+                let elapsed = max(0, Int(context.date.timeIntervalSince(start)))
+                HStack {
+                    Label("Workout time", systemImage: "stopwatch").foregroundStyle(.secondary)
+                    Spacer()
+                    Text(Format.duration(elapsed)).font(.title3.monospacedDigit().bold())
+                        .contentTransition(.numericText())
+                }
+            }
+        } else {
+            Button(action: onStart) {
+                Label("Start workout", systemImage: "play.circle.fill")
+                    .font(.headline).frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            .padding(.top, 2)
         }
     }
 }
@@ -160,6 +191,12 @@ private struct ExerciseLogCard: View {
     let onSwap: () -> Void
     let onSetCompleted: () -> Void
 
+    // The logged exercise name (reflects a this-session-only swap); the prescription supplies the
+    // role/goal-derived metadata, which is identical for any same-role alternative.
+    private var displayName: String {
+        logs.first(where: { !$0.isWarmup })?.exerciseName ?? prescription.exerciseName
+    }
+
     var body: some View {
         Section {
             ForEach(logs) { log in
@@ -168,7 +205,7 @@ private struct ExerciseLogCard: View {
         } header: {
             HStack(alignment: .firstTextBaseline) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(prescription.exerciseName).font(.headline).textCase(nil)
+                    Text(displayName).font(.headline).textCase(nil)
                     HStack(spacing: 8) {
                         Text("\(prescription.sets)×\(Format.reps(min: prescription.repMin, max: prescription.repMax))")
                         Text("·"); Text(prescription.specialSet.display)

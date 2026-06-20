@@ -10,6 +10,7 @@ struct ProgrammeBlueprint: Sendable {
     var accumulationWeeks: Int
     var daysPerWeek: Int
     var units: Units
+    var includeWarmups: Bool
     var days: [DayBlueprint]
 }
 
@@ -164,6 +165,7 @@ enum ProgrammeFactory {
             accumulationWeeks: 5,
             daysPerWeek: input.daysPerWeek,
             units: input.units,
+            includeWarmups: input.includeWarmups,
             days: days
         )
     }

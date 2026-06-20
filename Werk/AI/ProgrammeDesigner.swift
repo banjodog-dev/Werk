@@ -141,6 +141,7 @@ struct ProgrammeDesigner {
             accumulationWeeks: 5,
             daysPerWeek: input.daysPerWeek,
             units: input.units,
+            includeWarmups: input.includeWarmups,
             days: days
         )
     }

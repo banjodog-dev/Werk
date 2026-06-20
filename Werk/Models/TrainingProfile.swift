@@ -14,6 +14,7 @@ final class TrainingProfile {
     var dislikes: String = ""
     var unitsRaw: String = Units.kg.rawValue
     var bodyweight: Double = 80
+    var includeWarmups: Bool = true
     var createdAt: Date = Date()
 
     init() {}
@@ -39,6 +40,7 @@ final class TrainingProfile {
     var input: TrainingInput {
         TrainingInput(goal: goal, experience: experience, daysPerWeek: daysPerWeek,
                       sessionMinutes: sessionMinutes, units: units, bodyweight: bodyweight,
-                      equipment: equipment, injuries: injuries, likes: likes, dislikes: dislikes)
+                      equipment: equipment, injuries: injuries, likes: likes, dislikes: dislikes,
+                      includeWarmups: includeWarmups)
     }
 }

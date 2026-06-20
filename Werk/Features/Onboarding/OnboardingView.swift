@@ -15,16 +15,27 @@ struct OnboardingView: View {
     @State private var injuries = ""
     @State private var likes = ""
     @State private var dislikes = ""
+    @State private var includeWarmups = true
 
     @State private var isGenerating = false
     @State private var statusMessage: String?
+    @State private var showGoalInfo = false
 
     var body: some View {
         NavigationStack {
             Form {
                 Section("Goal") {
-                    Picker("Objective", selection: $goal) {
-                        ForEach(Goal.allCases) { Text($0.display).tag($0) }
+                    HStack {
+                        Picker("Objective", selection: $goal) {
+                            ForEach(Goal.allCases) { Text($0.display).tag($0) }
+                        }
+                        Button {
+                            showGoalInfo = true
+                        } label: {
+                            Image(systemName: "info.circle")
+                        }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel("What do the objectives mean?")
                     }
                     Picker("Experience", selection: $experience) {
                         ForEach(Experience.allCases) { Text($0.display).tag($0) }
@@ -34,6 +45,7 @@ struct OnboardingView: View {
                 Section("Schedule") {
                     Stepper("Days per week: \(daysPerWeek)", value: $daysPerWeek, in: 2...6)
                     Stepper("Session: \(sessionMinutes) min", value: $sessionMinutes, in: 30...120, step: 15)
+                    Toggle("Include warm-up sets", isOn: $includeWarmups)
                 }
 
                 Section("You") {
@@ -83,6 +95,7 @@ struct OnboardingView: View {
                 }
             }
             .navigationTitle("Werk")
+            .sheet(isPresented: $showGoalInfo) { GoalInfoView() }
         }
     }
 
@@ -94,7 +107,7 @@ struct OnboardingView: View {
         let snapshot = TrainingInput(
             goal: goal, experience: experience, daysPerWeek: daysPerWeek, sessionMinutes: sessionMinutes,
             units: units, bodyweight: bodyweight, equipment: equipment,
-            injuries: injuries, likes: likes, dislikes: dislikes
+            injuries: injuries, likes: likes, dislikes: dislikes, includeWarmups: includeWarmups
         )
 
         Task {
@@ -112,6 +125,7 @@ struct OnboardingView: View {
                 profile.injuries = injuries
                 profile.likes = likes
                 profile.dislikes = dislikes
+                profile.includeWarmups = includeWarmups
                 context.insert(profile)
 
                 WorkoutService.insert(blueprint, into: context)
@@ -120,6 +134,28 @@ struct OnboardingView: View {
                 case .fallback(let reason): statusMessage = reason
                 }
                 isGenerating = false
+            }
+        }
+    }
+}
+
+/// Definitions of each training objective, shown from the onboarding info button.
+struct GoalInfoView: View {
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List(Goal.allCases) { goal in
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(goal.display).font(.headline)
+                    Text(goal.definition).font(.subheadline).foregroundStyle(.secondary)
+                }
+                .padding(.vertical, 2)
+            }
+            .navigationTitle("Objectives")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
             }
         }
     }

@@ -10,6 +10,8 @@ final class WorkoutSession {
     var dayIndex: Int = 0
     var dayName: String = ""
     var programmeID: String = ""    // PersistentIdentifier-free link by a stable UUID string
+    var startedAt: Date? = nil       // when the overall workout timer was started
+    var durationSeconds: Int = 0     // total workout time, recorded on completion
     var isComplete: Bool = false
     var isSkipped: Bool = false      // advanced past without training (e.g. travel)
     var isReentry: Bool = false      // first session back after a layoff — loads reduced

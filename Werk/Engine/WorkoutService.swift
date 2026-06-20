@@ -22,6 +22,7 @@ enum WorkoutService {
         programme.accumulationWeeks = blueprint.accumulationWeeks
         programme.daysPerWeek = blueprint.daysPerWeek
         programme.unitsRaw = blueprint.units.rawValue
+        programme.includeWarmups = blueprint.includeWarmups
         programme.startDate = Date()
         programme.isActive = true
         context.insert(programme)
@@ -101,6 +102,13 @@ enum WorkoutService {
         return session
     }
 
+    /// Start the overall workout timer for a session (no-op if already started).
+    static func start(_ session: WorkoutSession, context: ModelContext) {
+        guard session.startedAt == nil else { return }
+        session.startedAt = Date()
+        try? context.save()
+    }
+
     /// Skip the current session: advance the sequence without logging or progressing any lifts.
     static func skip(_ session: WorkoutSession, context: ModelContext) {
         session.isSkipped = true
@@ -159,23 +167,52 @@ enum WorkoutService {
 
         var logs: [SetLog] = []
         for p in day.sortedPrescriptions {
-            logs.append(contentsOf: sets(for: p, isDeload: pos.isDeload, session: session, context: context))
+            logs.append(contentsOf: makeSets(spec(from: p), isDeload: pos.isDeload,
+                                             includeWarmups: programme.includeWarmups, session: session, context: context))
         }
         session.setLogs = logs
         try? context.save()
         return session
     }
 
-    /// Generate warm-up + working set placeholders for one prescription.
-    private static func sets(for p: ExercisePrescription, isDeload: Bool, session: WorkoutSession, context: ModelContext) -> [SetLog] {
+    /// Minimal description of an exercise slot, enough to generate its set-log rows. Lets us
+    /// build rows from either a stored prescription or a freshly computed blueprint (session swap).
+    private struct SetSpec {
+        let order: Int
+        let exerciseID: String
+        let exerciseName: String
+        let role: ExerciseRole
+        let currentLoad: Double
+        let currentRepTarget: Int
+        let repMin: Int
+        let currentRIR: Double
+        let sets: Int
+        let loadIncrement: Double
+        let specialSet: SpecialSet
+    }
+
+    private static func spec(from p: ExercisePrescription) -> SetSpec {
+        SetSpec(order: p.order, exerciseID: p.exerciseID, exerciseName: p.exerciseName, role: p.role,
+                currentLoad: p.currentLoad, currentRepTarget: p.currentRepTarget, repMin: p.repMin,
+                currentRIR: p.currentRIR, sets: p.sets, loadIncrement: p.loadIncrement, specialSet: p.specialSet)
+    }
+
+    private static func spec(from bp: PrescriptionBlueprint, order: Int) -> SetSpec {
+        SetSpec(order: order, exerciseID: bp.exerciseID, exerciseName: bp.exerciseName, role: bp.role,
+                currentLoad: bp.initialLoad, currentRepTarget: bp.repMin, repMin: bp.repMin,
+                currentRIR: bp.targetRIR, sets: bp.sets, loadIncrement: bp.loadIncrement, specialSet: bp.specialSet)
+    }
+
+    /// Generate warm-up + working set placeholders for one slot.
+    private static func makeSets(_ s: SetSpec, isDeload: Bool, includeWarmups: Bool, session: WorkoutSession, context: ModelContext) -> [SetLog] {
         var result: [SetLog] = []
         var index = 0
 
         func make(load: Double, reps: Int, warmup: Bool, special: SpecialSet) -> SetLog {
             let log = SetLog()
-            log.order = p.order
-            log.exerciseID = p.exerciseID
-            log.exerciseName = p.exerciseName
+            log.order = s.order
+            log.exerciseID = s.exerciseID
+            log.exerciseName = s.exerciseName
             log.setIndex = index
             log.isWarmup = warmup
             log.specialSetRaw = special.rawValue
@@ -183,7 +220,7 @@ enum WorkoutService {
             log.prescribedLoad = load
             log.actualReps = reps
             log.actualLoad = load
-            log.rir = warmup ? 5 : p.currentRIR
+            log.rir = warmup ? 5 : s.currentRIR
             log.completed = false
             log.session = session
             context.insert(log)
@@ -191,27 +228,27 @@ enum WorkoutService {
             return log
         }
 
-        // Warm-ups for heavier compound work only.
-        if p.currentLoad > 0 && (p.role == .primary || p.role == .secondary) && !isDeload {
-            result.append(make(load: Estimators.round(p.currentLoad * 0.5, to: p.loadIncrement), reps: 8, warmup: true, special: .none))
-            result.append(make(load: Estimators.round(p.currentLoad * 0.75, to: p.loadIncrement), reps: 4, warmup: true, special: .none))
+        // Warm-ups for heavier compound work only (when enabled for the programme).
+        if includeWarmups && s.currentLoad > 0 && (s.role == .primary || s.role == .secondary) && !isDeload {
+            result.append(make(load: Estimators.round(s.currentLoad * 0.5, to: s.loadIncrement), reps: 8, warmup: true, special: .none))
+            result.append(make(load: Estimators.round(s.currentLoad * 0.75, to: s.loadIncrement), reps: 4, warmup: true, special: .none))
         }
 
         // Working sets.
-        let workingCount = max(1, p.sets)
-        if p.specialSet == .topSetBackoff && !isDeload {
+        let workingCount = max(1, s.sets)
+        if s.specialSet == .topSetBackoff && !isDeload {
             // One top set at the working load, then lighter backoff sets.
-            result.append(make(load: p.currentLoad, reps: p.repMin, warmup: false, special: .topSetBackoff))
-            let backoff = Estimators.round(p.currentLoad * 0.9, to: p.loadIncrement)
+            result.append(make(load: s.currentLoad, reps: s.repMin, warmup: false, special: .topSetBackoff))
+            let backoff = Estimators.round(s.currentLoad * 0.9, to: s.loadIncrement)
             for _ in 1..<workingCount {
-                result.append(make(load: backoff, reps: p.currentRepTarget, warmup: false, special: .backoff))
+                result.append(make(load: backoff, reps: s.currentRepTarget, warmup: false, special: .backoff))
             }
         } else {
-            for s in 0..<workingCount {
+            for i in 0..<workingCount {
                 // Tag the final set with any intensity technique.
-                let isLast = s == workingCount - 1
-                let special: SpecialSet = (isLast && !isDeload) ? p.specialSet : .none
-                result.append(make(load: p.currentLoad, reps: p.currentRepTarget, warmup: false,
+                let isLast = i == workingCount - 1
+                let special: SpecialSet = (isLast && !isDeload) ? s.specialSet : .none
+                result.append(make(load: s.currentLoad, reps: s.currentRepTarget, warmup: false,
                                    special: special == .topSetBackoff ? .none : special))
             }
         }
@@ -220,39 +257,48 @@ enum WorkoutService {
 
     // MARK: - Exercise swap
 
-    /// Replace the movement in a prescription with a different one (same role), recomputing its
-    /// prescription from scratch. Persists for all future weeks; if an in-progress session is
-    /// supplied, that exercise's set rows are rebuilt in place.
-    static func swap(prescription p: ExercisePrescription, to def: ExerciseDef,
+    enum SwapScope { case thisSession, futureWeeks }
+
+    /// Replace the movement in a slot with a different one (same role).
+    /// `.futureWeeks` rewrites the prescription template so progression continues on the new lift;
+    /// `.thisSession` only rebuilds the current session's rows and leaves the programme untouched.
+    static func swap(prescription p: ExercisePrescription, to def: ExerciseDef, scope: SwapScope,
                      input: TrainingInput, session: WorkoutSession?,
                      programme: Programme, context: ModelContext) {
         let bp = ProgrammeFactory.makePrescription(def: def, role: p.role, input: input)
-        p.exerciseID = bp.exerciseID
-        p.exerciseName = bp.exerciseName
-        p.primaryMuscleRaw = bp.primaryMuscle.rawValue
-        p.sets = bp.sets
-        p.baseSets = bp.sets
-        p.repMin = bp.repMin
-        p.repMax = bp.repMax
-        p.targetRIR = bp.targetRIR
-        p.restSeconds = bp.restSeconds
-        p.specialSetRaw = bp.specialSet.rawValue
-        p.progressionRuleRaw = bp.progressionRule.rawValue
-        p.loadIncrement = bp.loadIncrement
-        p.currentLoad = bp.initialLoad
-        p.currentRepTarget = bp.repMin
-        p.currentRIR = bp.targetRIR
-        p.blockStartLoad = bp.initialLoad
-        if let session { rebuildLogs(for: p, in: session, programme: programme, context: context) }
+        switch scope {
+        case .futureWeeks:
+            p.exerciseID = bp.exerciseID
+            p.exerciseName = bp.exerciseName
+            p.primaryMuscleRaw = bp.primaryMuscle.rawValue
+            p.sets = bp.sets
+            p.baseSets = bp.sets
+            p.repMin = bp.repMin
+            p.repMax = bp.repMax
+            p.targetRIR = bp.targetRIR
+            p.restSeconds = bp.restSeconds
+            p.specialSetRaw = bp.specialSet.rawValue
+            p.progressionRuleRaw = bp.progressionRule.rawValue
+            p.loadIncrement = bp.loadIncrement
+            p.currentLoad = bp.initialLoad
+            p.currentRepTarget = bp.repMin
+            p.currentRIR = bp.targetRIR
+            p.blockStartLoad = bp.initialLoad
+            if let session { rebuildLogs(spec(from: p), in: session, programme: programme, context: context) }
+        case .thisSession:
+            if let session {
+                rebuildLogs(spec(from: bp, order: p.order), in: session, programme: programme, context: context)
+            }
+        }
         try? context.save()
     }
 
-    /// Remove and regenerate the set logs for one prescription in a session (used after a swap).
-    private static func rebuildLogs(for p: ExercisePrescription, in session: WorkoutSession,
+    /// Remove and regenerate the set logs for one slot (by order) in a session.
+    private static func rebuildLogs(_ s: SetSpec, in session: WorkoutSession,
                                     programme: Programme, context: ModelContext) {
-        for log in (session.setLogs ?? []) where log.order == p.order { context.delete(log) }
+        for log in (session.setLogs ?? []) where log.order == s.order { context.delete(log) }
         let pos = Periodization.position(week: session.week, accumulationWeeks: programme.accumulationWeeks)
-        _ = sets(for: p, isDeload: pos.isDeload, session: session, context: context)
+        _ = makeSets(s, isDeload: pos.isDeload, includeWarmups: programme.includeWarmups, session: session, context: context)
     }
 
     // MARK: - Completion + auto-progression
@@ -261,6 +307,7 @@ enum WorkoutService {
     static func complete(_ session: WorkoutSession, programme: Programme, context: ModelContext) {
         let completedWeek = Periodization.position(week: session.week, accumulationWeeks: programme.accumulationWeeks)
         let nextWeek = Periodization.position(week: session.week + 1, accumulationWeeks: programme.accumulationWeeks)
+        recordDuration(session)
         guard let day = programme.sortedDays.first(where: { $0.dayIndex == session.dayIndex }) else {
             session.isComplete = true; try? context.save(); return
         }
@@ -291,5 +338,11 @@ enum WorkoutService {
 
         session.isComplete = true
         try? context.save()
+    }
+
+    /// Capture total workout time from the start-timer, if it was started.
+    private static func recordDuration(_ session: WorkoutSession) {
+        guard let start = session.startedAt else { return }
+        session.durationSeconds = max(0, Int(Date().timeIntervalSince(start)))
     }
 }

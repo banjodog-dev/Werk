@@ -15,6 +15,11 @@ enum Format {
         min == max ? "\(min)" : "\(min)–\(max)"
     }
 
+    static func duration(_ seconds: Int) -> String {
+        let h = seconds / 3600, m = (seconds % 3600) / 60, s = seconds % 60
+        return h > 0 ? String(format: "%d:%02d:%02d", h, m, s) : String(format: "%d:%02d", m, s)
+    }
+
     static func rir(_ value: Double) -> String {
         let v = (value * 2).rounded() / 2
         return v.truncatingRemainder(dividingBy: 1) == 0 ? "RIR \(Int(v))" : "RIR \(v)"

@@ -11,7 +11,10 @@ enum DebugSeed {
     /// Screenshot helpers: auto-start the rest timer / auto-open the swap sheet on appear.
     static var autoRest: Bool { ProcessInfo.processInfo.arguments.contains("--rest") }
     static var autoSwap: Bool { ProcessInfo.processInfo.arguments.contains("--swap") }
-    static var isScreenshotMode: Bool { autoRest || autoSwap }
+    static var autoRunning: Bool { ProcessInfo.processInfo.arguments.contains("--running") }
+    static var isScreenshotMode: Bool {
+        autoRest || autoSwap || autoRunning || ProcessInfo.processInfo.arguments.contains("--shot")
+    }
 
     /// Initial tab index from `--tab N` (defaults to 0).
     static var initialTab: Int {

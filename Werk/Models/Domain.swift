@@ -16,6 +16,21 @@ enum Goal: String, Codable, CaseIterable, Identifiable, Sendable {
         case .endurance: return "Muscular endurance"
         }
     }
+    /// Plain-language explanation shown in onboarding's info sheet.
+    var definition: String {
+        switch self {
+        case .strength:
+            return "Get as strong as possible. Heavy loads and low reps (≈3–6), longer rests, and top-set + back-off work on the main lifts."
+        case .hypertrophy:
+            return "Build muscle size. Moderate loads in the 6–15 rep range, higher total volume, shorter rests, and intensity techniques on isolation work."
+        case .powerbuilding:
+            return "Strength and size together. Heavy compound lifts paired with higher-rep accessories — a middle ground between the two."
+        case .fatLossRecomp:
+            return "Hold onto (or build) muscle while leaning out. Moderate reps with higher training density to keep the stimulus high on lower fuel."
+        case .endurance:
+            return "Train muscular stamina. Lighter loads, high reps (≈15–25) and short rests to build work capacity and resistance to fatigue."
+        }
+    }
 }
 
 enum Experience: String, Codable, CaseIterable, Identifiable, Sendable {
@@ -131,6 +146,7 @@ struct TrainingInput: Sendable {
     var injuries: String
     var likes: String
     var dislikes: String
+    var includeWarmups: Bool = true
 }
 
 enum SplitType: String, Codable, CaseIterable, Sendable {
