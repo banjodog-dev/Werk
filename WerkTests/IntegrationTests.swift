@@ -140,6 +140,28 @@ final class IntegrationTests: XCTestCase {
         XCTAssertEqual(next.week, 1)
     }
 
+    func testCancelDiscardsSessionWithoutAdvancing() throws {
+        let context = try makeContext()
+        let programme = WorkoutService.insert(ProgrammeFactory.make(input: input), into: context)
+        let firstPx = programme.sortedDays[0].sortedPrescriptions[0]
+        let loadBefore = firstPx.currentLoad
+
+        let session = try XCTUnwrap(WorkoutService.session(for: programme, week: 1, dayIndex: 0, context: context))
+        WorkoutService.start(session, context: context)
+        WorkoutService.cancel(session, context: context)
+
+        // Lifts untouched and the sequence did NOT advance — same workout is still up.
+        XCTAssertEqual(firstPx.currentLoad, loadBefore, accuracy: 0.001)
+        let next = WorkoutService.nextUp(for: programme, context: context)
+        XCTAssertEqual(next.week, 1)
+        XCTAssertEqual(next.dayIndex, 0)
+
+        // A fresh, unstarted session can be built again for the same slot.
+        let fresh = try XCTUnwrap(WorkoutService.session(for: programme, week: 1, dayIndex: 0, context: context))
+        XCTAssertNil(fresh.startedAt)
+        XCTAssertFalse(fresh.isComplete)
+    }
+
     func testReentryReducesAllLoadsAfterLayoff() throws {
         let context = try makeContext()
         let programme = WorkoutService.insert(ProgrammeFactory.make(input: input), into: context)

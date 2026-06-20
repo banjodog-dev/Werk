@@ -115,6 +115,13 @@ enum WorkoutService {
         try? context.save()
     }
 
+    /// Cancel an in-progress session: discard it (and its set logs) entirely without advancing
+    /// the sequence. The same workout comes back fresh next time — nothing logged or progressed.
+    static func cancel(_ session: WorkoutSession, context: ModelContext) {
+        context.delete(session)
+        try? context.save()
+    }
+
     // MARK: - Gap-aware re-entry
 
     /// If enough days have passed since the last *completed* session, reduce every lift's working
