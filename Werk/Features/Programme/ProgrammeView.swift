@@ -5,6 +5,7 @@ import SwiftData
 /// with their current working state.
 struct ProgrammeView: View {
     let programme: Programme
+    @State private var showEdit = false
 
     var body: some View {
         WerkScreen(title: "Programme") {
@@ -33,7 +34,12 @@ struct ProgrammeView: View {
                     .werkCard()
                 }
             }
+        } trailing: {
+            Button { showEdit = true } label: {
+                Image(systemName: "slider.horizontal.3")
+            }
         }
+        .sheet(isPresented: $showEdit) { EditProgrammeView(programme: programme) }
     }
 
     private func prescriptionRow(_ p: ExercisePrescription) -> some View {

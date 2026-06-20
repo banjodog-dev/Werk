@@ -140,6 +140,46 @@ final class IntegrationTests: XCTestCase {
         XCTAssertEqual(next.week, 1)
     }
 
+    private func makeProfile(in context: ModelContext, minutes: Int = 60) -> TrainingProfile {
+        let p = TrainingProfile()
+        p.goal = input.goal; p.experience = input.experience; p.units = input.units
+        p.daysPerWeek = input.daysPerWeek; p.sessionMinutes = minutes; p.bodyweight = input.bodyweight
+        p.equipment = input.equipment
+        context.insert(p)
+        return p
+    }
+
+    func testConvertUnitsKgToLb() throws {
+        let context = try makeContext()
+        let programme = WorkoutService.insert(ProgrammeFactory.make(input: input), into: context)
+        let px = programme.sortedDays[0].sortedPrescriptions[0]
+        let kg = px.currentLoad
+        XCTAssertGreaterThan(kg, 0)
+        let profile = makeProfile(in: context)
+
+        ProgrammeEditor.convertUnits(programme: programme, to: .lb, profile: profile, context: context)
+
+        XCTAssertEqual(programme.units, .lb)
+        XCTAssertEqual(px.currentLoad, kg * 2.20462, accuracy: 3) // converted then rounded to lb increment
+    }
+
+    func testResizeSessionsAddsAndTrims() throws {
+        let context = try makeContext()
+        let programme = WorkoutService.insert(ProgrammeFactory.make(input: input), into: context)
+        let profile = makeProfile(in: context, minutes: 60)
+        let day0 = programme.sortedDays[0]
+        let before = day0.sortedPrescriptions.filter { !$0.oneOff }.count
+
+        let up = ProgrammeEditor.resizeSessions(programme: programme, profile: profile, newMinutes: 120, context: context)
+        XCTAssertFalse(up.added.isEmpty)
+        XCTAssertGreaterThan(day0.sortedPrescriptions.filter { !$0.oneOff }.count, before)
+
+        let down = ProgrammeEditor.resizeSessions(programme: programme, profile: profile, newMinutes: 45, context: context)
+        XCTAssertFalse(down.removed.isEmpty)
+        XCTAssertLessThanOrEqual(day0.sortedPrescriptions.filter { !$0.oneOff }.count,
+                                 ProgrammeFactory.exerciseBudget(minutes: 45))
+    }
+
     func testBackupExportRestoreRoundTrip() throws {
         let context = try makeContext()
         let programme = WorkoutService.insert(ProgrammeFactory.make(input: input), into: context)

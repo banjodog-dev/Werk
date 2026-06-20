@@ -17,6 +17,7 @@ struct SettingsView: View {
     @State private var pendingRestore: Data?
     @State private var showRestoreConfirm = false
     @State private var backupNote: String?
+    @State private var showEditProgramme = false
 
     var body: some View {
         WerkScreen(title: "Settings") {
@@ -123,8 +124,10 @@ struct SettingsView: View {
         CardSection(title: "Active programme") {
             InfoRow(label: "Title", value: programme.title)
             InfoRow(label: "Started", value: programme.startDate.formatted(date: .abbreviated, time: .omitted))
+            Button("Edit programme") { showEditProgramme = true }
             Button("Start a new programme", role: .destructive) { showDeleteConfirm = true }
         }
+        .sheet(isPresented: $showEditProgramme) { EditProgrammeView(programme: programme) }
     }
 
     private var aboutSection: some View {

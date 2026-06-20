@@ -3,9 +3,10 @@ import SwiftUI
 /// Shared screen scaffold: near-black background, the WERK wordmark + subtle pride keyline,
 /// a serif title, and scrollable content. Used by the Programme / Progress / Settings tabs so
 /// they match the Today screen's chrome exactly.
-struct WerkScreen<Content: View>: View {
+struct WerkScreen<Content: View, Trailing: View>: View {
     let title: String
     @ViewBuilder var content: Content
+    @ViewBuilder var trailing: Trailing
 
     var body: some View {
         NavigationStack {
@@ -21,7 +22,16 @@ struct WerkScreen<Content: View>: View {
             .background(Theme.background)
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.large)
+            .toolbar { ToolbarItem(placement: .topBarTrailing) { trailing } }
         }
+    }
+}
+
+extension WerkScreen where Trailing == EmptyView {
+    init(title: String, @ViewBuilder content: () -> Content) {
+        self.title = title
+        self.content = content()
+        self.trailing = EmptyView()
     }
 }
 
