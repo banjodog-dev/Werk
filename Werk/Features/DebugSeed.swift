@@ -12,8 +12,9 @@ enum DebugSeed {
     static var autoRest: Bool { ProcessInfo.processInfo.arguments.contains("--rest") }
     static var autoSwap: Bool { ProcessInfo.processInfo.arguments.contains("--swap") }
     static var autoRunning: Bool { ProcessInfo.processInfo.arguments.contains("--running") }
+    static var autoAdd: Bool { ProcessInfo.processInfo.arguments.contains("--add") }
     static var isScreenshotMode: Bool {
-        autoRest || autoSwap || autoRunning || ProcessInfo.processInfo.arguments.contains("--shot")
+        autoRest || autoSwap || autoRunning || autoAdd || ProcessInfo.processInfo.arguments.contains("--shot")
     }
 
     /// Initial tab index from `--tab N` (defaults to 0).

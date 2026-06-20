@@ -111,6 +111,7 @@ enum WorkoutService {
 
     /// Skip the current session: advance the sequence without logging or progressing any lifts.
     static func skip(_ session: WorkoutSession, context: ModelContext) {
+        clearOneOffs(programmeID: session.programmeID, dayIndex: session.dayIndex, context: context)
         session.isSkipped = true
         try? context.save()
     }
@@ -118,8 +119,57 @@ enum WorkoutService {
     /// Cancel an in-progress session: discard it (and its set logs) entirely without advancing
     /// the sequence. The same workout comes back fresh next time — nothing logged or progressed.
     static func cancel(_ session: WorkoutSession, context: ModelContext) {
+        clearOneOffs(programmeID: session.programmeID, dayIndex: session.dayIndex, context: context)
         context.delete(session)
         try? context.save()
+    }
+
+    // MARK: - Add an extra exercise for one session
+
+    /// Append an AI-recommended (or custom) exercise to an in-progress session only. It is added
+    /// to the day as a one-off prescription (excluded from future sessions and the programme view)
+    /// and its set rows are appended without disturbing already-logged work.
+    @discardableResult
+    static func addOneOff(_ def: ExerciseDef, role: ExerciseRole, to session: WorkoutSession,
+                          programme: Programme, input: TrainingInput, context: ModelContext) -> Bool {
+        guard let day = programme.sortedDays.first(where: { $0.dayIndex == session.dayIndex }) else { return false }
+        let bp = ProgrammeFactory.makePrescription(def: def, role: role, input: input)
+        let p = ExercisePrescription()
+        p.order = (day.sortedPrescriptions.map(\.order).max() ?? -1) + 1
+        p.oneOff = true
+        p.exerciseID = bp.exerciseID
+        p.exerciseName = bp.exerciseName
+        p.primaryMuscleRaw = bp.primaryMuscle.rawValue
+        p.roleRaw = bp.role.rawValue
+        p.sets = bp.sets
+        p.baseSets = bp.sets
+        p.repMin = bp.repMin
+        p.repMax = bp.repMax
+        p.targetRIR = bp.targetRIR
+        p.restSeconds = bp.restSeconds
+        p.specialSetRaw = bp.specialSet.rawValue
+        p.progressionRuleRaw = bp.progressionRule.rawValue
+        p.loadIncrement = bp.loadIncrement
+        p.currentLoad = bp.initialLoad
+        p.currentRepTarget = bp.repMin
+        p.currentRIR = bp.targetRIR
+        p.blockStartLoad = bp.initialLoad
+        p.day = day
+        context.insert(p)
+
+        let pos = Periodization.position(week: session.week, accumulationWeeks: programme.accumulationWeeks)
+        _ = makeSets(spec(from: p), isDeload: pos.isDeload, includeWarmups: programme.includeWarmups,
+                     session: session, context: context)
+        try? context.save()
+        return true
+    }
+
+    /// Remove any one-off prescriptions from a day (cleanup on resolve).
+    private static func clearOneOffs(programmeID: String, dayIndex: Int, context: ModelContext) {
+        let descriptor = FetchDescriptor<Programme>(predicate: #Predicate { $0.uuid == programmeID })
+        guard let programme = try? context.fetch(descriptor).first,
+              let day = programme.sortedDays.first(where: { $0.dayIndex == dayIndex }) else { return }
+        for p in day.sortedPrescriptions where p.oneOff { context.delete(p) }
     }
 
     // MARK: - Gap-aware re-entry
@@ -173,7 +223,7 @@ enum WorkoutService {
         context.insert(session)
 
         var logs: [SetLog] = []
-        for p in day.sortedPrescriptions {
+        for p in day.sortedPrescriptions where !p.oneOff {
             logs.append(contentsOf: makeSets(spec(from: p), isDeload: pos.isDeload,
                                              includeWarmups: programme.includeWarmups, session: session, context: context))
         }
@@ -319,7 +369,7 @@ enum WorkoutService {
             session.isComplete = true; try? context.save(); return
         }
 
-        for p in day.sortedPrescriptions {
+        for p in day.sortedPrescriptions where !p.oneOff {
             let working = session.workingSets(forOrder: p.order)
             guard !working.isEmpty else { continue }
             let results = working.map {
@@ -342,6 +392,9 @@ enum WorkoutService {
             p.sets = update.newSets
             if update.action == .newBlock { p.blockStartLoad = update.newLoad }
         }
+
+        // One-off add-ons are logged into history but don't persist or progress.
+        for p in day.sortedPrescriptions where p.oneOff { context.delete(p) }
 
         session.isComplete = true
         try? context.save()

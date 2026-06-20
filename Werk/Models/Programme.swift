@@ -75,6 +75,7 @@ final class ExercisePrescription {
     var currentRepTarget: Int = 8
     var currentRIR: Double = 2
     var blockStartLoad: Double = 0     // load at the start of the current block (for wave restarts)
+    var oneOff: Bool = false           // added just for one session (extra time); not part of the template
 
     var day: TrainingDay?
 

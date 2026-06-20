@@ -1,14 +1,21 @@
 import SwiftUI
 
 /// Lists equipment-matched alternatives that train the same primary muscle, for swapping a
-/// prescribed movement. The scope control decides whether the swap is just for today or for the
-/// rest of the programme. Selecting an exercise calls `onSelect` with the chosen scope.
+/// prescribed movement — or lets you type a movement that isn't listed, which Claude classifies
+/// and the engine fits a scheme to. The scope control decides whether the swap is just for today
+/// or for the rest of the programme.
 struct ExerciseSwapView: View {
     let prescription: ExercisePrescription
     let equipment: Set<Equipment>
+    let input: TrainingInput
     let onSelect: (ExerciseDef, WorkoutService.SwapScope) -> Void
+
     @Environment(\.dismiss) private var dismiss
     @State private var scope: WorkoutService.SwapScope = .futureWeeks
+    @State private var customName = ""
+    @State private var isClassifying = false
+
+    private let recommender = ExerciseRecommender()
 
     private var candidates: [ExerciseDef] {
         ExerciseCatalog.shared
@@ -37,6 +44,21 @@ struct ExerciseSwapView: View {
                         .foregroundStyle(.secondary)
                 }
 
+                Section("Type your own") {
+                    TextField("e.g. Spoto press", text: $customName)
+                    Button {
+                        useCustom()
+                    } label: {
+                        HStack(spacing: 8) {
+                            if isClassifying { ProgressView() }
+                            Text("Use this exercise")
+                        }
+                    }
+                    .disabled(customName.trimmingCharacters(in: .whitespaces).isEmpty || isClassifying)
+                    Text("Claude will classify it and fit a rep/load scheme to your programme.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+
                 Section("Alternatives for \(prescription.primaryMuscle.display)") {
                     if candidates.isEmpty {
                         Text("No other \(prescription.primaryMuscle.display.lowercased()) movements for your equipment.")
@@ -61,6 +83,18 @@ struct ExerciseSwapView: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
             }
+        }
+    }
+
+    private func useCustom() {
+        let name = customName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return }
+        isClassifying = true
+        let chosenScope = scope
+        Task {
+            let def = await recommender.classifyCustom(name: name, input: input)
+            isClassifying = false
+            if let def { onSelect(def, chosenScope); dismiss() }
         }
     }
 }

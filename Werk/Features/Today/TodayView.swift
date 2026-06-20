@@ -87,6 +87,7 @@ private struct SessionScroll: View {
     @Query private var profiles: [TrainingProfile]
     @StateObject private var timer = RestTimer()
     @State private var swapTarget: ExercisePrescription?
+    @State private var showAddExercise = false
 
     private var prescriptionsByOrder: [Int: ExercisePrescription] {
         guard let day = programme.sortedDays.first(where: { $0.dayIndex == session.dayIndex }) else { return [:] }
@@ -94,6 +95,9 @@ private struct SessionScroll: View {
     }
     private var pos: BlockPosition { Periodization.position(week: session.week, accumulationWeeks: programme.accumulationWeeks) }
     private var orders: [Int] { Array(Set(session.sortedLogs.map(\.order))).sorted() }
+    private var existingExercises: [(name: String, muscle: Muscle, role: ExerciseRole)] {
+        orders.compactMap { prescriptionsByOrder[$0] }.map { ($0.exerciseName, $0.primaryMuscle, $0.role) }
+    }
     private var equipment: Set<Equipment> { profiles.first?.equipment ?? Set(Equipment.allCases) }
     private var trainingInput: TrainingInput {
         profiles.first?.input ?? TrainingInput(
@@ -121,6 +125,14 @@ private struct SessionScroll: View {
                     }
                 }
 
+                Button { showAddExercise = true } label: {
+                    Label("Add exercise", systemImage: "plus")
+                        .font(.subheadline.weight(.medium))
+                        .frame(maxWidth: .infinity).padding(.vertical, 13)
+                        .foregroundStyle(Theme.accentGradient)
+                        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.cardStroke))
+                }
+
                 Button(action: onComplete) {
                     Text("Complete session").font(.headline)
                         .frame(maxWidth: .infinity).padding(.vertical, 15)
@@ -142,12 +154,18 @@ private struct SessionScroll: View {
             if DebugSeed.autoRest, !timer.isActive { timer.start(seconds: 95, exerciseName: first.exerciseName) }
             if DebugSeed.autoSwap, swapTarget == nil { swapTarget = first }
             if DebugSeed.autoRunning, session.startedAt == nil { session.startedAt = Date().addingTimeInterval(-754) }
+            if DebugSeed.autoAdd { showAddExercise = true }
         }
         #endif
         .sheet(item: $swapTarget) { target in
-            ExerciseSwapView(prescription: target, equipment: equipment) { def, scope in
+            ExerciseSwapView(prescription: target, equipment: equipment, input: trainingInput) { def, scope in
                 WorkoutService.swap(prescription: target, to: def, scope: scope, input: trainingInput,
                                     session: session, programme: programme, context: context)
+            }
+        }
+        .sheet(isPresented: $showAddExercise) {
+            AddExerciseView(dayName: session.dayName, existing: existingExercises, input: trainingInput) { def, role in
+                WorkoutService.addOneOff(def, role: role, to: session, programme: programme, input: trainingInput, context: context)
             }
         }
     }

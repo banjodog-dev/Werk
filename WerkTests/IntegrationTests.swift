@@ -140,6 +140,31 @@ final class IntegrationTests: XCTestCase {
         XCTAssertEqual(next.week, 1)
     }
 
+    func testAddOneOffExerciseIsSessionScopedAndClearedOnComplete() throws {
+        let context = try makeContext()
+        let programme = WorkoutService.insert(ProgrammeFactory.make(input: input), into: context)
+        let session = try XCTUnwrap(WorkoutService.session(for: programme, week: 1, dayIndex: 0, context: context))
+        let day = programme.sortedDays[0]
+        let baseTemplateCount = day.sortedPrescriptions.count
+        let baseOrders = Set(session.sortedLogs.map(\.order))
+
+        // A movement not already in the upper-body day.
+        let def = try XCTUnwrap(ExerciseCatalog.shared.candidates(for: .calves, equipment: input.equipment).first)
+        WorkoutService.addOneOff(def, role: .isolation, to: session, programme: programme, input: input, context: context)
+
+        // Appears in this session, and on the day as a one-off (excluded from the template view).
+        XCTAssertTrue(session.sortedLogs.contains { $0.exerciseID == def.id })
+        XCTAssertGreaterThan(Set(session.sortedLogs.map(\.order)).count, baseOrders.count)
+        XCTAssertTrue(day.sortedPrescriptions.contains { $0.oneOff })
+        XCTAssertEqual(day.sortedPrescriptions.filter { !$0.oneOff }.count, baseTemplateCount)
+
+        // Completing the session removes the one-off so it never persists or progresses.
+        for log in session.sortedLogs where !log.isWarmup { log.actualReps = log.prescribedReps; log.completed = true }
+        WorkoutService.complete(session, programme: programme, context: context)
+        XCTAssertFalse(day.sortedPrescriptions.contains { $0.oneOff }, "one-off cleared on completion")
+        XCTAssertEqual(day.sortedPrescriptions.count, baseTemplateCount)
+    }
+
     func testCancelDiscardsSessionWithoutAdvancing() throws {
         let context = try makeContext()
         let programme = WorkoutService.insert(ProgrammeFactory.make(input: input), into: context)

@@ -24,7 +24,7 @@ struct ProgrammeView: View {
                 VStack(alignment: .leading, spacing: 10) {
                     Text(day.name).font(.serif(24)).foregroundStyle(.white)
                     VStack(alignment: .leading, spacing: 0) {
-                        ForEach(Array(day.sortedPrescriptions.enumerated()), id: \.element.id) { index, p in
+                        ForEach(Array(day.sortedPrescriptions.filter { !$0.oneOff }.enumerated()), id: \.element.id) { index, p in
                             if index > 0 { Keyline(color: .white, maxOpacity: 0.08).padding(.vertical, 10) }
                             prescriptionRow(p)
                         }
