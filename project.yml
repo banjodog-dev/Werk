@@ -10,7 +10,7 @@ settings:
     MARKETING_VERSION: "0.1.0"
     CURRENT_PROJECT_VERSION: "1"
     GENERATE_INFOPLIST_FILE: YES
-    DEVELOPMENT_TEAM: ""
+    DEVELOPMENT_TEAM: BFVFN4P4M2   # "Ryan Hartigan" team — set here so it survives regeneration
     CODE_SIGN_STYLE: Automatic
 targets:
   Werk:
@@ -28,6 +28,7 @@ targets:
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
         INFOPLIST_KEY_CFBundleDisplayName: Werk
+        INFOPLIST_KEY_LSApplicationCategoryType: "public.app-category.healthcare-fitness"
         INFOPLIST_KEY_NSHealthShareUsageDescription: "Werk can read your most recent bodyweight to set up your programme."
         INFOPLIST_KEY_NSHealthUpdateUsageDescription: "Werk saves your completed workouts to Apple Health."
         TARGETED_DEVICE_FAMILY: "1"
