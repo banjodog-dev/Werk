@@ -39,6 +39,8 @@ enum DebugSeed {
             guard next.week <= programme.totalWeeks,
                   let session = WorkoutService.session(for: programme, week: next.week, dayIndex: next.dayIndex, context: context)
             else { break }
+            WorkoutService.start(session, context: context)        // completion now requires a started session
+            session.startedAt = Date().addingTimeInterval(-2700)    // ~45 min so duration looks real
             for log in session.sortedLogs where !log.isWarmup {
                 // Hit the top of the prescribed range with 1 in reserve — steady progression.
                 log.actualReps = max(log.prescribedReps, 1)

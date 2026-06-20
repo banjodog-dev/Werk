@@ -7,7 +7,7 @@
   { "id": "pec_deck", "name": "Pec Deck Fly", "primaryMuscle": "chest", "secondaryMuscles": [], "equipment": ["machine"], "pattern": "isolation", "unilateral": false, "loadIncrementKg": 2.5 },
   { "id": "cable_fly", "name": "Cable Fly", "primaryMuscle": "chest", "secondaryMuscles": [], "equipment": ["cable"], "pattern": "isolation", "unilateral": false, "loadIncrementKg": 1.25 },
   { "id": "dips", "name": "Chest Dip", "primaryMuscle": "chest", "secondaryMuscles": ["triceps", "frontDelts"], "equipment": ["dipStation", "bodyweight"], "pattern": "horizontalPush", "unilateral": false, "loadIncrementKg": 2.5 },
-  { "id": "pushup", "name": "Push-Up", "primaryMuscle": "chest", "secondaryMuscles": ["triceps", "frontDelts"], "equipment": ["bodyweight"], "pattern": "horizontalPush", "unilateral": false, "loadIncrementKg": 0 },
+  { "id": "pushup", "name": "Push-Up", "primaryMuscle": "chest", "secondaryMuscles": ["triceps", "frontDelts"], "equipment": ["bodyweight"], "pattern": "horizontalPush", "unilateral": false, "loadIncrementKg": 0, "loadMode": "bodyweight", "bodyweightFactor": 0.65 },
 
   { "id": "pullup", "name": "Pull-Up", "primaryMuscle": "lats", "secondaryMuscles": ["biceps", "back"], "equipment": ["pullupBar", "bodyweight"], "pattern": "verticalPull", "unilateral": false, "loadIncrementKg": 2.5 },
   { "id": "chinup", "name": "Chin-Up", "primaryMuscle": "lats", "secondaryMuscles": ["biceps"], "equipment": ["pullupBar", "bodyweight"], "pattern": "verticalPull", "unilateral": false, "loadIncrementKg": 2.5 },

@@ -59,6 +59,7 @@ final class IntegrationTests: XCTestCase {
         XCTAssertGreaterThan(startLoad, 0, "primary compound seeded with a starting load")
 
         // Crush every working set (well past the rep ceiling) → engine should add load.
+        WorkoutService.start(session, context: context)
         for log in session.sortedLogs where !log.isWarmup {
             log.actualReps = 30
             log.rir = 1
@@ -185,6 +186,7 @@ final class IntegrationTests: XCTestCase {
         let programme = WorkoutService.insert(ProgrammeFactory.make(input: input), into: context)
         let profile = TrainingProfile(); profile.bodyweight = 82; context.insert(profile)
         let session = try XCTUnwrap(WorkoutService.session(for: programme, week: 1, dayIndex: 0, context: context))
+        WorkoutService.start(session, context: context)
         for log in session.sortedLogs where !log.isWarmup { log.actualReps = 7; log.actualLoad = 60; log.completed = true }
         WorkoutService.complete(session, programme: programme, context: context)
         try context.save()
@@ -226,6 +228,7 @@ final class IntegrationTests: XCTestCase {
         XCTAssertEqual(day.sortedPrescriptions.filter { !$0.oneOff }.count, baseTemplateCount)
 
         // Completing the session removes the one-off so it never persists or progresses.
+        WorkoutService.start(session, context: context)
         for log in session.sortedLogs where !log.isWarmup { log.actualReps = log.prescribedReps; log.completed = true }
         WorkoutService.complete(session, programme: programme, context: context)
         XCTAssertFalse(day.sortedPrescriptions.contains { $0.oneOff }, "one-off cleared on completion")
@@ -260,6 +263,7 @@ final class IntegrationTests: XCTestCase {
 
         // Complete week 1 day 0, then backdate it 15 days to simulate a trip.
         let s0 = try XCTUnwrap(WorkoutService.session(for: programme, week: 1, dayIndex: 0, context: context))
+        WorkoutService.start(s0, context: context)
         for log in s0.sortedLogs where !log.isWarmup { log.actualReps = log.prescribedReps; log.completed = true }
         WorkoutService.complete(s0, programme: programme, context: context)
         s0.date = Date().addingTimeInterval(-15 * 86_400)
@@ -278,6 +282,200 @@ final class IntegrationTests: XCTestCase {
         // Re-entry must not re-trigger on the very next build (same gap reference).
         let s1Again = try XCTUnwrap(WorkoutService.session(for: programme, week: next.week, dayIndex: next.dayIndex, context: context))
         XCTAssertEqual(s1Again.persistentModelID, s1.persistentModelID, "reuses the same session, no second reduction")
+    }
+
+    func testCannotCompleteUnstartedOrUnloggedSession() throws {
+        let context = try makeContext()
+        let programme = WorkoutService.insert(ProgrammeFactory.make(input: input), into: context)
+        let firstPx = programme.sortedDays[0].sortedPrescriptions[0]
+        let loadBefore = firstPx.currentLoad
+
+        // Never started → not completable, and completing is a no-op (no phantom progression).
+        let session = try XCTUnwrap(WorkoutService.session(for: programme, week: 1, dayIndex: 0, context: context))
+        XCTAssertFalse(WorkoutService.canComplete(session))
+        XCTAssertNil(WorkoutService.complete(session, programme: programme, context: context))
+        XCTAssertFalse(session.isComplete)
+
+        // Started but nothing logged → still not completable.
+        WorkoutService.start(session, context: context)
+        XCTAssertFalse(WorkoutService.canComplete(session))
+
+        // One logged working set → now completable, and progression runs.
+        let firstWorking = try XCTUnwrap(session.sortedLogs.first { !$0.isWarmup })
+        firstWorking.completed = true
+        XCTAssertTrue(WorkoutService.canComplete(session))
+        let summary = WorkoutService.complete(session, programme: programme, context: context)
+        XCTAssertNotNil(summary)
+        XCTAssertTrue(session.isComplete)
+        XCTAssertGreaterThanOrEqual(firstPx.currentLoad, loadBefore)
+    }
+
+    func testWeekPlanRecommendsAndTracksCompletion() throws {
+        let context = try makeContext()
+        let programme = WorkoutService.insert(ProgrammeFactory.make(input: input), into: context)
+
+        // Fresh programme: week 1, day 0 recommended, nothing resolved.
+        let plan0 = try XCTUnwrap(WorkoutService.weekPlan(for: programme, context: context))
+        XCTAssertEqual(plan0.week, 1)
+        XCTAssertEqual(plan0.recommendedDayIndex, 0)
+        XCTAssertEqual(plan0.days.count, 4)
+        XCTAssertTrue(plan0.days.allSatisfy { !$0.resolvedThisWeek })
+        XCTAssertTrue(plan0.days.allSatisfy { $0.lastCompleted == nil })
+
+        // Train day 0 → it's marked done this week with a completion date, and day 1 is recommended.
+        let s = try XCTUnwrap(WorkoutService.session(for: programme, week: 1, dayIndex: 0, context: context))
+        WorkoutService.start(s, context: context)
+        for log in s.sortedLogs where !log.isWarmup { log.actualReps = log.prescribedReps; log.completed = true }
+        WorkoutService.complete(s, programme: programme, context: context)
+
+        let plan1 = try XCTUnwrap(WorkoutService.weekPlan(for: programme, context: context))
+        XCTAssertEqual(plan1.recommendedDayIndex, 1)
+        XCTAssertTrue(plan1.days[0].resolvedThisWeek)
+        XCTAssertNotNil(plan1.days[0].lastCompleted)
+        XCTAssertFalse(plan1.days[1].resolvedThisWeek)
+    }
+
+    func testPerHandDumbbellEffectiveLoadDoublesForBilateral() throws {
+        // A bilateral dumbbell movement is logged per-hand; effective load (for e1RM/volume) is ×2.
+        let dbBench = try XCTUnwrap(ExerciseCatalog.shared.exercise(id: "db_bench"))
+        XCTAssertEqual(dbBench.unitCount, 2)
+        let oneArmRow = try XCTUnwrap(ExerciseCatalog.shared.exercise(id: "db_row"))
+        XCTAssertEqual(oneArmRow.unitCount, 1, "unilateral dumbbell movement uses a single implement")
+
+        let log = SetLog()
+        log.loadModeRaw = LoadMode.total.rawValue
+        log.unitCount = 2
+        log.actualLoad = 30          // 30 kg per hand
+        XCTAssertEqual(log.effectiveLoad, 60, accuracy: 0.001, "two 30 kg dumbbells = 60 kg effective")
+    }
+
+    func testDropSetDescendsInLoadAndDoesNotBlockProgression() throws {
+        let context = try makeContext()
+        // Hypertrophy ⇒ isolation work is auto-assigned drop sets.
+        let programme = WorkoutService.insert(ProgrammeFactory.make(input: input), into: context)
+
+        // Find a day with a loaded drop-set exercise and build it.
+        var found: (dayIndex: Int, order: Int, load: Double)?
+        for day in programme.sortedDays {
+            if let px = day.sortedPrescriptions.first(where: { $0.specialSet == .dropSet && $0.currentLoad > 0 }) {
+                found = (day.dayIndex, px.order, px.currentLoad); break
+            }
+        }
+        let target = try XCTUnwrap(found, "a hypertrophy programme should have a loaded drop-set isolation lift")
+        let session = try XCTUnwrap(WorkoutService.session(for: programme, week: 1, dayIndex: target.dayIndex, context: context))
+        let px = try XCTUnwrap(programme.sortedDays[target.dayIndex].sortedPrescriptions.first { $0.order == target.order })
+
+        let rows = session.sortedLogs.filter { $0.order == target.order && !$0.isWarmup }
+        let dropRows = rows.filter { $0.specialSet == .dropSet }
+        XCTAssertGreaterThanOrEqual(dropRows.count, 2, "drop set expands into a top set + at least one drop")
+
+        // Exactly one counting top set at the working load; the rest are lighter, non-counting drops.
+        let counting = dropRows.filter(\.countsForProgression)
+        XCTAssertEqual(counting.count, 1)
+        let topLoad = try XCTUnwrap(counting.first).actualLoad
+        XCTAssertEqual(topLoad, target.load, accuracy: 0.001)
+        let drops = dropRows.filter { !$0.countsForProgression }
+        XCTAssertFalse(drops.isEmpty)
+        XCTAssertTrue(drops.allSatisfy { $0.actualLoad < target.load }, "drops are lighter than the top set")
+        // Strictly descending.
+        let loads = dropRows.map(\.actualLoad)
+        XCTAssertEqual(loads, loads.sorted(by: >), "loads descend through the cluster")
+
+        // Top set clears the ceiling; drops bottom out at low reps. Progression must still add load
+        // (the lighter drops are excluded from the decision).
+        WorkoutService.start(session, context: context)
+        for row in rows where row.order == target.order {
+            row.completed = true
+            row.actualReps = row.countsForProgression ? px.repMax : 4
+            row.rir = 1
+        }
+        WorkoutService.complete(session, programme: programme, context: context)
+        XCTAssertGreaterThan(px.currentLoad, target.load, "cleared ceiling on the top set ⇒ load progresses despite low-rep drops")
+    }
+
+    func testDeletePastSessionRemovesItAndRewindsSchedule() throws {
+        let context = try makeContext()
+        let programme = WorkoutService.insert(ProgrammeFactory.make(input: input), into: context)
+
+        let s = try XCTUnwrap(WorkoutService.session(for: programme, week: 1, dayIndex: 0, context: context))
+        WorkoutService.start(s, context: context)
+        for log in s.sortedLogs where !log.isWarmup { log.actualReps = log.prescribedReps; log.completed = true }
+        WorkoutService.complete(s, programme: programme, context: context)
+
+        // Schedule advanced to day 1.
+        XCTAssertEqual(WorkoutService.nextUp(for: programme, context: context).dayIndex, 1)
+        let logCount = try context.fetch(FetchDescriptor<SetLog>()).count
+        XCTAssertGreaterThan(logCount, 0)
+
+        WorkoutService.delete(s, context: context)
+
+        // Session and its logs are gone, and the sequence rewinds to day 0.
+        XCTAssertEqual(try context.fetch(FetchDescriptor<WorkoutSession>()).count, 0)
+        XCTAssertEqual(try context.fetch(FetchDescriptor<SetLog>()).count, 0, "cascade removed the set logs")
+        XCTAssertEqual(WorkoutService.nextUp(for: programme, context: context).dayIndex, 0)
+    }
+
+    func testProgressionFollowsOverriddenLoad() throws {
+        let context = try makeContext()
+        let programme = WorkoutService.insert(ProgrammeFactory.make(input: input), into: context)
+        let px = programme.sortedDays[0].sortedPrescriptions[0]
+        px.loadEstimated = false        // exercise the engine path, not first-session calibration
+        let prescribed = px.currentLoad
+        let overridden = prescribed + 20
+
+        let session = try XCTUnwrap(WorkoutService.session(for: programme, week: 1, dayIndex: 0, context: context))
+        WorkoutService.start(session, context: context)
+        for log in session.sortedLogs where log.order == px.order && !log.isWarmup {
+            log.actualLoad = overridden            // lifted heavier than prescribed
+            log.actualReps = px.repMin             // hit target (not ceiling) ⇒ add a rep, keep load
+            log.rir = 2
+            log.completed = true
+        }
+        WorkoutService.complete(session, programme: programme, context: context)
+
+        XCTAssertEqual(px.currentLoad, overridden, accuracy: 0.001,
+                       "progression carries the load actually lifted, not the prescribed estimate")
+        XCTAssertGreaterThan(px.currentRepTarget, px.repMin, "hit target reps ⇒ rep target advances")
+    }
+
+    func testLoadModelMigrationBackfillsMetadataAndRecoversLoads() throws {
+        let context = try makeContext()
+        let programme = WorkoutService.insert(ProgrammeFactory.make(input: input), into: context)
+
+        // Train day 0's first lift at an overridden load to create real history.
+        let px = programme.sortedDays[0].sortedPrescriptions[0]
+        let session = try XCTUnwrap(WorkoutService.session(for: programme, week: 1, dayIndex: 0, context: context))
+        WorkoutService.start(session, context: context)
+        for log in session.sortedLogs where log.order == px.order && !log.isWarmup {
+            log.actualLoad = 99; log.actualReps = log.prescribedReps; log.completed = true
+        }
+        WorkoutService.complete(session, programme: programme, context: context)
+
+        // Simulate a pre-rework programme: clear the load-model metadata and the migrated flag.
+        programme.loadModelMigrated = false
+        for day in programme.sortedDays {
+            for p in day.sortedPrescriptions {
+                p.loadModeRaw = LoadMode.total.rawValue
+                p.unitCount = 1; p.bodyweightFactor = 1; p.unilateral = false
+            }
+        }
+        px.currentLoad = 12345   // garbage to prove recovery
+        try context.save()
+
+        WorkoutService.migrateLoadModel(programme, context: context)
+
+        XCTAssertTrue(programme.loadModelMigrated)
+        // Metadata matches the catalog for every lift.
+        let catalog = ExerciseCatalog.shared
+        for day in programme.sortedDays {
+            for p in day.sortedPrescriptions {
+                guard let def = catalog.exercise(id: p.exerciseID) else { continue }
+                XCTAssertEqual(p.unitCount, def.unitCount)
+                XCTAssertEqual(p.loadModeRaw, def.loadMode.rawValue)
+            }
+        }
+        // The trained lift's load is recovered from what was actually logged.
+        XCTAssertEqual(px.currentLoad, 99, accuracy: 0.001, "migration recovers the real logged load")
     }
 
     func testWorkoutTimerRecordsDurationOnCompletion() throws {

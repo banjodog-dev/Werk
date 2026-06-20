@@ -25,6 +25,7 @@ enum WorkoutService {
         programme.includeWarmups = blueprint.includeWarmups
         programme.startDate = Date()
         programme.isActive = true
+        programme.loadModelMigrated = true   // built with the current load model; no migration needed
         context.insert(programme)
 
         var days: [TrainingDay] = []
@@ -52,6 +53,11 @@ enum WorkoutService {
                 p.specialSetRaw = ex.specialSet.rawValue
                 p.progressionRuleRaw = ex.progressionRule.rawValue
                 p.loadIncrement = ex.loadIncrement
+                p.loadModeRaw = ex.loadMode.rawValue
+                p.bodyweightFactor = ex.bodyweightFactor
+                p.loadEstimated = ex.loadEstimated
+                p.unitCount = ex.unitCount
+                p.unilateral = ex.unilateral
                 p.currentLoad = ex.initialLoad
                 p.currentRepTarget = ex.repMin
                 p.currentRIR = ex.targetRIR
@@ -67,6 +73,48 @@ enum WorkoutService {
     }
 
     // MARK: - Scheduling
+
+    /// A single day's standing within the current training week — drives the day picker.
+    struct DaySchedule: Identifiable, Sendable {
+        var id: Int { dayIndex }
+        let dayIndex: Int
+        let name: String
+        let resolvedThisWeek: Bool   // already completed or skipped this week
+        let lastCompleted: Date?     // most recent completion of this day, any week
+    }
+
+    /// The training week the user is on plus every day's status, so they can train the recommended
+    /// next session or jump to any other day in the week.
+    struct WeekPlan: Sendable {
+        let week: Int
+        let recommendedDayIndex: Int
+        let days: [DaySchedule]
+    }
+
+    /// Build the current-week plan. Returns nil once the programme is finished.
+    static func weekPlan(for programme: Programme, context: ModelContext) -> WeekPlan? {
+        let next = nextUp(for: programme, context: context)
+        guard next.week <= programme.totalWeeks else { return nil }
+
+        let id = programme.uuid
+        let sessions = (try? context.fetch(FetchDescriptor<WorkoutSession>(
+            predicate: #Predicate { $0.programmeID == id }))) ?? []
+
+        let days = programme.sortedDays.map { day -> DaySchedule in
+            let resolved = sessions.contains {
+                $0.dayIndex == day.dayIndex && $0.week == next.week && ($0.isComplete || $0.isSkipped)
+            }
+            let lastDone = sessions
+                .filter { $0.dayIndex == day.dayIndex && $0.isComplete }
+                .map(\.date).max()
+            return DaySchedule(dayIndex: day.dayIndex, name: day.name,
+                               resolvedThisWeek: resolved, lastCompleted: lastDone)
+        }
+        // Recommend the lowest day not yet done this week (robust to training out of order); fall
+        // back to the count-based next day if somehow all are resolved.
+        let recommended = days.first { !$0.resolvedThisWeek }?.dayIndex ?? next.dayIndex
+        return WeekPlan(week: next.week, recommendedDayIndex: recommended, days: days)
+    }
 
     /// The next (week, dayIndex) to train, derived from *resolved* (completed OR skipped) session
     /// count. Schedule follows training order, not the calendar — missed days never drop a
@@ -124,6 +172,83 @@ enum WorkoutService {
         try? context.save()
     }
 
+    /// Permanently erase a past (resolved) session from history — for cleaning up a mistaken
+    /// "complete". Removes it and its set logs (cascade). Because scheduling counts resolved
+    /// sessions, the sequence shifts back by one; already-applied progression is NOT reverted.
+    static func delete(_ session: WorkoutSession, context: ModelContext) {
+        context.delete(session)
+        try? context.save()
+    }
+
+    // MARK: - Load-model migration (one-time, for programmes built before the rework)
+
+    /// Backfill load-model metadata (LoadMode, bodyweight factor, per-hand count, unilateral) onto a
+    /// pre-rework programme's prescriptions and logged sets from the catalog, and recover each lift's
+    /// real working load from its most recent completed session — so the numbers reflect what the user
+    /// actually lifted, dips read as bodyweight/+added, and dumbbells show per-hand. Runs once.
+    static func migrateLoadModel(_ programme: Programme, context: ModelContext,
+                                 catalog: ExerciseCatalog = .shared) {
+        guard !programme.loadModelMigrated else { return }
+        let id = programme.uuid
+        let sessions = (try? context.fetch(FetchDescriptor<WorkoutSession>(
+            predicate: #Predicate { $0.programmeID == id && $0.isComplete }))) ?? []
+        let input = (try? context.fetch(FetchDescriptor<TrainingProfile>()))?.first?.input
+        let bw = currentBodyweight(context: context)
+
+        for day in programme.sortedDays {
+            for p in day.sortedPrescriptions {
+                guard let def = catalog.exercise(id: p.exerciseID) else { continue }
+                let oldUnit = p.unitCount
+                p.loadModeRaw = def.loadMode.rawValue
+                p.bodyweightFactor = def.bodyweightFactor
+                p.unilateral = def.unilateral
+                p.unitCount = def.unitCount
+
+                if let lifted = lastLoggedLoad(exerciseID: p.exerciseID, sessions: sessions) {
+                    // Recover what they actually worked at; the logged number already matches the new
+                    // convention (per-hand for dumbbells, +added/BW for weighted bodyweight moves).
+                    p.currentLoad = lifted
+                    p.blockStartLoad = lifted
+                    p.loadEstimated = false
+                } else if def.loadMode != .total {
+                    // No history and the old "total" load is meaningless under added/assisted/bodyweight
+                    // — re-estimate so dips stop reading as +35 kg.
+                    if let input {
+                        let seed = StrengthStandards.coldStartLoad(def: def, repRange: (p.repMin, p.repMax), input: input)
+                        p.currentLoad = seed; p.blockStartLoad = seed; p.loadEstimated = seed > 0
+                    }
+                } else if def.unitCount == 2 && oldUnit == 1 && p.currentLoad > 0 {
+                    // Old dumbbell load was a combined number; halve it to per-hand (effective unchanged).
+                    p.currentLoad = Estimators.round(p.currentLoad / 2, to: p.loadIncrement)
+                    p.blockStartLoad = Estimators.round(p.blockStartLoad / 2, to: p.loadIncrement)
+                }
+            }
+        }
+
+        // Backfill metadata on historical sets so e1RM / effective load stay consistent.
+        for s in sessions {
+            for log in (s.setLogs ?? []) {
+                guard let def = catalog.exercise(id: log.exerciseID) else { continue }
+                log.loadModeRaw = def.loadMode.rawValue
+                log.bodyweightFactor = def.bodyweightFactor
+                log.unitCount = def.unitCount
+                if log.bodyweightAtTime == 0 { log.bodyweightAtTime = bw }
+            }
+        }
+
+        programme.loadModelMigrated = true
+        try? context.save()
+    }
+
+    /// Most recent completed session's representative working load for an exercise, or nil.
+    private static func lastLoggedLoad(exerciseID: String, sessions: [WorkoutSession]) -> Double? {
+        for s in sessions.sorted(by: { $0.date > $1.date }) {
+            let working = (s.setLogs ?? []).filter { $0.exerciseID == exerciseID && !$0.isWarmup && $0.countsForProgression }
+            if let rep = representativeLoad(working) { return rep }
+        }
+        return nil
+    }
+
     // MARK: - Add an extra exercise for one session
 
     /// Append an AI-recommended (or custom) exercise to an in-progress session only. It is added
@@ -150,6 +275,11 @@ enum WorkoutService {
         p.specialSetRaw = bp.specialSet.rawValue
         p.progressionRuleRaw = bp.progressionRule.rawValue
         p.loadIncrement = bp.loadIncrement
+        p.loadModeRaw = bp.loadMode.rawValue
+        p.bodyweightFactor = bp.bodyweightFactor
+        p.loadEstimated = bp.loadEstimated
+        p.unitCount = bp.unitCount
+        p.unilateral = bp.unilateral
         p.currentLoad = bp.initialLoad
         p.currentRepTarget = bp.repMin
         p.currentRIR = bp.targetRIR
@@ -159,7 +289,7 @@ enum WorkoutService {
 
         let pos = Periodization.position(week: session.week, accumulationWeeks: programme.accumulationWeeks)
         _ = makeSets(spec(from: p), isDeload: pos.isDeload, includeWarmups: programme.includeWarmups,
-                     session: session, context: context)
+                     bodyweight: input.bodyweight, session: session, context: context)
         try? context.save()
         return true
     }
@@ -222,14 +352,40 @@ enum WorkoutService {
         session.programmeID = programme.uuid
         context.insert(session)
 
+        let bw = currentBodyweight(context: context)
         var logs: [SetLog] = []
         for p in day.sortedPrescriptions where !p.oneOff {
             logs.append(contentsOf: makeSets(spec(from: p), isDeload: pos.isDeload,
-                                             includeWarmups: programme.includeWarmups, session: session, context: context))
+                                             includeWarmups: programme.includeWarmups, bodyweight: bw,
+                                             session: session, context: context))
         }
         session.setLogs = logs
         try? context.save()
         return session
+    }
+
+    /// Current athlete bodyweight in the user's display units (the unit loads are entered in), so
+    /// effective-load math stays consistent with the logged numbers. Defaults to 80 if no profile.
+    private static func currentBodyweight(context: ModelContext) -> Double {
+        (try? context.fetch(FetchDescriptor<TrainingProfile>()))?.first?.bodyweight ?? 80
+    }
+
+    /// Regenerate ALL set rows of a not-yet-started session from current prescription state. Used
+    /// after a load reseed so corrected numbers show immediately. Caller must ensure the session
+    /// hasn't been started (otherwise this would discard logged work).
+    static func rebuildAllRows(session: WorkoutSession, programme: Programme, context: ModelContext) {
+        guard session.startedAt == nil,
+              let day = programme.sortedDays.first(where: { $0.dayIndex == session.dayIndex }) else { return }
+        for log in (session.setLogs ?? []) { context.delete(log) }
+        let pos = Periodization.position(week: session.week, accumulationWeeks: programme.accumulationWeeks)
+        let bw = currentBodyweight(context: context)
+        var logs: [SetLog] = []
+        for p in day.sortedPrescriptions where !p.oneOff {
+            logs.append(contentsOf: makeSets(spec(from: p), isDeload: pos.isDeload,
+                                             includeWarmups: programme.includeWarmups, bodyweight: bw,
+                                             session: session, context: context))
+        }
+        session.setLogs = logs
     }
 
     /// Minimal description of an exercise slot, enough to generate its set-log rows. Lets us
@@ -242,30 +398,93 @@ enum WorkoutService {
         let currentLoad: Double
         let currentRepTarget: Int
         let repMin: Int
+        let repMax: Int
         let currentRIR: Double
         let sets: Int
         let loadIncrement: Double
         let specialSet: SpecialSet
+        let loadMode: LoadMode
+        let bodyweightFactor: Double
+        let unitCount: Int
     }
 
     private static func spec(from p: ExercisePrescription) -> SetSpec {
         SetSpec(order: p.order, exerciseID: p.exerciseID, exerciseName: p.exerciseName, role: p.role,
                 currentLoad: p.currentLoad, currentRepTarget: p.currentRepTarget, repMin: p.repMin,
-                currentRIR: p.currentRIR, sets: p.sets, loadIncrement: p.loadIncrement, specialSet: p.specialSet)
+                repMax: p.repMax, currentRIR: p.currentRIR, sets: p.sets, loadIncrement: p.loadIncrement,
+                specialSet: p.specialSet, loadMode: p.loadMode, bodyweightFactor: p.bodyweightFactor,
+                unitCount: p.unitCount)
     }
 
     private static func spec(from bp: PrescriptionBlueprint, order: Int) -> SetSpec {
         SetSpec(order: order, exerciseID: bp.exerciseID, exerciseName: bp.exerciseName, role: bp.role,
                 currentLoad: bp.initialLoad, currentRepTarget: bp.repMin, repMin: bp.repMin,
-                currentRIR: bp.targetRIR, sets: bp.sets, loadIncrement: bp.loadIncrement, specialSet: bp.specialSet)
+                repMax: bp.repMax, currentRIR: bp.targetRIR, sets: bp.sets, loadIncrement: bp.loadIncrement,
+                specialSet: bp.specialSet, loadMode: bp.loadMode, bodyweightFactor: bp.bodyweightFactor,
+                unitCount: bp.unitCount)
+    }
+
+    // Drop-set shape: after the top set, strip ~20% and rep out again, twice, with no rest between.
+    // Editable here rather than scattered as magic numbers.
+    private static let dropSetDropCount = 2
+    static let dropSetReduction = 0.20
+
+    /// The next drop-set load below `load`, rounded to a loadable step. Shared by the set-builder and
+    /// the in-session editor so a manual top-set change re-derives drops the same way they were built.
+    static func nextDropLoad(_ load: Double, increment: Double) -> Double {
+        Estimators.round(load * (1 - dropSetReduction), to: increment > 0 ? increment : Units.kg.smallIncrement)
+    }
+
+    // MARK: - In-session edit cascade (edit a set → fill the sets below it)
+
+    private static func isReducedDrop(_ log: SetLog) -> Bool {
+        log.specialSet == .dropSet && !log.countsForProgression
+    }
+
+    /// `sets` = all set logs of ONE exercise. Editing `edited`'s load fills it down to the
+    /// not-yet-completed working sets below (warm-ups and already-logged sets are left alone), then
+    /// re-derives the drop ladder from the top load. No-op when editing a warm-up or a reduced drop.
+    static func cascadeLoad(in sets: [SetLog], from edited: SetLog, increment: Double) {
+        guard !edited.isWarmup, !isReducedDrop(edited) else { return }
+        let working = sets.filter { !$0.isWarmup }.sorted { $0.setIndex < $1.setIndex }
+        guard let idx = working.firstIndex(where: { $0 === edited }) else { return }
+        let load = edited.actualLoad
+        for set in working[(idx + 1)...] where !set.completed && !isReducedDrop(set) {
+            if set.actualLoad != load { set.actualLoad = load }
+        }
+        recomputeDropLoads(in: sets, increment: increment)
+    }
+
+    /// Reps counterpart of `cascadeLoad`. Reduced drops keep their own (to-failure) rep target.
+    static func cascadeReps(in sets: [SetLog], from edited: SetLog) {
+        guard !edited.isWarmup, !isReducedDrop(edited) else { return }
+        let working = sets.filter { !$0.isWarmup }.sorted { $0.setIndex < $1.setIndex }
+        guard let idx = working.firstIndex(where: { $0 === edited }) else { return }
+        let reps = edited.actualReps
+        for set in working[(idx + 1)...] where !set.completed && !isReducedDrop(set) {
+            if set.actualReps != reps { set.actualReps = reps }
+        }
+    }
+
+    /// Re-derive each reduced drop's load from the current drop-top load.
+    static func recomputeDropLoads(in sets: [SetLog], increment: Double) {
+        let working = sets.filter { !$0.isWarmup }.sorted { $0.setIndex < $1.setIndex }
+        guard let topIdx = working.firstIndex(where: { $0.specialSet == .dropSet && $0.countsForProgression }) else { return }
+        var load = working[topIdx].actualLoad
+        for set in working[(topIdx + 1)...] where isReducedDrop(set) {
+            load = nextDropLoad(load, increment: increment)
+            if !set.completed && set.actualLoad != load { set.actualLoad = load }
+        }
     }
 
     /// Generate warm-up + working set placeholders for one slot.
-    private static func makeSets(_ s: SetSpec, isDeload: Bool, includeWarmups: Bool, session: WorkoutSession, context: ModelContext) -> [SetLog] {
+    private static func makeSets(_ s: SetSpec, isDeload: Bool, includeWarmups: Bool, bodyweight: Double,
+                                 session: WorkoutSession, context: ModelContext) -> [SetLog] {
         var result: [SetLog] = []
         var index = 0
 
-        func make(load: Double, reps: Int, warmup: Bool, special: SpecialSet) -> SetLog {
+        func make(load: Double, reps: Int, warmup: Bool, special: SpecialSet,
+                  countsForProgression: Bool = true) -> SetLog {
             let log = SetLog()
             log.order = s.order
             log.exerciseID = s.exerciseID
@@ -279,10 +498,29 @@ enum WorkoutService {
             log.actualLoad = load
             log.rir = warmup ? 5 : s.currentRIR
             log.completed = false
+            log.loadModeRaw = s.loadMode.rawValue
+            log.bodyweightAtTime = bodyweight
+            log.bodyweightFactor = s.bodyweightFactor
+            log.unitCount = s.unitCount
+            log.countsForProgression = countsForProgression
             log.session = session
             context.insert(log)
             index += 1
             return log
+        }
+
+        // The drop-set cluster: a top set at the working load, then descending-load drops to failure,
+        // all with no rest between (the rows are tagged .dropSet, which the UI treats as continuous).
+        // Only the top set counts for progression — the lighter drops are added stimulus, not a miss.
+        func appendDropCluster() {
+            result.append(make(load: s.currentLoad, reps: s.currentRepTarget, warmup: false, special: .dropSet))
+            var dropLoad = s.currentLoad
+            for _ in 0..<dropSetDropCount {
+                dropLoad = nextDropLoad(dropLoad, increment: s.loadIncrement)
+                guard dropLoad >= s.loadIncrement, dropLoad < s.currentLoad else { break }
+                result.append(make(load: dropLoad, reps: s.repMax, warmup: false,
+                                   special: .dropSet, countsForProgression: false))
+            }
         }
 
         // Warm-ups for heavier compound work only (when enabled for the programme).
@@ -300,6 +538,12 @@ enum WorkoutService {
             for _ in 1..<workingCount {
                 result.append(make(load: backoff, reps: s.currentRepTarget, warmup: false, special: .backoff))
             }
+        } else if s.specialSet == .dropSet && !isDeload && s.currentLoad > 0 {
+            // Straight working sets, then a real drop set on the final set (top + descending drops).
+            for _ in 0..<max(0, workingCount - 1) {
+                result.append(make(load: s.currentLoad, reps: s.currentRepTarget, warmup: false, special: .none))
+            }
+            appendDropCluster()
         } else {
             for i in 0..<workingCount {
                 // Tag the final set with any intensity technique.
@@ -337,6 +581,11 @@ enum WorkoutService {
             p.specialSetRaw = bp.specialSet.rawValue
             p.progressionRuleRaw = bp.progressionRule.rawValue
             p.loadIncrement = bp.loadIncrement
+            p.loadModeRaw = bp.loadMode.rawValue
+            p.bodyweightFactor = bp.bodyweightFactor
+            p.loadEstimated = bp.loadEstimated
+            p.unitCount = bp.unitCount
+            p.unilateral = bp.unilateral
             p.currentLoad = bp.initialLoad
             p.currentRepTarget = bp.repMin
             p.currentRIR = bp.targetRIR
@@ -355,24 +604,102 @@ enum WorkoutService {
                                     programme: Programme, context: ModelContext) {
         for log in (session.setLogs ?? []) where log.order == s.order { context.delete(log) }
         let pos = Periodization.position(week: session.week, accumulationWeeks: programme.accumulationWeeks)
-        _ = makeSets(s, isDeload: pos.isDeload, includeWarmups: programme.includeWarmups, session: session, context: context)
+        _ = makeSets(s, isDeload: pos.isDeload, includeWarmups: programme.includeWarmups,
+                     bodyweight: currentBodyweight(context: context), session: session, context: context)
     }
 
     // MARK: - Completion + auto-progression
 
+    /// What happened in a finished session — drives the post-workout summary screen.
+    struct SessionSummary: Identifiable, Sendable {
+        let id = UUID()
+        struct Lift: Identifiable, Sendable {
+            let id = UUID()
+            let name: String
+            let loadMode: LoadMode
+            let bestLoad: Double          // displayed load of the best completed working set
+            let bestReps: Int
+            let nextLoad: Double          // displayed load prescribed for next time
+            let nextRepTarget: Int
+            let progressed: Bool          // next prescription is heavier or higher-rep
+        }
+        let dayName: String
+        let week: Int
+        let durationSeconds: Int
+        let setsCompleted: Int
+        let totalSets: Int
+        let totalVolume: Double           // Σ effective-load × reps over completed working sets
+        let units: Units
+        let lifts: [Lift]
+    }
+
+    /// Whether a session is in a state where "complete" is meaningful: it was started and has at
+    /// least one logged working set. Guards against the phantom-session bug where tapping complete
+    /// on a freshly-built, never-started session would advance the programme on auto-filled rows.
+    static func canComplete(_ session: WorkoutSession) -> Bool {
+        guard session.startedAt != nil, !session.isComplete else { return false }
+        return session.sortedLogs.contains { !$0.isWarmup && $0.completed }
+    }
+
     /// Mark the session complete and advance every prescription to next week per the engine.
-    static func complete(_ session: WorkoutSession, programme: Programme, context: ModelContext) {
+    /// Returns a summary of the session (nil if the session can't be completed).
+    @discardableResult
+    static func complete(_ session: WorkoutSession, programme: Programme, context: ModelContext) -> SessionSummary? {
+        guard canComplete(session) else { return nil }
         let completedWeek = Periodization.position(week: session.week, accumulationWeeks: programme.accumulationWeeks)
         let nextWeek = Periodization.position(week: session.week + 1, accumulationWeeks: programme.accumulationWeeks)
         recordDuration(session)
         guard let day = programme.sortedDays.first(where: { $0.dayIndex == session.dayIndex }) else {
-            session.isComplete = true; try? context.save(); return
+            session.isComplete = true; try? context.save(); return nil
         }
+
+        var lifts: [SessionSummary.Lift] = []
+        var setsCompleted = 0, totalSets = 0
+        var totalVolume = 0.0
 
         for p in day.sortedPrescriptions where !p.oneOff {
             let working = session.workingSets(forOrder: p.order)
             guard !working.isEmpty else { continue }
-            let results = working.map {
+
+            // All working sets count toward the recap; only progression-bearing sets (i.e. not the
+            // reduced drop-set sub-sets) drive the load decision and calibration.
+            totalSets += working.count
+            let done = working.filter(\.completed)
+            setsCompleted += done.count
+            totalVolume += done.reduce(0) { $0 + $1.effectiveLoad * Double($1.actualReps) }
+            let progressionSets = working.filter(\.countsForProgression)
+            let best = done.filter(\.countsForProgression)
+                .max { ($0.effectiveLoad, $0.actualReps) < ($1.effectiveLoad, $1.actualReps) }
+
+            // Respect the load actually worked at: the user may have overridden the prescribed number
+            // mid-session. Sync the prescription to it BEFORE progressing, or the engine would keep
+            // climbing from the stale prescribed load and ignore what was really lifted.
+            if let lifted = representativeLoad(progressionSets), lifted != p.currentLoad {
+                p.currentLoad = lifted
+                if completedWeek.accumulationWeek == 1 { p.blockStartLoad = lifted }  // re-anchor the block
+            }
+            let oldLoad = p.currentLoad, oldRep = p.currentRepTarget
+
+            // First real session after a cold-start estimate: snap to demonstrated strength rather
+            // than nudging a guess by one increment. Only on a normal accumulation week — a deload
+            // or new-block transition is handled by the engine below. Either way the flag is cleared
+            // so subsequent weeks progress purely off logged history.
+            if p.loadEstimated && !nextWeek.isDeload && nextWeek.blockNumber == completedWeek.blockNumber {
+                p.loadEstimated = false
+                if let calibrated = calibratedLoad(prescription: p, working: progressionSets,
+                                                   nextRIR: Periodization.targetRIR(at: nextWeek)) {
+                    p.currentLoad = calibrated
+                    p.blockStartLoad = calibrated
+                    p.currentRepTarget = p.repMin
+                    p.currentRIR = Periodization.targetRIR(at: nextWeek)
+                    p.sets = p.baseSets
+                    lifts.append(liftSummary(p, best: best, oldLoad: oldLoad, oldRep: oldRep))
+                    continue
+                }
+            }
+            p.loadEstimated = false
+
+            let results = progressionSets.map {
                 WorkingSetResult(prescribedReps: $0.prescribedReps,
                                  actualReps: $0.actualReps,
                                  load: $0.actualLoad,
@@ -391,6 +718,7 @@ enum WorkoutService {
             p.currentRIR = update.newTargetRIR
             p.sets = update.newSets
             if update.action == .newBlock { p.blockStartLoad = update.newLoad }
+            lifts.append(liftSummary(p, best: best, oldLoad: oldLoad, oldRep: oldRep))
         }
 
         // One-off add-ons are logged into history but don't persist or progress.
@@ -398,6 +726,59 @@ enum WorkoutService {
 
         session.isComplete = true
         try? context.save()
+
+        return SessionSummary(dayName: session.dayName, week: session.week,
+                              durationSeconds: session.durationSeconds, setsCompleted: setsCompleted,
+                              totalSets: totalSets, totalVolume: totalVolume, units: programme.units,
+                              lifts: lifts)
+    }
+
+    private static func liftSummary(_ p: ExercisePrescription, best: SetLog?,
+                                    oldLoad: Double, oldRep: Int) -> SessionSummary.Lift {
+        SessionSummary.Lift(
+            name: p.exerciseName, loadMode: p.loadMode,
+            bestLoad: best?.actualLoad ?? 0, bestReps: best?.actualReps ?? 0,
+            nextLoad: p.currentLoad, nextRepTarget: p.currentRepTarget,
+            progressed: p.currentLoad > oldLoad || p.currentRepTarget > oldRep)
+    }
+
+    /// The load the athlete actually worked at across a set of working sets — the heaviest completed
+    /// set (falling back to any set if none were ticked). Used to sync the prescription to reality.
+    /// Returns nil only when there are no sets at all. Note: 0 is a valid result (bodyweight).
+    private static func representativeLoad(_ sets: [SetLog]) -> Double? {
+        let completed = sets.filter(\.completed)
+        let pool = completed.isEmpty ? sets : completed
+        guard !pool.isEmpty else { return nil }
+        return pool.map(\.actualLoad).max()
+    }
+
+    /// Calibrated next-week displayed load for a just-completed estimated lift, derived purely from
+    /// logged performance: best effective e1RM → working load for the bottom of the rep range at the
+    /// upcoming RIR → backed out to the displayed number via LoadMode. Returns nil when there's no
+    /// usable logged set (caller then leaves the estimate in place). Works entirely in display units
+    /// (loads and the bodyweight snapshot share the user's unit).
+    private static func calibratedLoad(prescription p: ExercisePrescription, working: [SetLog],
+                                       nextRIR: Double) -> Double? {
+        let usable = working.filter { $0.completed && $0.actualReps > 0 }
+        guard !usable.isEmpty else { return nil }
+        let bestE1RM = usable.map(\.e1RM).max() ?? 0
+        guard bestE1RM > 0 else { return nil }
+
+        let bodyweight = usable.first?.bodyweightAtTime ?? 0
+        let targetReps = max(1, p.repMin + Int(nextRIR.rounded()))   // leave the RIR in the tank
+        let workingEffective = Estimators.loadFor(e1RM: bestE1RM, reps: targetReps)
+        let inc = p.loadIncrement > 0 ? p.loadIncrement : Units.kg.smallIncrement
+
+        let combined = p.loadMode.displayed(forEffective: workingEffective, bodyweight: bodyweight,
+                                            factor: p.bodyweightFactor)
+        var displayed = combined / Double(max(1, p.unitCount))   // back to the per-implement number
+        switch p.loadMode {
+        case .added:      if displayed < inc { return 0 }   // not strong enough for plates → bodyweight only
+        case .assisted:   displayed = max(0, displayed)
+        case .total:      displayed = max(displayed, inc)
+        case .bodyweight: return nil
+        }
+        return Estimators.round(displayed, to: inc)
     }
 
     /// Capture total workout time from the start-timer, if it was started.

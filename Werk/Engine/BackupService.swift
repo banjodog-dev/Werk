@@ -23,6 +23,7 @@ enum BackupService {
         var bodyweight: Double
         var includeWarmups: Bool
         var createdAt: Date
+        var sexRaw: String?   // added later — optional so older backups still decode
     }
 
     struct ProgrammeDTO: Codable {
@@ -31,6 +32,7 @@ enum BackupService {
         var lastReentryReferenceDate, startDate, createdAt: Date?
         var includeWarmups, isActive: Bool
         var days: [DayDTO]
+        var loadModelMigrated: Bool?   // added later — optional so older backups still decode
     }
 
     struct DayDTO: Codable {
@@ -45,6 +47,11 @@ enum BackupService {
         var exerciseID, exerciseName, primaryMuscleRaw, roleRaw, specialSetRaw, progressionRuleRaw: String
         var targetRIR, loadIncrement, currentLoad, currentRIR, blockStartLoad: Double
         var oneOff: Bool
+        var loadModeRaw: String?       // added later — optional so older backups still decode
+        var bodyweightFactor: Double?
+        var loadEstimated: Bool?
+        var unitCount: Int?
+        var unilateral: Bool?
     }
 
     struct SessionDTO: Codable {
@@ -61,6 +68,11 @@ enum BackupService {
         var exerciseID, exerciseName, specialSetRaw: String
         var isWarmup, completed: Bool
         var prescribedLoad, actualLoad, rir: Double
+        var loadModeRaw: String?       // added later — optional so older backups still decode
+        var bodyweightAtTime: Double?
+        var bodyweightFactor: Double?
+        var unitCount: Int?
+        var countsForProgression: Bool?
     }
 
     // MARK: - Export
@@ -108,7 +120,7 @@ enum BackupService {
         ProfileDTO(goalRaw: p.goalRaw, experienceRaw: p.experienceRaw, unitsRaw: p.unitsRaw,
                    daysPerWeek: p.daysPerWeek, sessionMinutes: p.sessionMinutes, equipmentRaw: p.equipmentRaw,
                    injuries: p.injuries, likes: p.likes, dislikes: p.dislikes, bodyweight: p.bodyweight,
-                   includeWarmups: p.includeWarmups, createdAt: p.createdAt)
+                   includeWarmups: p.includeWarmups, createdAt: p.createdAt, sexRaw: p.sexRaw)
     }
 
     private static func programmeDTO(_ p: Programme) -> ProgrammeDTO {
@@ -117,7 +129,7 @@ enum BackupService {
                      accumulationWeeks: p.accumulationWeeks, daysPerWeek: p.daysPerWeek,
                      reentryGapDays: p.reentryGapDays, lastReentryReferenceDate: p.lastReentryReferenceDate,
                      startDate: p.startDate, createdAt: p.createdAt, includeWarmups: p.includeWarmups,
-                     isActive: p.isActive, days: p.sortedDays.map(dayDTO))
+                     isActive: p.isActive, days: p.sortedDays.map(dayDTO), loadModelMigrated: p.loadModelMigrated)
     }
 
     private static func dayDTO(_ d: TrainingDay) -> DayDTO {
@@ -131,7 +143,9 @@ enum BackupService {
                         exerciseID: p.exerciseID, exerciseName: p.exerciseName, primaryMuscleRaw: p.primaryMuscleRaw,
                         roleRaw: p.roleRaw, specialSetRaw: p.specialSetRaw, progressionRuleRaw: p.progressionRuleRaw,
                         targetRIR: p.targetRIR, loadIncrement: p.loadIncrement, currentLoad: p.currentLoad,
-                        currentRIR: p.currentRIR, blockStartLoad: p.blockStartLoad, oneOff: p.oneOff)
+                        currentRIR: p.currentRIR, blockStartLoad: p.blockStartLoad, oneOff: p.oneOff,
+                        loadModeRaw: p.loadModeRaw, bodyweightFactor: p.bodyweightFactor,
+                        loadEstimated: p.loadEstimated, unitCount: p.unitCount, unilateral: p.unilateral)
     }
 
     private static func sessionDTO(_ s: WorkoutSession) -> SessionDTO {
@@ -146,7 +160,9 @@ enum BackupService {
         SetLogDTO(order: l.order, setIndex: l.setIndex, prescribedReps: l.prescribedReps, actualReps: l.actualReps,
                   exerciseID: l.exerciseID, exerciseName: l.exerciseName, specialSetRaw: l.specialSetRaw,
                   isWarmup: l.isWarmup, completed: l.completed, prescribedLoad: l.prescribedLoad,
-                  actualLoad: l.actualLoad, rir: l.rir)
+                  actualLoad: l.actualLoad, rir: l.rir, loadModeRaw: l.loadModeRaw,
+                  bodyweightAtTime: l.bodyweightAtTime, bodyweightFactor: l.bodyweightFactor,
+                  unitCount: l.unitCount, countsForProgression: l.countsForProgression)
     }
 
     // MARK: - DTO → Model
@@ -157,6 +173,7 @@ enum BackupService {
         p.daysPerWeek = d.daysPerWeek; p.sessionMinutes = d.sessionMinutes; p.equipmentRaw = d.equipmentRaw
         p.injuries = d.injuries; p.likes = d.likes; p.dislikes = d.dislikes; p.bodyweight = d.bodyweight
         p.includeWarmups = d.includeWarmups; p.createdAt = d.createdAt
+        p.sexRaw = d.sexRaw ?? BiologicalSex.male.rawValue
         return p
     }
 
@@ -168,6 +185,7 @@ enum BackupService {
         p.reentryGapDays = d.reentryGapDays; p.lastReentryReferenceDate = d.lastReentryReferenceDate
         p.startDate = d.startDate ?? Date(); p.createdAt = d.createdAt ?? Date()
         p.includeWarmups = d.includeWarmups; p.isActive = d.isActive
+        p.loadModelMigrated = d.loadModelMigrated ?? true   // restored data is already in new shape
         var days: [TrainingDay] = []
         for dd in d.days {
             let day = TrainingDay()
@@ -183,6 +201,11 @@ enum BackupService {
                 e.roleRaw = pd.roleRaw; e.specialSetRaw = pd.specialSetRaw; e.progressionRuleRaw = pd.progressionRuleRaw
                 e.targetRIR = pd.targetRIR; e.loadIncrement = pd.loadIncrement; e.currentLoad = pd.currentLoad
                 e.currentRIR = pd.currentRIR; e.blockStartLoad = pd.blockStartLoad; e.oneOff = pd.oneOff
+                e.loadModeRaw = pd.loadModeRaw ?? LoadMode.total.rawValue
+                e.bodyweightFactor = pd.bodyweightFactor ?? 1
+                e.loadEstimated = pd.loadEstimated ?? false
+                e.unitCount = pd.unitCount ?? 1
+                e.unilateral = pd.unilateral ?? false
                 e.day = day
                 context.insert(e)
                 rx.append(e)
@@ -208,6 +231,11 @@ enum BackupService {
             l.actualReps = ld.actualReps; l.exerciseID = ld.exerciseID; l.exerciseName = ld.exerciseName
             l.specialSetRaw = ld.specialSetRaw; l.isWarmup = ld.isWarmup; l.completed = ld.completed
             l.prescribedLoad = ld.prescribedLoad; l.actualLoad = ld.actualLoad; l.rir = ld.rir
+            l.loadModeRaw = ld.loadModeRaw ?? LoadMode.total.rawValue
+            l.bodyweightAtTime = ld.bodyweightAtTime ?? 0
+            l.bodyweightFactor = ld.bodyweightFactor ?? 1
+            l.unitCount = ld.unitCount ?? 1
+            l.countsForProgression = ld.countsForProgression ?? true
             l.session = s
             context.insert(l)
             logs.append(l)

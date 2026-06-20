@@ -174,3 +174,174 @@ final class WaveSimulationTests: XCTestCase {
         XCTAssertEqual(setsByWeek[12], 2)
     }
 }
+
+// MARK: - Load model & cold-start estimator
+
+final class LoadModeTests: XCTestCase {
+    func testEffectiveLoadByMode() {
+        XCTAssertEqual(LoadMode.total.effectiveLoad(displayed: 100, bodyweight: 80, factor: 1), 100, accuracy: 0.001)
+        XCTAssertEqual(LoadMode.added.effectiveLoad(displayed: 35, bodyweight: 80, factor: 1), 115, accuracy: 0.001)
+        XCTAssertEqual(LoadMode.assisted.effectiveLoad(displayed: 20, bodyweight: 80, factor: 1), 60, accuracy: 0.001)
+        XCTAssertEqual(LoadMode.bodyweight.effectiveLoad(displayed: 0, bodyweight: 80, factor: 0.65), 52, accuracy: 0.001)
+    }
+
+    func testDisplayedRoundTripsEffective() {
+        for mode in [LoadMode.total, .added, .assisted] {
+            let displayed = 22.5
+            let eff = mode.effectiveLoad(displayed: displayed, bodyweight: 78, factor: 0.95)
+            let back = mode.displayed(forEffective: eff, bodyweight: 78, factor: 0.95)
+            XCTAssertEqual(back, displayed, accuracy: 0.001, "round-trip failed for \(mode)")
+        }
+    }
+
+    func testAssistedClampsAtFullBodyweight() {
+        // Asking for more effective load than bodyweight ⇒ no assistance (can't go negative).
+        XCTAssertEqual(LoadMode.assisted.effectiveLoad(displayed: 200, bodyweight: 80, factor: 1), 0, accuracy: 0.001)
+    }
+}
+
+final class ColdStartEstimatorTests: XCTestCase {
+    private func def(id: String, pattern: MovementPattern, mode: LoadMode, factor: Double, inc: Double) -> ExerciseDef {
+        ExerciseDef(id: id, name: id, primaryMuscle: .chest, secondaryMuscles: [],
+                    equipment: [], pattern: pattern, unilateral: false, loadIncrementKg: inc,
+                    loadMode: mode, bodyweightFactor: factor)
+    }
+
+    private func input(_ exp: Experience, _ sex: BiologicalSex = .male, bw: Double = 80) -> TrainingInput {
+        TrainingInput(goal: .hypertrophy, experience: exp, daysPerWeek: 4, sessionMinutes: 60,
+                      units: .kg, bodyweight: bw, equipment: [], injuries: "", likes: "", dislikes: "", sex: sex)
+    }
+
+    private let bench = MovementPattern.horizontalPush
+
+    /// The reported bug: a weighted dip must NOT be prescribed as +35 kg. Backed out via LoadMode it
+    /// should be bodyweight or a modest "+X" for a hypertrophy rep range.
+    func testWeightedDipIsModestNotPlusThirtyFive() {
+        let dip = def(id: "dips", pattern: bench, mode: .added, factor: 0.95, inc: 2.5)
+        let advanced = StrengthStandards.coldStartLoad(def: dip, repRange: (10, 15), input: input(.advanced))
+        XCTAssertLessThan(advanced, 20, "weighted dip should be modest, got +\(advanced)")
+        XCTAssertGreaterThanOrEqual(advanced, 0)
+        // Even in a lower-rep accessory range it stays far below the buggy +35.
+        let lowerRep = StrengthStandards.coldStartLoad(def: dip, repRange: (6, 10), input: input(.advanced))
+        XCTAssertLessThan(lowerRep, 35)
+    }
+
+    /// %1RM mapping must apply: an "advanced" tag in a hypertrophy rep range must NOT produce a
+    /// near-1RM load. Bench is computed for the top of the range and biased low.
+    func testAdvancedBenchHeavierThanIntermediateButSubmaximal() {
+        let benchDef = def(id: "bb_bench", pattern: bench, mode: .total, factor: 1, inc: 2.5)
+        let adv = StrengthStandards.coldStartLoad(def: benchDef, repRange: (6, 8), input: input(.advanced))
+        let int = StrengthStandards.coldStartLoad(def: benchDef, repRange: (6, 8), input: input(.intermediate))
+        XCTAssertGreaterThan(adv, int)
+        // Advanced 80 kg male: meaningfully heavy, but well under a ~120 kg 1RM (submaximal).
+        XCTAssertGreaterThan(adv, 75)
+        XCTAssertLessThan(adv, 110)
+    }
+
+    func testOverheadPressScalesWithExperience() {
+        let ohp = def(id: "bb_ohp", pattern: .verticalPush, mode: .total, factor: 1, inc: 2.5)
+        let adv = StrengthStandards.coldStartLoad(def: ohp, repRange: (6, 8), input: input(.advanced))
+        let beg = StrengthStandards.coldStartLoad(def: ohp, repRange: (6, 8), input: input(.beginner))
+        XCTAssertGreaterThan(adv, beg)
+        XCTAssertGreaterThan(adv, 0)
+    }
+
+    func testFemaleSeedsLighterThanMale() {
+        let benchDef = def(id: "bb_bench", pattern: bench, mode: .total, factor: 1, inc: 2.5)
+        let male = StrengthStandards.coldStartLoad(def: benchDef, repRange: (6, 8), input: input(.intermediate, .male))
+        let female = StrengthStandards.coldStartLoad(def: benchDef, repRange: (6, 8), input: input(.intermediate, .female))
+        XCTAssertLessThan(female, male)
+        XCTAssertGreaterThan(female, 0)
+    }
+
+    func testAssistedPullupGivesAssistanceForWeakLifterAndNoneForStrong() {
+        let assisted = def(id: "assisted_pullup", pattern: .verticalPull, mode: .assisted, factor: 0.95, inc: 2.5)
+        // Beginner female ⇒ needs assistance (positive number removed from bodyweight).
+        let weak = StrengthStandards.coldStartLoad(def: assisted, repRange: (8, 12), input: input(.beginner, .female, bw: 60))
+        XCTAssertGreaterThan(weak, 0)
+        // Strong advanced male ⇒ no assistance needed (clamped to 0 / full bodyweight).
+        let strong = StrengthStandards.coldStartLoad(def: assisted, repRange: (8, 12), input: input(.advanced, .male))
+        XCTAssertEqual(strong, 0, accuracy: 0.001)
+    }
+
+    func testPureBodyweightSeedsZero() {
+        let plank = def(id: "plank", pattern: .isolation, mode: .bodyweight, factor: 0.6, inc: 0)
+        XCTAssertEqual(StrengthStandards.coldStartLoad(def: plank, repRange: (10, 20), input: input(.intermediate)), 0)
+    }
+}
+
+// MARK: - In-session edit cascade
+
+@MainActor
+final class SetEditCascadeTests: XCTestCase {
+    private func set(_ index: Int, load: Double, reps: Int = 5, warmup: Bool = false,
+                     special: SpecialSet = .none, counts: Bool = true, completed: Bool = false) -> SetLog {
+        let l = SetLog()
+        l.setIndex = index; l.actualLoad = load; l.actualReps = reps
+        l.isWarmup = warmup; l.specialSetRaw = special.rawValue
+        l.countsForProgression = counts; l.completed = completed
+        return l
+    }
+
+    func testEditingWeightFillsSetsBelowButNotWarmupsOrCompleted() {
+        let w = set(0, load: 25, warmup: true)
+        let s0 = set(1, load: 50), s1 = set(2, load: 50), s2 = set(3, load: 50)
+        s1.completed = true   // already logged → must be preserved
+        let sets = [w, s0, s1, s2]
+
+        WorkoutService.cascadeLoad(in: sets, from: s0, increment: 2.5)
+
+        XCTAssertEqual(w.actualLoad, 25, "warm-up untouched")
+        XCTAssertEqual(s1.actualLoad, 50, "completed set preserved")
+        XCTAssertEqual(s2.actualLoad, 50, accuracy: 0.001, "later incomplete set filled")
+        // Now edit the top set to 60 with nothing completed below.
+        s1.completed = false
+        WorkoutService.cascadeLoad(in: sets, from: s0, increment: 2.5)
+        s0.actualLoad = 60
+        WorkoutService.cascadeLoad(in: sets, from: s0, increment: 2.5)
+        XCTAssertEqual(s1.actualLoad, 60, accuracy: 0.001)
+        XCTAssertEqual(s2.actualLoad, 60, accuracy: 0.001)
+    }
+
+    func testEditingTopSetRederivesDropLadder() {
+        let top = set(1, load: 100, special: .dropSet, counts: true)
+        let drop1 = set(2, load: 80, special: .dropSet, counts: false)
+        let drop2 = set(3, load: 64, special: .dropSet, counts: false)
+        let sets = [top, drop1, drop2]
+
+        top.actualLoad = 120
+        WorkoutService.cascadeLoad(in: sets, from: top, increment: 2.5)
+
+        XCTAssertEqual(drop1.actualLoad, 95, accuracy: 0.001)  // round(120*0.8=96, 2.5)
+        XCTAssertEqual(drop2.actualLoad, 75, accuracy: 0.001)  // round(95*0.8=76, 2.5)
+    }
+
+    func testRepsCascadeButDropsKeepTheirTarget() {
+        let s0 = set(1, load: 50, reps: 8)
+        let s1 = set(2, load: 50, reps: 5)
+        let drop = set(3, load: 40, reps: 20, special: .dropSet, counts: false)
+        let sets = [s0, s1, drop]
+
+        s0.actualReps = 10
+        WorkoutService.cascadeReps(in: sets, from: s0)
+
+        XCTAssertEqual(s1.actualReps, 10, "reps fill down to normal working sets")
+        XCTAssertEqual(drop.actualReps, 20, "reduced drop keeps its to-failure target")
+    }
+
+    func testEditingAWarmupOrReducedDropDoesNotCascade() {
+        let w = set(0, load: 20, warmup: true)
+        let s0 = set(1, load: 50), s1 = set(2, load: 50)
+        let drop = set(3, load: 40, special: .dropSet, counts: false)
+        let sets = [w, s0, s1, drop]
+
+        w.actualLoad = 99
+        WorkoutService.cascadeLoad(in: sets, from: w, increment: 2.5)
+        XCTAssertEqual(s0.actualLoad, 50, "editing a warm-up doesn't cascade")
+
+        drop.actualLoad = 5
+        WorkoutService.cascadeLoad(in: sets, from: drop, increment: 2.5)
+        XCTAssertEqual(s0.actualLoad, 50, "editing a reduced drop doesn't cascade")
+        XCTAssertEqual(s1.actualLoad, 50)
+    }
+}

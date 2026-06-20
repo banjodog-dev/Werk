@@ -14,10 +14,16 @@ final class TrainingProfile {
     var dislikes: String = ""
     var unitsRaw: String = Units.kg.rawValue
     var bodyweight: Double = 80
+    var sexRaw: String = BiologicalSex.male.rawValue
     var includeWarmups: Bool = true
     var createdAt: Date = Date()
 
     init() {}
+
+    var sex: BiologicalSex {
+        get { BiologicalSex(rawValue: sexRaw) ?? .male }
+        set { sexRaw = newValue.rawValue }
+    }
 
     var goal: Goal {
         get { Goal(rawValue: goalRaw) ?? .hypertrophy }
@@ -41,6 +47,6 @@ final class TrainingProfile {
         TrainingInput(goal: goal, experience: experience, daysPerWeek: daysPerWeek,
                       sessionMinutes: sessionMinutes, units: units, bodyweight: bodyweight,
                       equipment: equipment, injuries: injuries, likes: likes, dislikes: dislikes,
-                      includeWarmups: includeWarmups)
+                      includeWarmups: includeWarmups, sex: sex)
     }
 }

@@ -37,12 +37,54 @@ enum ProgrammeEditor {
             for log in (s.setLogs ?? []) {
                 log.prescribedLoad = conv(log.prescribedLoad, increment: newUnits.smallIncrement)
                 log.actualLoad = conv(log.actualLoad, increment: newUnits.smallIncrement)
+                // bodyweight snapshot shares the display unit with the loads, so convert it too or
+                // effective-load (and e1RM) would mix kg with lb.
+                log.bodyweightAtTime = log.bodyweightAtTime == 0 ? 0 : log.bodyweightAtTime * factor
             }
         }
 
         programme.unitsRaw = newUnits.rawValue
         profile?.unitsRaw = newUnits.rawValue   // bodyweight is set by the caller (already in new units)
         try? context.save()
+    }
+
+    // MARK: - Reseed starting loads (recover a programme built with the old estimator)
+
+    /// Recompute every lift's starting load from the current strength model and profile (sex,
+    /// bodyweight, experience, goal). Re-flags them estimated so the next logged session calibrates.
+    /// Rebuilds rows of any not-yet-started session so corrected numbers show immediately; started
+    /// sessions are left alone to avoid discarding logged work. Returns the number reseeded.
+    @discardableResult
+    static func reseedStartingLoads(programme: Programme, profile: TrainingProfile,
+                                    catalog: ExerciseCatalog = .shared, context: ModelContext) -> Int {
+        let input = profile.input
+        var count = 0
+        for day in programme.sortedDays {
+            for p in day.sortedPrescriptions where !p.oneOff {
+                guard let def = catalog.exercise(id: p.exerciseID) else { continue }
+                let seed = StrengthStandards.coldStartLoad(def: def,
+                                                           repRange: (min: p.repMin, max: p.repMax),
+                                                           input: input)
+                p.loadModeRaw = def.loadMode.rawValue
+                p.bodyweightFactor = def.bodyweightFactor
+                p.unitCount = def.unitCount
+                p.unilateral = def.unilateral
+                p.currentLoad = seed
+                p.blockStartLoad = seed
+                p.currentRepTarget = p.repMin
+                p.loadEstimated = seed > 0
+                count += 1
+            }
+        }
+
+        let id = programme.uuid
+        let inProgress = ((try? context.fetch(FetchDescriptor<WorkoutSession>(
+            predicate: #Predicate { $0.programmeID == id && !$0.isComplete && !$0.isSkipped }))) ?? [])
+            .filter { $0.startedAt == nil }
+        for s in inProgress { WorkoutService.rebuildAllRows(session: s, programme: programme, context: context) }
+
+        try? context.save()
+        return count
     }
 
     // MARK: - Session time (add / trim exercises, keep the rest)
@@ -133,6 +175,11 @@ enum ProgrammeEditor {
         p.specialSetRaw = bp.specialSet.rawValue
         p.progressionRuleRaw = bp.progressionRule.rawValue
         p.loadIncrement = bp.loadIncrement
+        p.loadModeRaw = bp.loadMode.rawValue
+        p.bodyweightFactor = bp.bodyweightFactor
+        p.loadEstimated = bp.loadEstimated
+        p.unitCount = bp.unitCount
+        p.unilateral = bp.unilateral
         p.currentLoad = bp.initialLoad
         p.currentRepTarget = bp.repMin
         p.currentRIR = bp.targetRIR

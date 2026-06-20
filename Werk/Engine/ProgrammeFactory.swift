@@ -33,7 +33,12 @@ struct PrescriptionBlueprint: Sendable {
     var specialSet: SpecialSet
     var progressionRule: ProgressionRule
     var loadIncrement: Double
-    var initialLoad: Double
+    var initialLoad: Double          // displayed number (already backed out via loadMode)
+    var loadMode: LoadMode
+    var bodyweightFactor: Double
+    var loadEstimated: Bool          // seeded from standards (no history) → calibrate after week 1
+    var unitCount: Int               // implements sharing the entered weight (2 = per-hand dumbbells)
+    var unilateral: Bool             // trained one side at a time (reps are per-side)
 }
 
 // MARK: - Split definitions
@@ -205,7 +210,9 @@ enum ProgrammeFactory {
         let sets = setCount(role: role, experience: input.experience)
         let increment = loadIncrement(def: def, units: input.units)
         let rule: ProgressionRule = def.loadIncrementKg == 0 ? .repsOnly : .doubleProgression
-        let initial = initialLoad(def: def, role: role, input: input)
+        // Cold-start seed: a strength-standards estimate computed in total/effective load and backed
+        // out to the displayed number via LoadMode. Biased low and flagged so week 1 calibrates.
+        let initial = StrengthStandards.coldStartLoad(def: def, repRange: range, input: input)
 
         return PrescriptionBlueprint(
             exerciseID: def.id,
@@ -220,7 +227,12 @@ enum ProgrammeFactory {
             specialSet: special,
             progressionRule: rule,
             loadIncrement: increment,
-            initialLoad: initial
+            initialLoad: initial,
+            loadMode: def.loadMode,
+            bodyweightFactor: def.bodyweightFactor,
+            loadEstimated: initial > 0,         // bodyweight-only seeds need no calibration
+            unitCount: def.unitCount,
+            unilateral: def.unilateral
         )
     }
 
@@ -243,41 +255,6 @@ enum ProgrammeFactory {
         }
     }
 
-    /// Rough starting working load. Week 1 is a calibration week — the engine adapts from there.
-    private static func initialLoad(def: ExerciseDef, role: ExerciseRole, input: TrainingInput) -> Double {
-        guard def.loadIncrementKg > 0 else { return 0 } // bodyweight
-        let bw = input.units == .lb ? input.bodyweight / 2.20462 : input.bodyweight // work in kg
-        let expFactor: Double = {
-            switch input.experience {
-            case .beginner: return 0.7
-            case .intermediate: return 1.0
-            case .advanced: return 1.25
-            }
-        }()
-        // Base fraction of bodyweight by pattern + role.
-        var frac: Double
-        switch def.pattern {
-        case .squat: frac = 1.0
-        case .hinge: frac = 1.05
-        case .horizontalPush: frac = 0.7
-        case .verticalPush: frac = 0.45
-        case .horizontalPull, .verticalPull: frac = 0.65
-        case .lunge: frac = 0.35
-        case .isolation: frac = 0.12
-        case .carry: frac = 0.5
-        }
-        switch role {
-        case .primary: break
-        case .secondary: frac *= 0.85
-        case .accessory: frac *= 0.6
-        case .isolation: frac = min(frac, 0.15)
-        }
-        if def.unilateral { frac *= 0.5 }
-        let estKg = bw * frac * expFactor
-        let increment = loadIncrement(def: def, units: .kg)
-        let rounded = Estimators.round(max(estKg, increment), to: increment)
-        return input.units == .lb ? Estimators.round(rounded * 2.20462, to: 2.5) : rounded
-    }
 
     // MARK: - Naming
 

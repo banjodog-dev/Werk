@@ -11,6 +11,7 @@ struct OnboardingView: View {
     @State private var sessionMinutes = 60
     @State private var units: Units = .kg
     @State private var bodyweight = 80.0
+    @State private var sex: BiologicalSex = .male
     @State private var equipment: Set<Equipment> = [.barbell, .dumbbell, .machine, .cable, .pullupBar]
     @State private var injuries = ""
     @State private var likes = ""
@@ -54,6 +55,9 @@ struct OnboardingView: View {
                 Section("You") {
                     Picker("Units", selection: $units) {
                         ForEach(Units.allCases) { Text($0.display).tag($0) }
+                    }.pickerStyle(.segmented)
+                    Picker("Sex", selection: $sex) {
+                        ForEach(BiologicalSex.allCases) { Text($0.display).tag($0) }
                     }.pickerStyle(.segmented)
                     HStack {
                         Text("Bodyweight")
@@ -121,7 +125,7 @@ struct OnboardingView: View {
         let snapshot = TrainingInput(
             goal: goal, experience: experience, daysPerWeek: daysPerWeek, sessionMinutes: sessionMinutes,
             units: units, bodyweight: bodyweight, equipment: equipment,
-            injuries: injuries, likes: likes, dislikes: dislikes, includeWarmups: includeWarmups
+            injuries: injuries, likes: likes, dislikes: dislikes, includeWarmups: includeWarmups, sex: sex
         )
 
         Task {
@@ -135,6 +139,7 @@ struct OnboardingView: View {
                 profile.sessionMinutes = sessionMinutes
                 profile.units = units
                 profile.bodyweight = bodyweight
+                profile.sex = sex
                 profile.equipment = equipment
                 profile.injuries = injuries
                 profile.likes = likes

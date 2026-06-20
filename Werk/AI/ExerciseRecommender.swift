@@ -99,10 +99,11 @@ struct ExerciseRecommender {
         if let key = APIKeyProvider.key, let def = try? await aiClassify(key: key, name: trimmed) {
             return def
         }
-        // Fallback: a generic accessory on dumbbells, small increment.
+        // Fallback: a generic loaded accessory, small increment.
         return ExerciseDef(id: customID(trimmed), name: trimmed, primaryMuscle: .chest,
-                           secondaryMuscles: [], equipment: [.dumbbell, .bodyweight],
-                           pattern: .isolation, unilateral: false, loadIncrementKg: input.units == .lb ? 2.5 : 2.0)
+                           secondaryMuscles: [], equipment: [.dumbbell],
+                           pattern: .isolation, unilateral: false, loadIncrementKg: input.units == .lb ? 2.5 : 2.0,
+                           loadMode: .total, bodyweightFactor: 1)
     }
 
     private func aiClassify(key: String, name: String) async throws -> ExerciseDef? {
@@ -134,15 +135,21 @@ struct ExerciseRecommender {
         let r: AICustom = try await AnthropicClient(apiKey: key)
             .generate(system: system, userPrompt: user, tool: tool, as: AICustom.self)
         let equip = r.equipment.compactMap(Equipment.init(rawValue:))
+        let resolvedEquip = equip.isEmpty ? [.dumbbell] : equip
+        let pattern = MovementPattern(rawValue: r.pattern) ?? .isolation
+        let inc = max(0, r.loadIncrementKg)
+        let mode = ExerciseDef.derivedLoadMode(equipment: resolvedEquip, loadIncrementKg: inc)
         return ExerciseDef(
             id: customID(name),
             name: name,
             primaryMuscle: Muscle(rawValue: r.primaryMuscle) ?? .chest,
             secondaryMuscles: [],
-            equipment: equip.isEmpty ? [.dumbbell] : equip,
-            pattern: MovementPattern(rawValue: r.pattern) ?? .isolation,
+            equipment: resolvedEquip,
+            pattern: pattern,
             unilateral: false,
-            loadIncrementKg: max(0, r.loadIncrementKg)
+            loadIncrementKg: inc,
+            loadMode: mode,
+            bodyweightFactor: ExerciseDef.defaultBodyweightFactor(pattern: pattern, mode: mode, unilateral: false)
         )
     }
 

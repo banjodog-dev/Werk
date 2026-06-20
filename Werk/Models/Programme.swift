@@ -19,6 +19,9 @@ final class Programme {
     var createdAt: Date = Date()
     var isActive: Bool = true
     var notes: String = ""
+    /// False for programmes created before the load-model rework (LoadMode / per-hand / logged-load
+    /// progression). A one-time launch migration backfills metadata + recovers real loads, then sets this.
+    var loadModelMigrated: Bool = false
 
     @Relationship(deleteRule: .cascade, inverse: \TrainingDay.programme)
     var days: [TrainingDay]? = []
@@ -70,8 +73,15 @@ final class ExercisePrescription {
     var progressionRuleRaw: String = ProgressionRule.doubleProgression.rawValue
     var loadIncrement: Double = 2.5
 
+    // How `currentLoad` (the displayed number) maps to total effective resistance.
+    var loadModeRaw: String = LoadMode.total.rawValue
+    var bodyweightFactor: Double = 1      // share of bodyweight that is resistance (added/assisted/bodyweight)
+    var loadEstimated: Bool = false       // currentLoad came from the cold-start estimator; calibrate after first log
+    var unitCount: Int = 1                // implements sharing the entered weight (2 = per-hand dumbbells)
+    var unilateral: Bool = false          // trained one side at a time (reps are per-side)
+
     // Live working state, advanced weekly by the engine.
-    var currentLoad: Double = 0
+    var currentLoad: Double = 0           // DISPLAYED number (e.g. +kg for a weighted dip), not total
     var currentRepTarget: Int = 8
     var currentRIR: Double = 2
     var blockStartLoad: Double = 0     // load at the start of the current block (for wave restarts)
@@ -85,4 +95,5 @@ final class ExercisePrescription {
     var primaryMuscle: Muscle { Muscle(rawValue: primaryMuscleRaw) ?? .chest }
     var specialSet: SpecialSet { SpecialSet(rawValue: specialSetRaw) ?? .none }
     var progressionRule: ProgressionRule { ProgressionRule(rawValue: progressionRuleRaw) ?? .doubleProgression }
+    var loadMode: LoadMode { LoadMode(rawValue: loadModeRaw) ?? .total }
 }

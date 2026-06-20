@@ -13,10 +13,12 @@ struct EditProgrammeView: View {
     @State private var includeWarmups: Bool
     @State private var units: Units
     @State private var bodyweight: Double
+    @State private var sex: BiologicalSex = .male
     @State private var totalWeeks: Int
     @State private var accumulationWeeks: Int
     @State private var sessionMinutes: Int
     @State private var savedNote: String?
+    @State private var reseedNote: String?
 
     private var profile: TrainingProfile? { profiles.first }
 
@@ -54,6 +56,9 @@ struct EditProgrammeView: View {
                         guard old != new else { return }
                         bodyweight = ((bodyweight * (old == .kg ? 2.20462 : 1 / 2.20462)) * 10).rounded() / 10
                     }
+                    Picker("Sex", selection: $sex) {
+                        ForEach(BiologicalSex.allCases) { Text($0.display).tag($0) }
+                    }.pickerStyle(.segmented)
                     HStack {
                         Text("Bodyweight")
                         Spacer()
@@ -65,6 +70,15 @@ struct EditProgrammeView: View {
                         Text("Saving converts all your loads and history to \(units.display).")
                             .font(.caption).foregroundStyle(.secondary)
                     }
+                }
+
+                Section("Starting loads") {
+                    Button("Recalculate starting loads") { reseed() }
+                    if let reseedNote {
+                        Text(reseedNote).font(.footnote).foregroundStyle(Theme.accent)
+                    }
+                    Text("Re-estimates every lift from your sex, bodyweight and experience using the strength model. Use this if week-1 weights were off. Lifts you've already logged keep progressing from your logged history.")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
 
                 Section {
@@ -84,6 +98,7 @@ struct EditProgrammeView: View {
             .task {
                 bodyweight = profile?.bodyweight ?? 80
                 sessionMinutes = profile?.sessionMinutes ?? 60
+                sex = profile?.sex ?? .male
             }
         }
     }
@@ -122,7 +137,7 @@ struct EditProgrammeView: View {
             ProgrammeEditor.convertUnits(programme: programme, to: units, profile: profile, context: context)
             notes.append("Converted to \(units.display).")
         }
-        if let profile { profile.bodyweight = bodyweight }
+        if let profile { profile.bodyweight = bodyweight; profile.sex = sex }
 
         if let profile, sessionMinutes != profile.sessionMinutes {
             let r = ProgrammeEditor.resizeSessions(programme: programme, profile: profile,
@@ -133,5 +148,17 @@ struct EditProgrammeView: View {
 
         try? context.save()
         savedNote = notes.isEmpty ? "Saved." : notes.joined(separator: " ")
+    }
+
+    /// Persist the current sex/bodyweight (and units if changed) first, then re-seed every lift.
+    private func reseed() {
+        guard let profile else { reseedNote = "No profile to read."; return }
+        if units != programme.units {
+            ProgrammeEditor.convertUnits(programme: programme, to: units, profile: profile, context: context)
+        }
+        profile.bodyweight = bodyweight
+        profile.sex = sex
+        let n = ProgrammeEditor.reseedStartingLoads(programme: programme, profile: profile, context: context)
+        reseedNote = "Recalculated \(n) lift\(n == 1 ? "" : "s") from the strength model."
     }
 }

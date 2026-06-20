@@ -2,13 +2,26 @@ import Foundation
 
 /// Display helpers for loads, reps and RIR.
 enum Format {
-    static func load(_ value: Double, units: Units) -> String {
-        if value <= 0 { return "BW" }
+    /// Format a displayed load number for a given load mode: bare for `total`, "+X"/"−X" for
+    /// weighted/assisted bodyweight movements, "BW" when there's no external load.
+    static func load(_ value: Double, units: Units, mode: LoadMode = .total) -> String {
+        switch mode {
+        case .bodyweight:
+            return "BW"
+        case .total:
+            return value <= 0 ? "BW" : "\(number(value)) \(units.display.lowercased())"
+        case .added:
+            return value <= 0 ? "BW" : "+\(number(value)) \(units.display.lowercased())"
+        case .assisted:
+            return value <= 0 ? "BW" : "−\(number(value)) \(units.display.lowercased())"
+        }
+    }
+
+    private static func number(_ value: Double) -> String {
         let rounded = (value * 100).rounded() / 100
-        let str = rounded.truncatingRemainder(dividingBy: 1) == 0
+        return rounded.truncatingRemainder(dividingBy: 1) == 0
             ? String(format: "%.0f", rounded)
             : String(format: "%.1f", rounded)
-        return "\(str) \(units.display.lowercased())"
     }
 
     static func reps(min: Int, max: Int) -> String {

@@ -11,9 +11,68 @@ struct ExerciseDef: Codable, Identifiable, Hashable, Sendable {
     let unilateral: Bool
     /// Default load jump for this movement, in kg (converted for lb users at use site).
     let loadIncrementKg: Double
+    /// How the displayed load relates to total effective resistance. Optional in JSON — derived
+    /// from equipment + increment when absent (bodyweight gear + plates ⇒ `added`, bodyweight gear
+    /// + no plates ⇒ `bodyweight`, otherwise `total`).
+    let loadMode: LoadMode
+    /// Share of bodyweight that counts as resistance for bodyweight-based movements (a dip moves
+    /// ≈all of you; a split squat ≈half). Ignored for `.total` movements. Optional in JSON.
+    let bodyweightFactor: Double
 
     enum CodingKeys: String, CodingKey {
         case id, name, primaryMuscle, secondaryMuscles, equipment, pattern, unilateral, loadIncrementKg
+        case loadMode, bodyweightFactor
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        primaryMuscle = try c.decode(Muscle.self, forKey: .primaryMuscle)
+        secondaryMuscles = try c.decode([Muscle].self, forKey: .secondaryMuscles)
+        equipment = try c.decode([Equipment].self, forKey: .equipment)
+        pattern = try c.decode(MovementPattern.self, forKey: .pattern)
+        unilateral = try c.decode(Bool.self, forKey: .unilateral)
+        loadIncrementKg = try c.decode(Double.self, forKey: .loadIncrementKg)
+
+        loadMode = try c.decodeIfPresent(LoadMode.self, forKey: .loadMode)
+            ?? Self.derivedLoadMode(equipment: equipment, loadIncrementKg: loadIncrementKg)
+        bodyweightFactor = try c.decodeIfPresent(Double.self, forKey: .bodyweightFactor)
+            ?? Self.defaultBodyweightFactor(pattern: pattern, mode: loadMode, unilateral: unilateral)
+    }
+
+    /// Infer the load mode from gear + increment when not stated explicitly: bodyweight equipment
+    /// with loadable plates ⇒ `added` (weighted dip), bodyweight equipment alone ⇒ `bodyweight`,
+    /// anything else ⇒ `total`.
+    static func derivedLoadMode(equipment: [Equipment], loadIncrementKg: Double) -> LoadMode {
+        guard equipment.contains(.bodyweight) else { return .total }
+        return loadIncrementKg > 0 ? .added : .bodyweight
+    }
+
+    /// How many implements share the entered weight. A two-dumbbell movement is logged per-hand, so
+    /// the real (combined) external load is `displayed × 2`. Unilateral work (one-arm row, split
+    /// squat) uses a single implement and is logged as that one weight, so the count is 1.
+    var unitCount: Int { (equipment.contains(.dumbbell) && !unilateral) ? 2 : 1 }
+
+    init(id: String, name: String, primaryMuscle: Muscle, secondaryMuscles: [Muscle],
+         equipment: [Equipment], pattern: MovementPattern, unilateral: Bool, loadIncrementKg: Double,
+         loadMode: LoadMode, bodyweightFactor: Double) {
+        self.id = id; self.name = name; self.primaryMuscle = primaryMuscle
+        self.secondaryMuscles = secondaryMuscles; self.equipment = equipment; self.pattern = pattern
+        self.unilateral = unilateral; self.loadIncrementKg = loadIncrementKg
+        self.loadMode = loadMode; self.bodyweightFactor = bodyweightFactor
+    }
+
+    /// Fallback share-of-bodyweight when the JSON doesn't specify one, by movement geometry.
+    static func defaultBodyweightFactor(pattern: MovementPattern, mode: LoadMode, unilateral: Bool) -> Double {
+        guard mode != .total else { return 1.0 }
+        if unilateral { return 0.5 }
+        switch pattern {
+        case .verticalPull, .horizontalPush: return 0.95  // pull-ups, dips, push-ups move ~all of you
+        case .lunge, .hinge:                  return 0.5
+        case .isolation:                      return 0.6
+        default:                              return 0.7
+        }
     }
 }
 

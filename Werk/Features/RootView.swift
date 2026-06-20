@@ -16,6 +16,12 @@ struct RootView: View {
         }
         .tint(Theme.accent)
         .preferredColorScheme(.dark)
+        .task(id: activePrograms.first?.uuid) {
+            // One-time backfill for programmes created before the load-model rework.
+            if let programme = activePrograms.first {
+                WorkoutService.migrateLoadModel(programme, context: context)
+            }
+        }
         #if DEBUG
         .onAppear { DebugSeed.seedIfRequested(context: context, existing: activePrograms) }
         #endif

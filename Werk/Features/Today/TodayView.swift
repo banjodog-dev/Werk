@@ -1,24 +1,43 @@
 import SwiftUI
 import SwiftData
+#if canImport(UIKit)
+import UIKit
+#endif
 
 struct TodayView: View {
     let programme: Programme
     @Environment(\.modelContext) private var context
     @State private var session: WorkoutSession?
     @State private var reloadToken = 0
+    @State private var selectedDayIndex: Int?       // nil ⇒ follow the recommended next day
     @State private var showSkipConfirm = false
     @State private var showCancelConfirm = false
+    @State private var summary: WorkoutService.SessionSummary?
+
+    private var plan: WorkoutService.WeekPlan? { WorkoutService.weekPlan(for: programme, context: context) }
 
     var body: some View {
         NavigationStack {
             Group {
-                if let session {
-                    SessionScroll(session: session, programme: programme) {
-                        WorkoutService.complete(session, programme: programme, context: context)
-                        let finished = session
-                        Task { await HealthKitManager.shared.save(session: finished) }
-                        self.session = nil
-                        reloadToken += 1
+                if let plan {
+                    if let session {
+                        SessionScroll(session: session, programme: programme, plan: plan,
+                                      selectedDayIndex: selectedDayIndex ?? plan.recommendedDayIndex,
+                                      onSelectDay: { idx in
+                            guard idx != (selectedDayIndex ?? plan.recommendedDayIndex) else { return }
+                            selectedDayIndex = idx
+                            reloadToken += 1
+                        }, onComplete: {
+                            let finished = session
+                            let result = WorkoutService.complete(finished, programme: programme, context: context)
+                            Task { await HealthKitManager.shared.save(session: finished) }
+                            self.session = nil
+                            self.selectedDayIndex = nil       // snap back to the new recommendation
+                            summary = result
+                            reloadToken += 1
+                        })
+                    } else {
+                        ProgressView().tint(Theme.accent)
                     }
                 } else {
                     ContentUnavailableView("Programme complete",
@@ -62,17 +81,18 @@ struct TodayView: View {
         } message: {
             Text("Discards the sets you've logged and resets the timer. This workout stays next in line and starts fresh — nothing is skipped or progressed.")
         }
+        .sheet(item: $summary) { SessionSummaryView(summary: $0) }
         .task(id: reloadToken) { resolveSession() }
     }
 
     private func resolve(_ action: (WorkoutSession) -> Void) {
-        if let s = session { action(s); session = nil; reloadToken += 1 }
+        if let s = session { action(s); session = nil; selectedDayIndex = nil; reloadToken += 1 }
     }
 
     private func resolveSession() {
-        let next = WorkoutService.nextUp(for: programme, context: context)
-        guard next.week <= programme.totalWeeks else { session = nil; return }
-        session = WorkoutService.session(for: programme, week: next.week, dayIndex: next.dayIndex, context: context)
+        guard let plan else { session = nil; return }
+        let dayIndex = selectedDayIndex ?? plan.recommendedDayIndex
+        session = WorkoutService.session(for: programme, week: plan.week, dayIndex: dayIndex, context: context)
     }
 }
 
@@ -81,6 +101,9 @@ struct TodayView: View {
 private struct SessionScroll: View {
     @Bindable var session: WorkoutSession
     let programme: Programme
+    let plan: WorkoutService.WeekPlan
+    let selectedDayIndex: Int
+    let onSelectDay: (Int) -> Void
     let onComplete: () -> Void
 
     @Environment(\.modelContext) private var context
@@ -88,6 +111,9 @@ private struct SessionScroll: View {
     @StateObject private var timer = RestTimer()
     @State private var swapTarget: ExercisePrescription?
     @State private var showAddExercise = false
+    @State private var showCompleteConfirm = false
+    @State private var keyboardUp = false
+    @State private var daysExpanded = false
 
     private var prescriptionsByOrder: [Int: ExercisePrescription] {
         guard let day = programme.sortedDays.first(where: { $0.dayIndex == session.dayIndex }) else { return [:] }
@@ -119,9 +145,15 @@ private struct SessionScroll: View {
                                      units: programme.units,
                                      isActive: session.startedAt != nil,
                                      onSwap: { swapTarget = p },
-                                     onSetCompleted: {
+                                     onSetCompleted: { startsRest in
                                          NotificationManager.requestAuthorization()
-                                         timer.start(seconds: p.restSeconds, exerciseName: p.exerciseName)
+                                         // Drop / myo / rest-pause sets continue with little or no
+                                         // rest, so they don't kick off the full rest timer.
+                                         if startsRest {
+                                             timer.start(seconds: p.restSeconds, exerciseName: p.exerciseName)
+                                         } else {
+                                             timer.skip()
+                                         }
                                      },
                                      onSetUncompleted: { timer.skip() })
                     }
@@ -135,20 +167,38 @@ private struct SessionScroll: View {
                         .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.cardStroke))
                 }
 
-                Button(action: onComplete) {
-                    Text("Complete session").font(.headline)
-                        .frame(maxWidth: .infinity).padding(.vertical, 15)
-                        .background(Theme.accentGradient, in: RoundedRectangle(cornerRadius: 14))
-                        .foregroundStyle(Theme.background)
+                // Only offer completion once the workout is under way — prevents completing (and
+                // progressing on) a freshly-loaded session that was never started.
+                if session.startedAt != nil {
+                    Button { showCompleteConfirm = true } label: {
+                        Text("Complete session").font(.headline)
+                            .frame(maxWidth: .infinity).padding(.vertical, 15)
+                            .background(Theme.accentGradient, in: RoundedRectangle(cornerRadius: 14))
+                            .foregroundStyle(Theme.background)
+                    }
+                    .disabled(!WorkoutService.canComplete(session))
+                    .opacity(WorkoutService.canComplete(session) ? 1 : 0.5)
+                    .padding(.top, 4)
                 }
-                .padding(.top, 4)
             }
             .padding(.horizontal, 20)
             .padding(.bottom, 30)
         }
-        .safeAreaInset(edge: .bottom) {
-            if timer.isActive { RestTimerBar(timer: timer) }
+        .scrollDismissesKeyboard(.immediately)   // swipe/scroll anywhere to dismiss the number pad
+        .confirmationDialog("Complete this workout?", isPresented: $showCompleteConfirm, titleVisibility: .visible) {
+            Button("Complete workout") { onComplete() }
+            Button("Keep going", role: .cancel) {}
+        } message: {
+            Text("Your logged sets are saved and your lifts progress to next time. Unticked sets won't count.")
         }
+        .safeAreaInset(edge: .bottom) {
+            // Hide the rest bar while editing so it doesn't collide with the keyboard's Done bar.
+            if timer.isActive && !keyboardUp { RestTimerBar(timer: timer) }
+        }
+        #if canImport(UIKit)
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in keyboardUp = true }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in keyboardUp = false }
+        #endif
         #if DEBUG
         .onAppear {
             let day = programme.sortedDays.first { $0.dayIndex == session.dayIndex }
@@ -187,12 +237,38 @@ private struct SessionScroll: View {
                     Text("DELOAD").font(.caption.bold()).foregroundStyle(.orange)
                         .padding(.horizontal, 8).padding(.vertical, 3)
                         .background(.orange.opacity(0.18), in: Capsule())
-                } else {
-                    Image(systemName: "chevron.right").foregroundStyle(Theme.secondaryText)
                 }
             }
-            Text("\(session.dayName) · target \(Format.rir(Periodization.targetRIR(at: pos)))")
-                .font(.subheadline).foregroundStyle(Theme.secondaryText)
+            if session.startedAt == nil {
+                // Tap the day to expand the week and pick a different workout to start.
+                Button { withAnimation(.easeInOut(duration: 0.2)) { daysExpanded.toggle() } } label: {
+                    HStack(alignment: .firstTextBaseline) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(session.dayName).font(.title3.weight(.semibold)).foregroundStyle(.white)
+                            Text("target \(Format.rir(Periodization.targetRIR(at: pos)))")
+                                .font(.caption).foregroundStyle(Theme.secondaryText)
+                        }
+                        Spacer()
+                        Image(systemName: daysExpanded ? "chevron.up" : "chevron.down")
+                            .font(.subheadline).foregroundStyle(Theme.secondaryText)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                if daysExpanded {
+                    VStack(spacing: 0) {
+                        ForEach(Array(plan.days.enumerated()), id: \.element.id) { index, day in
+                            if index > 0 { Rectangle().fill(Theme.cardStroke).frame(height: 1) }
+                            dayChoiceRow(day)
+                        }
+                    }
+                    .padding(.top, 4)
+                }
+            } else {
+                Text("\(session.dayName) · target \(Format.rir(Periodization.targetRIR(at: pos)))")
+                    .font(.subheadline).foregroundStyle(Theme.secondaryText)
+            }
             if session.isReentry {
                 Label("Back after \(session.reentryGapDays) days off — starting ~\(session.reentryPercent)% lighter.",
                       systemImage: "arrow.uturn.backward.circle")
@@ -203,6 +279,40 @@ private struct SessionScroll: View {
         }
         .padding(18)
         .werkCard()
+    }
+
+    /// A selectable workout in the expanded week list: name, done-this-week ✓, last-completed, and
+    /// a radio dot for the current selection. Picking one loads it (Start then begins that workout).
+    private func dayChoiceRow(_ day: WorkoutService.DaySchedule) -> some View {
+        let isSelected = day.dayIndex == selectedDayIndex
+        return Button {
+            onSelectDay(day.dayIndex)
+            withAnimation(.easeInOut(duration: 0.2)) { daysExpanded = false }
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: isSelected ? "largecircle.fill.circle" : "circle")
+                    .font(.body).foregroundStyle(isSelected ? AnyShapeStyle(Theme.accentGradient) : AnyShapeStyle(Theme.secondaryText))
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 5) {
+                        Text(day.name).font(.subheadline.weight(.medium)).foregroundStyle(.white)
+                        if day.resolvedThisWeek {
+                            Image(systemName: "checkmark.circle.fill").font(.caption2).foregroundStyle(Theme.accent)
+                        }
+                    }
+                    Text(dayDetail(day)).font(.caption2).foregroundStyle(Theme.secondaryText)
+                }
+                Spacer()
+            }
+            .contentShape(Rectangle())
+            .padding(.vertical, 8)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func dayDetail(_ day: WorkoutService.DaySchedule) -> String {
+        if day.dayIndex == plan.recommendedDayIndex && !day.resolvedThisWeek { return "Recommended" }
+        if let last = day.lastCompleted { return "Last: \(last.formatted(.relative(presentation: .named)))" }
+        return "Not yet trained"
     }
 }
 
@@ -241,7 +351,7 @@ private struct ExerciseCard: View {
     let units: Units
     let isActive: Bool
     let onSwap: () -> Void
-    let onSetCompleted: () -> Void
+    let onSetCompleted: (Bool) -> Void
     let onSetUncompleted: () -> Void
 
     private var displayName: String {
@@ -253,8 +363,12 @@ private struct ExerciseCard: View {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(displayName).font(.serif(24, .regular)).foregroundStyle(.white)
-                    Text("\(prescription.sets)×\(Format.reps(min: prescription.repMin, max: prescription.repMax)) · \(prescription.specialSet.display) · \(prescription.restSeconds)s rest")
+                    Text("\(prescription.sets)×\(Format.reps(min: prescription.repMin, max: prescription.repMax))\(prescription.unilateral ? "/side" : "") · \(prescription.specialSet.display) · \(prescription.restSeconds)s rest")
                         .font(.caption).foregroundStyle(Theme.secondaryText)
+                    if prescription.unitCount > 1 {
+                        Text("Dumbbells · weight per hand")
+                            .font(.caption2).foregroundStyle(Theme.accent)
+                    }
                 }
                 Spacer()
                 Button(action: onSwap) {
@@ -269,13 +383,24 @@ private struct ExerciseCard: View {
                 ForEach(Array(logs.enumerated()), id: \.element.id) { index, log in
                     if index > 0 { Rectangle().fill(Theme.cardStroke).frame(height: 1) }
                     SetRow(log: log, units: units, isActive: isActive,
-                           onCompletedWorkingSet: onSetCompleted, onUncompleted: onSetUncompleted)
+                           onCompletedWorkingSet: onSetCompleted, onUncompleted: onSetUncompleted,
+                           onLoadEdited: { propagateLoad(from: log) },
+                           onRepsEdited: { propagateReps(from: log) })
                 }
             }
             .padding(14)
             .werkCard()
             .opacity(isActive ? 1 : 0.55)
         }
+    }
+
+    // Editing a working set fills the change down to the not-yet-completed sets below it and
+    // re-derives the drop ladder — logic lives in WorkoutService so it's unit-tested.
+    private func propagateLoad(from edited: SetLog) {
+        WorkoutService.cascadeLoad(in: logs, from: edited, increment: prescription.loadIncrement)
+    }
+    private func propagateReps(from edited: SetLog) {
+        WorkoutService.cascadeReps(in: logs, from: edited)
     }
 }
 
@@ -303,8 +428,10 @@ private struct SetRow: View {
     @Bindable var log: SetLog
     let units: Units
     let isActive: Bool
-    let onCompletedWorkingSet: () -> Void
+    let onCompletedWorkingSet: (Bool) -> Void
     let onUncompleted: () -> Void
+    var onLoadEdited: () -> Void = {}
+    var onRepsEdited: () -> Void = {}
 
     var body: some View {
         HStack(spacing: 8) {
@@ -323,14 +450,24 @@ private struct SetRow: View {
             Spacer(minLength: 0)
 
             // WEIGHT
-            HStack(spacing: 4) {
-                if log.prescribedLoad > 0 {
-                    TextField("", value: $log.actualLoad, format: .number)
-                        .keyboardType(.decimalPad).multilineTextAlignment(.trailing)
-                        .font(.title3.weight(.medium)).foregroundStyle(.white).frame(width: 56)
-                    Text(units.display.lowercased()).font(.caption).foregroundStyle(Theme.secondaryText)
-                } else {
-                    Text("BW").font(.subheadline).foregroundStyle(Theme.secondaryText)
+            VStack(spacing: 1) {
+                HStack(spacing: 4) {
+                    if log.prescribedLoad > 0 {
+                        if let sign = loadSign {
+                            Text(sign).font(.title3.weight(.medium)).foregroundStyle(Theme.secondaryText)
+                        }
+                        TextField("", value: $log.actualLoad, format: .number)
+                            .keyboardType(.decimalPad).multilineTextAlignment(.trailing)
+                            .font(.title3.weight(.medium)).foregroundStyle(.white).frame(width: 52)
+                        Text(log.unitCount > 1 ? "ea" : units.display.lowercased())
+                            .font(.caption).foregroundStyle(Theme.secondaryText)
+                    } else {
+                        Text("BW").font(.subheadline).foregroundStyle(Theme.secondaryText)
+                    }
+                }
+                if log.unitCount > 1 && log.actualLoad > 0 {
+                    Text("\(Format.load(log.actualLoad * Double(log.unitCount), units: units)) total")
+                        .font(.caption2).foregroundStyle(Theme.secondaryText)
                 }
             }
             .frame(width: SetColumns.weightW, alignment: .center)
@@ -363,13 +500,34 @@ private struct SetRow: View {
             }
         }
         .padding(.vertical, 10)
+        .onChange(of: log.actualLoad) { _, _ in onLoadEdited() }
+        .onChange(of: log.actualReps) { _, _ in onRepsEdited() }
     }
 
     private func toggle() {
         guard isActive else { return }   // can't log sets until the workout is started
         log.completed.toggle()
         guard !log.isWarmup else { return }
-        if log.completed { onCompletedWorkingSet() } else { onUncompleted() }   // untick stops the rest timer
+        if log.completed { onCompletedWorkingSet(startsRest) } else { onUncompleted() }   // untick stops the rest timer
+    }
+
+    /// Drop / myo-rep / rest-pause sets are high-density techniques performed with little or no
+    /// rest, so completing them shouldn't start the full between-sets rest timer.
+    private var startsRest: Bool {
+        switch log.specialSet {
+        case .dropSet, .myoReps, .restPause: return false
+        case .none, .topSetBackoff, .backoff, .amrapFinisher: return true
+        }
+    }
+
+    /// Prefix shown before the editable weight for weighted/assisted bodyweight movements
+    /// ("+" added on top of bodyweight, "−" assistance removed); nil for plain total loads.
+    private var loadSign: String? {
+        switch log.loadMode {
+        case .added: return "+"
+        case .assisted: return "−"
+        case .total, .bodyweight: return nil
+        }
     }
 
     private var label: String {
@@ -413,5 +571,77 @@ private struct RestTimerBar: View {
         .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Theme.cardStroke))
         .padding(.horizontal, 16)
         .padding(.bottom, 6)
+    }
+}
+
+// MARK: - Completion summary
+
+/// Post-workout recap: what you logged, and what each lift will do next time.
+private struct SessionSummaryView: View {
+    let summary: WorkoutService.SessionSummary
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    HStack(spacing: 18) {
+                        stat("\(summary.setsCompleted)/\(summary.totalSets)", "sets")
+                        stat(Format.duration(summary.durationSeconds), "time")
+                        stat(volumeText, summary.units.display.lowercased())
+                    }
+                    .padding(.top, 6)
+
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text("Per exercise").font(.caption).tracking(1.5).foregroundStyle(Theme.secondaryText)
+                        ForEach(summary.lifts) { lift in
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(lift.name).font(.subheadline.weight(.medium)).foregroundStyle(.white)
+                                HStack(spacing: 8) {
+                                    // What you actually logged this session.
+                                    Text("You: \(lift.bestReps > 0 ? "\(Format.load(lift.bestLoad, units: summary.units, mode: lift.loadMode)) × \(lift.bestReps)" : "—")")
+                                        .font(.caption.monospaced()).foregroundStyle(.white)
+                                    Spacer(minLength: 8)
+                                    // What's programmed for next time (green if it went up).
+                                    if lift.progressed {
+                                        Image(systemName: "arrow.up.right").font(.caption2).foregroundStyle(Theme.accent)
+                                    }
+                                    Text("Next: \(Format.load(lift.nextLoad, units: summary.units, mode: lift.loadMode)) × \(lift.nextRepTarget)")
+                                        .font(.caption.monospaced())
+                                        .foregroundStyle(lift.progressed ? AnyShapeStyle(Theme.accentGradient) : AnyShapeStyle(Theme.secondaryText))
+                                }
+                            }
+                            Rectangle().fill(Theme.cardStroke).frame(height: 1)
+                        }
+                        Text("“You” is your best set this session. “Next” is the target we've set for next time — green means it went up.")
+                            .font(.caption2).foregroundStyle(Theme.secondaryText)
+                    }
+                    .padding(16)
+                    .werkCard()
+                }
+                .padding(.horizontal, 20)
+                .padding(.bottom, 30)
+            }
+            .background(Theme.background)
+            .navigationTitle("\(summary.dayName) · Week \(summary.week)")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) { Button("Done") { dismiss() }.bold() }
+            }
+        }
+        .preferredColorScheme(.dark)
+    }
+
+    private var volumeText: String {
+        let v = summary.totalVolume
+        return v >= 1000 ? String(format: "%.1fk", v / 1000) : String(format: "%.0f", v)
+    }
+
+    private func stat(_ value: String, _ label: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(value).font(.title2.weight(.semibold).monospacedDigit()).foregroundStyle(.white)
+            Text(label).font(.caption).foregroundStyle(Theme.secondaryText)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }

@@ -39,6 +39,52 @@ enum Experience: String, Codable, CaseIterable, Identifiable, Sendable {
     var display: String { rawValue.capitalized }
 }
 
+/// Biological sex, used only to pick the right column of the strength-standards table when seeding
+/// cold-start loads. Strength-to-bodyweight ratios differ enough between sexes (~30%+ on upper-body
+/// lifts) that ignoring it produces badly mis-scaled first prescriptions.
+enum BiologicalSex: String, Codable, CaseIterable, Identifiable, Sendable {
+    case male, female
+    var id: String { rawValue }
+    var display: String { rawValue.capitalized }
+}
+
+/// How an exercise's *displayed* load number relates to the total effective resistance the working
+/// muscles actually move. The strength model always computes targets in total/effective load and
+/// converts to the displayed number via this enum as the LAST step — the single guard against the
+/// "+35 kg on dips" class of bug (where a number that is really bodyweight+35 gets shown as +35
+/// and then prescribed as if 35 were the whole load).
+enum LoadMode: String, Codable, CaseIterable, Sendable {
+    case total       // displayed == external resistance (barbell, machine, cable). effective = displayed
+    case added       // bodyweight movement loaded with extra weight (weighted dip / pull-up). effective = bw·factor + displayed
+    case assisted    // bodyweight movement with assistance removed (assisted machine / bands). effective = bw·factor − displayed
+    case bodyweight  // pure bodyweight, no external load. effective = bw·factor
+
+    /// Real resistance the muscles work against, given a displayed number.
+    /// `factor` is the share of bodyweight that counts as load for this movement (≈1 for a dip,
+    /// ≈0.5 for a split squat) — see `ExerciseDef.bodyweightFactor`.
+    func effectiveLoad(displayed: Double, bodyweight: Double, factor: Double) -> Double {
+        let base = bodyweight * factor
+        switch self {
+        case .total:      return max(0, displayed)
+        case .added:      return base + max(0, displayed)
+        case .assisted:   return max(0, base - max(0, displayed))
+        case .bodyweight: return base
+        }
+    }
+
+    /// Inverse of `effectiveLoad`: the displayed number that yields `effective` total resistance.
+    /// May be negative (target below bodyweight for an `added` movement) — callers clamp or fall back.
+    func displayed(forEffective effective: Double, bodyweight: Double, factor: Double) -> Double {
+        let base = bodyweight * factor
+        switch self {
+        case .total:      return effective
+        case .added:      return effective - base
+        case .assisted:   return base - effective
+        case .bodyweight: return 0
+        }
+    }
+}
+
 enum Equipment: String, Codable, CaseIterable, Identifiable, Sendable {
     case barbell, dumbbell, machine, cable, smithMachine, kettlebell, bands, bodyweight, pullupBar, dipStation
     var id: String { rawValue }
@@ -147,6 +193,7 @@ struct TrainingInput: Sendable {
     var likes: String
     var dislikes: String
     var includeWarmups: Bool = true
+    var sex: BiologicalSex = .male   // drives the strength-standards column for cold-start loads
 }
 
 enum SplitType: String, Codable, CaseIterable, Sendable {

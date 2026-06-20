@@ -47,7 +47,7 @@ struct ProgrammeView: View {
             HStack {
                 Text(p.exerciseName).font(.subheadline.weight(.medium)).foregroundStyle(.white)
                 Spacer()
-                Text(Format.load(p.currentLoad, units: programme.units))
+                Text(Format.load(p.currentLoad, units: programme.units, mode: p.loadMode))
                     .font(.subheadline.monospaced()).foregroundStyle(Theme.accentGradient)
             }
             HStack(spacing: 6) {
