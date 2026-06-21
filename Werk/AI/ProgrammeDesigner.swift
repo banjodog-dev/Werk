@@ -27,11 +27,11 @@ struct ProgrammeDesigner {
     enum Source { case ai, fallback(reason: String) }
 
     func design(input: TrainingInput) async -> (ProgrammeBlueprint, Source) {
-        guard let key = APIKeyProvider.key else {
-            return (ProgrammeFactory.make(input: input, catalog: catalog), .fallback(reason: "No API key — using built-in best-practice template."))
+        guard let endpoint = APIKeyProvider.endpoint else {
+            return (ProgrammeFactory.make(input: input, catalog: catalog), .fallback(reason: "AI isn't configured — using built-in best-practice template."))
         }
         do {
-            let design = try await requestDesign(input: input, key: key)
+            let design = try await requestDesign(input: input, endpoint: endpoint)
             if let blueprint = map(design, input: input) {
                 return (blueprint, .ai)
             }
@@ -43,8 +43,8 @@ struct ProgrammeDesigner {
 
     // MARK: - AI request
 
-    private func requestDesign(input: TrainingInput, key: String) async throws -> AIDesign {
-        let client = AnthropicClient(apiKey: key)
+    private func requestDesign(input: TrainingInput, endpoint: AnthropicClient.Endpoint) async throws -> AIDesign {
+        let client = AnthropicClient(endpoint: endpoint)
         let available = catalog.available(with: input.equipment)
         let menu = available.map { "\($0.id): \($0.name) [\($0.primaryMuscle.rawValue), \($0.pattern.rawValue)]" }
             .joined(separator: "\n")

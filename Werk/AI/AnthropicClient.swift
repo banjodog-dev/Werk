@@ -10,7 +10,7 @@ struct AnthropicClient {
         case noToolUse
         var errorDescription: String? {
             switch self {
-            case .noKey: return "No Anthropic API key set."
+            case .noKey: return "AI isn't configured."
             case .http(let code, let body): return "API error \(code): \(body)"
             case .decoding(let m): return "Could not read response: \(m)"
             case .noToolUse: return "Model did not return a structured plan."
@@ -18,7 +18,15 @@ struct AnthropicClient {
         }
     }
 
-    var apiKey: String
+    /// Where requests go. `.proxy` is the default shipping config — the real Anthropic key lives
+    /// server-side, never in the app, so there's nothing to extract from the binary. `.direct` is
+    /// used only when a user pastes their own key in Settings (calls Anthropic straight).
+    enum Endpoint {
+        case direct(apiKey: String)
+        case proxy(url: URL, token: String)
+    }
+
+    var endpoint: Endpoint
     var model: String = "claude-opus-4-8"
     var session: URLSession = .shared
 
@@ -29,23 +37,7 @@ struct AnthropicClient {
         tool: ToolSpec,
         as outputType: Output.Type
     ) async throws -> Output {
-        guard !apiKey.isEmpty else { throw ClientError.noKey }
-
-        var request = URLRequest(url: URL(string: "https://api.anthropic.com/v1/messages")!)
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue(apiKey, forHTTPHeaderField: "x-api-key")
-        request.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
-
-        let body: [String: Any] = [
-            "model": model,
-            "max_tokens": 8000,
-            "system": system,
-            "tools": [tool.json],
-            "tool_choice": ["type": "tool", "name": tool.name],
-            "messages": [["role": "user", "content": userPrompt]]
-        ]
-        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        let request = try makeRequest(system: system, userPrompt: userPrompt, tool: tool)
 
         let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse else {
@@ -70,6 +62,38 @@ struct AnthropicClient {
         } catch {
             throw ClientError.decoding(String(describing: error))
         }
+    }
+
+    /// Build the request for the active endpoint. The proxy speaks the same Messages JSON, so the
+    /// body is identical — only the URL and auth header differ (the proxy injects the real key and
+    /// `anthropic-version` server-side).
+    private func makeRequest(system: String, userPrompt: String, tool: ToolSpec) throws -> URLRequest {
+        let body: [String: Any] = [
+            "model": model,
+            "max_tokens": 8000,
+            "system": system,
+            "tools": [tool.json],
+            "tool_choice": ["type": "tool", "name": tool.name],
+            "messages": [["role": "user", "content": userPrompt]]
+        ]
+        let bodyData = try JSONSerialization.data(withJSONObject: body)
+
+        var request: URLRequest
+        switch endpoint {
+        case .direct(let apiKey):
+            guard !apiKey.isEmpty else { throw ClientError.noKey }
+            request = URLRequest(url: URL(string: "https://api.anthropic.com/v1/messages")!)
+            request.setValue(apiKey, forHTTPHeaderField: "x-api-key")
+            request.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
+        case .proxy(let proxyURL, let token):
+            guard !token.isEmpty else { throw ClientError.noKey }
+            request = URLRequest(url: proxyURL)
+            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        }
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = bodyData
+        return request
     }
 }
 

@@ -18,6 +18,8 @@ targets:
     platform: iOS
     sources:
       - path: Werk
+        excludes:
+          - "**/*.p8"        # never bundle a stray App Store Connect signing key into the app
     entitlements:
       path: Werk/Werk.entitlements
       properties:
@@ -33,6 +35,7 @@ targets:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         INFOPLIST_KEY_UIUserInterfaceStyle: Dark
         INFOPLIST_KEY_LSApplicationCategoryType: "public.app-category.healthcare-fitness"
+        INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: NO   # only standard HTTPS — skips the per-build export-compliance prompt
         INFOPLIST_KEY_NSHealthShareUsageDescription: "Werk can read your most recent bodyweight to set up your programme."
         INFOPLIST_KEY_NSHealthUpdateUsageDescription: "Werk saves your completed workouts to Apple Health."
         TARGETED_DEVICE_FAMILY: "1"

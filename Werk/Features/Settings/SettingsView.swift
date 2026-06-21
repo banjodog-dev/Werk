@@ -78,26 +78,42 @@ struct SettingsView: View {
 
     private var apiKeySection: some View {
         CardSection(title: "Anthropic API key") {
-            if APIKeyProvider.usingHardcodedKey {
-                Label("Using built-in API key", systemImage: "checkmark.shield").foregroundStyle(Theme.accentGradient)
-                Text("The key is baked into the app (Secrets.swift). To change it, edit that file and rebuild.")
+            if keySaved {
+                // User supplied their own key — it takes precedence over the hosted proxy.
+                Label("Using your own key", systemImage: "checkmark.shield").foregroundStyle(Theme.accentGradient)
+                Text("AI design calls Anthropic directly with your key (stored in this device's Keychain). Remove it to use Werk's built-in AI service instead.")
                     .font(.footnote).foregroundStyle(Theme.secondaryText)
-            } else if keySaved {
-                Label("Key saved in Keychain", systemImage: "checkmark.shield").foregroundStyle(Theme.accentGradient)
                 Button("Remove key", role: .destructive) {
                     KeychainStore.deleteAPIKey(); keySaved = false; apiKey = ""
                 }
-            } else {
-                SecureField("sk-ant-…", text: $apiKey).textFieldStyle(.roundedBorder).foregroundStyle(.black)
-                Button("Save key") {
-                    let trimmed = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !trimmed.isEmpty else { return }
-                    KeychainStore.saveAPIKey(trimmed); keySaved = true; apiKey = ""
-                }
-                .disabled(apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                Text("Used only to design programmes. Stored locally; never leaves your device except to call api.anthropic.com.")
+            } else if APIKeyProvider.usingHostedProxy {
+                // Default shipping state — AI works with no key, via the proxy.
+                Label("AI runs through Werk's service", systemImage: "checkmark.shield").foregroundStyle(Theme.accentGradient)
+                Text("No key needed — AI design works out of the box. Optionally add your own Anthropic key below to use your own account instead.")
                     .font(.footnote).foregroundStyle(Theme.secondaryText)
+                keyEntryField
+            } else {
+                // Neither configured — AI is off until a key is added.
+                Text("Add an Anthropic key to enable AI-designed programmes. Without one, Werk uses the built-in best-practice template.")
+                    .font(.footnote).foregroundStyle(Theme.secondaryText)
+                keyEntryField
             }
+        }
+    }
+
+    /// Secure entry + save for a user-supplied Anthropic key. Shared by the proxy-default and
+    /// no-config states.
+    private var keyEntryField: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            SecureField("sk-ant-…", text: $apiKey).textFieldStyle(.roundedBorder).foregroundStyle(.black)
+            Button("Save key") {
+                let trimmed = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else { return }
+                KeychainStore.saveAPIKey(trimmed); keySaved = true; apiKey = ""
+            }
+            .disabled(apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            Text("Used only to design programmes. Stored locally; never leaves your device except to call api.anthropic.com.")
+                .font(.footnote).foregroundStyle(Theme.secondaryText)
         }
     }
 

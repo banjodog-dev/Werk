@@ -16,6 +16,21 @@ Werk/Werk.entitlements
 # macOS
 .DS_Store
 
-# Secrets — hardcoded Anthropic API key, baked into the local build, never committed
+# Secrets — proxy token/URL for the app build; never committed
 *.secret
 Werk/Secrets.swift
+
+# Proxy server secrets & build output
+proxy/node_modules/
+proxy/.vercel/
+proxy/.env
+proxy/.env.local
+proxy/.env*.local
+
+# Release / signing
+build/export/
+*.xcarchive
+AuthKey_*.p8
+
+# Local release credentials
+.release.env

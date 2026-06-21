@@ -1,0 +1,10 @@
+{
+  "name": "werk-proxy",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Serverless proxy that holds the Anthropic key and forwards Werk's Messages-API requests.",
+  "engines": {
+    "node": ">=18"
+  }
+}

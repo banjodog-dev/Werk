@@ -16,8 +16,8 @@ struct ExerciseRecommender {
                            dayName: String,
                            existing: [(name: String, muscle: Muscle, role: ExerciseRole)],
                            exclude: Set<String>) async -> Recommendation? {
-        if let key = APIKeyProvider.key,
-           let rec = try? await aiRecommendation(key: key, input: input, dayName: dayName, existing: existing, exclude: exclude) {
+        if let endpoint = APIKeyProvider.endpoint,
+           let rec = try? await aiRecommendation(endpoint: endpoint, input: input, dayName: dayName, existing: existing, exclude: exclude) {
             return rec
         }
         return fallbackRecommendation(input: input, existing: existing, exclude: exclude)
@@ -25,7 +25,7 @@ struct ExerciseRecommender {
 
     private struct AIAddition: Decodable { let exerciseID: String; let role: String; let rationale: String }
 
-    private func aiRecommendation(key: String, input: TrainingInput, dayName: String,
+    private func aiRecommendation(endpoint: AnthropicClient.Endpoint, input: TrainingInput, dayName: String,
                                   existing: [(name: String, muscle: Muscle, role: ExerciseRole)],
                                   exclude: Set<String>) async throws -> Recommendation? {
         let available = catalog.available(with: input.equipment).filter { !exclude.contains($0.id) }
@@ -58,7 +58,7 @@ struct ExerciseRecommender {
             "required": ["exerciseID", "role", "rationale"]
         ]
         let tool = ToolSpec(name: "recommend_exercise", description: "Recommend one exercise to add.", inputSchema: schema)
-        let result: AIAddition = try await AnthropicClient(apiKey: key)
+        let result: AIAddition = try await AnthropicClient(endpoint: endpoint)
             .generate(system: system, userPrompt: user, tool: tool, as: AIAddition.self)
         guard let def = catalog.exercise(id: result.exerciseID) else { return nil }
         return Recommendation(def: def, role: ExerciseRole(rawValue: result.role) ?? .accessory, rationale: result.rationale)
@@ -96,7 +96,7 @@ struct ExerciseRecommender {
     func classifyCustom(name: String, input: TrainingInput) async -> ExerciseDef? {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
-        if let key = APIKeyProvider.key, let def = try? await aiClassify(key: key, name: trimmed) {
+        if let endpoint = APIKeyProvider.endpoint, let def = try? await aiClassify(endpoint: endpoint, name: trimmed) {
             return def
         }
         // Fallback: a generic loaded accessory, small increment.
@@ -106,7 +106,7 @@ struct ExerciseRecommender {
                            loadMode: .total, bodyweightFactor: 1)
     }
 
-    private func aiClassify(key: String, name: String) async throws -> ExerciseDef? {
+    private func aiClassify(endpoint: AnthropicClient.Endpoint, name: String) async throws -> ExerciseDef? {
         let muscles = Muscle.allCases.map(\.rawValue).joined(separator: ", ")
         let patterns = MovementPattern.allCases.map(\.rawValue).joined(separator: ", ")
         let equipment = Equipment.allCases.map(\.rawValue).joined(separator: ", ")
@@ -132,7 +132,7 @@ struct ExerciseRecommender {
             "required": ["primaryMuscle", "pattern", "equipment", "loadIncrementKg"]
         ]
         let tool = ToolSpec(name: "classify_exercise", description: "Classify a custom exercise.", inputSchema: schema)
-        let r: AICustom = try await AnthropicClient(apiKey: key)
+        let r: AICustom = try await AnthropicClient(endpoint: endpoint)
             .generate(system: system, userPrompt: user, tool: tool, as: AICustom.self)
         let equip = r.equipment.compactMap(Equipment.init(rawValue:))
         let resolvedEquip = equip.isEmpty ? [.dumbbell] : equip

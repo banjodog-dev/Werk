@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+#
+# Archive Werk and upload it to TestFlight, fully automated via an App Store Connect API key.
+#
+# Prerequisites (one-time):
+#   1. An App Store Connect API key (.p8) with "App Manager" access:
+#        App Store Connect → Users and Access → Integrations → App Store Connect API → generate.
+#      Note the Key ID and the Issuer ID shown on that page.
+#   2. An app record for the bundle id `com.banjodog.werk` must exist in App Store Connect
+#        (App Store Connect → Apps → "+"). The bundle id is also registered automatically by the
+#        cloud-signing step below if your account allows it.
+#   3. The proxy deployed and `Werk/Secrets.swift` pointing at it (see proxy/README.md).
+#
+# Usage:
+#   export ASC_KEY_ID=XXXXXXXXXX
+#   export ASC_ISSUER_ID=xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx
+#   export ASC_KEY_PATH=/absolute/path/to/AuthKey_XXXXXXXXXX.p8
+#   ./scripts/release.sh
+#
+# Each run uses a unique, monotonic build number (git commit count) so every upload is accepted.
+
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+: "${ASC_KEY_ID:?Set ASC_KEY_ID (App Store Connect API Key ID)}"
+: "${ASC_ISSUER_ID:?Set ASC_ISSUER_ID (App Store Connect API Issuer ID)}"
+: "${ASC_KEY_PATH:?Set ASC_KEY_PATH (absolute path to the AuthKey_*.p8 file)}"
+
+SCHEME="Werk"
+ARCHIVE_PATH="build/Werk.xcarchive"
+EXPORT_PATH="build/export"
+BUILD_NUMBER="$(git rev-list --count HEAD)"
+
+echo "==> Sanity checks"
+if grep -q "YOUR-PROXY.vercel.app" Werk/Secrets.swift 2>/dev/null; then
+  echo "!! Werk/Secrets.swift still has the placeholder proxyURL — deploy the proxy and set the real URL first." >&2
+  exit 1
+fi
+
+echo "==> Regenerating project (xcodegen)"
+xcodegen generate
+
+echo "==> Archiving (Release, build $BUILD_NUMBER)"
+xcodebuild \
+  -project Werk.xcodeproj \
+  -scheme "$SCHEME" \
+  -configuration Release \
+  -destination 'generic/platform=iOS' \
+  -archivePath "$ARCHIVE_PATH" \
+  -allowProvisioningUpdates \
+  -authenticationKeyPath "$ASC_KEY_PATH" \
+  -authenticationKeyID "$ASC_KEY_ID" \
+  -authenticationKeyIssuerID "$ASC_ISSUER_ID" \
+  CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
+  clean archive
+
+echo "==> Exporting + uploading to TestFlight"
+xcodebuild -exportArchive \
+  -archivePath "$ARCHIVE_PATH" \
+  -exportOptionsPlist ExportOptions.plist \
+  -exportPath "$EXPORT_PATH" \
+  -allowProvisioningUpdates \
+  -authenticationKeyPath "$ASC_KEY_PATH" \
+  -authenticationKeyID "$ASC_KEY_ID" \
+  -authenticationKeyIssuerID "$ASC_ISSUER_ID"
+
+echo "==> Done. Build $BUILD_NUMBER uploaded; it'll appear in TestFlight after Apple finishes processing (a few minutes)."

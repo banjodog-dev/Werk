@@ -106,8 +106,8 @@ struct OnboardingView: View {
                     if let statusMessage {
                         Text(statusMessage).font(.footnote).foregroundStyle(.secondary)
                     }
-                    if !APIKeyProvider.hasKey {
-                        Text("No API key set — will use the built-in best-practice template. Add a key in Settings (or Secrets.swift) for AI-designed splits.")
+                    if !APIKeyProvider.hasEndpoint {
+                        Text("AI design isn't configured — will use the built-in best-practice template. Add your own key in Settings for AI-designed splits.")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                 }
