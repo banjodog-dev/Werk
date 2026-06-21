@@ -512,10 +512,31 @@ private enum SetColumns {
             Spacer(minLength: 0)
             Text("WEIGHT").frame(width: weightW, alignment: .center)
             Text("REPS").frame(width: repsW, alignment: .center)
-            Color.clear.frame(width: rirW)
+            RIRHeaderLabel().frame(width: rirW, alignment: .center)
         }
         .font(.caption2).tracking(1.5).foregroundStyle(Theme.secondaryText)
         .padding(.bottom, 8)
+    }
+}
+
+/// "RIR" column header. Tinted (not grey like the others) to hint it's tappable; tapping shows a
+/// short popover explaining reps-in-reserve.
+private struct RIRHeaderLabel: View {
+    @State private var showInfo = false
+    var body: some View {
+        Button { showInfo = true } label: {
+            Text("RIR").foregroundStyle(Theme.accent)   // subtle tint = "tap me"
+        }
+        .buttonStyle(.plain)
+        .popover(isPresented: $showInfo) {
+            Text("RIR — reps in reserve: how many more reps you could have done before failure. Lower is harder; 0 means all-out.")
+                .font(.footnote)
+                .foregroundStyle(.primary)
+                .multilineTextAlignment(.leading)
+                .padding()
+                .frame(maxWidth: 260)
+                .presentationCompactAdaptation(.popover)
+        }
     }
 }
 
