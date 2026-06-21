@@ -32,6 +32,15 @@ struct TodayView: View {
                         SessionScroll(session: session, programme: programme, plan: plan,
                                       selectedDayIndex: selectedDayIndex ?? plan.recommendedDayIndex,
                                       onSelectDay: { idx in
+                            // Picking a programmed day while a travel session is active discards the
+                            // travel session and loads the real workout for that day.
+                            if session.isTravel {
+                                WorkoutService.cancel(session, context: context)
+                                self.session = nil
+                                selectedDayIndex = idx
+                                reloadToken += 1
+                                return
+                            }
                             guard idx != (selectedDayIndex ?? plan.recommendedDayIndex) else { return }
                             selectedDayIndex = idx
                             reloadToken += 1
@@ -355,7 +364,8 @@ private struct SessionScroll: View {
     /// A selectable workout in the expanded week list: name, done-this-week ✓, last-completed, and
     /// a radio dot for the current selection. Picking one loads it (Start then begins that workout).
     private func dayChoiceRow(_ day: WorkoutService.DaySchedule) -> some View {
-        let isSelected = day.dayIndex == selectedDayIndex
+        // While a travel session is active, no programmed day is the selected one.
+        let isSelected = !session.isTravel && day.dayIndex == selectedDayIndex
         return Button {
             onSelectDay(day.dayIndex)
             withAnimation(.easeInOut(duration: 0.2)) { daysExpanded = false }
@@ -390,7 +400,9 @@ private struct SessionScroll: View {
             showTravel = true
         } label: {
             HStack(spacing: 12) {
-                Image(systemName: "airplane.circle").font(.body).foregroundStyle(Theme.rir)
+                Image(systemName: session.isTravel ? "airplane.circle.fill" : "airplane.circle")
+                    .font(.body)
+                    .foregroundStyle(session.isTravel ? AnyShapeStyle(Theme.accentGradient) : AnyShapeStyle(Theme.rir))
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Travel / limited gym").font(.subheadline.weight(.medium)).foregroundStyle(.white)
                     Text("Maintenance session — won't change your loads")
