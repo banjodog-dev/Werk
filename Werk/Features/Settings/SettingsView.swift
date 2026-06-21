@@ -5,10 +5,14 @@ import UniformTypeIdentifiers
 struct SettingsView: View {
     @Environment(\.modelContext) private var context
     @Query(filter: #Predicate<Programme> { $0.isActive }) private var activePrograms: [Programme]
+    @Query private var profiles: [TrainingProfile]
 
     @State private var apiKey = ""
     @State private var keySaved = KeychainStore.hasAPIKey
     @State private var showDeleteConfirm = false
+    @State private var showRegenConfirm = false
+    @State private var isRegenerating = false
+    @State private var regenNote: String?
     @State private var healthConnected = HealthKitManager.shared.canShareWorkouts
 
     @State private var showExporter = false
@@ -31,6 +35,13 @@ struct SettingsView: View {
                             isPresented: $showDeleteConfirm, titleVisibility: .visible) {
             Button("Delete & restart", role: .destructive) { deleteActive() }
             Button("Cancel", role: .cancel) {}
+        }
+        .confirmationDialog("Regenerate programme with AI?",
+                            isPresented: $showRegenConfirm, titleVisibility: .visible) {
+            Button("Regenerate", role: .destructive) { regenerate() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Builds a fresh split from your saved profile and replaces the current programme and its logs. Use this to confirm AI design is working — the result shows whether Claude or the built-in template was used.")
         }
         .fileExporter(isPresented: $showExporter, document: exportDocument,
                       contentType: .json, defaultFilename: "werk-backup") { result in
@@ -140,6 +151,19 @@ struct SettingsView: View {
         CardSection(title: "Active programme") {
             InfoRow(label: "Title", value: programme.title)
             InfoRow(label: "Started", value: programme.startDate.formatted(date: .abbreviated, time: .omitted))
+            InfoRow(label: "Designed by", value: programme.designSource.label)
+            if !programme.designNote.isEmpty {
+                Text(programme.designNote).font(.footnote).foregroundStyle(Theme.secondaryText)
+            }
+            if isRegenerating {
+                HStack { ProgressView(); Text("Designing with AI…") }
+            } else {
+                Button("Regenerate with AI") { showRegenConfirm = true }
+                    .disabled(profiles.first == nil)
+            }
+            if let regenNote {
+                Text(regenNote).font(.footnote).foregroundStyle(Theme.accent)
+            }
             Button("Edit programme") { showEditProgramme = true }
             Button("Start a new programme", role: .destructive) { showDeleteConfirm = true }
         }
@@ -157,6 +181,31 @@ struct SettingsView: View {
     private func deleteActive() {
         for programme in activePrograms { context.delete(programme) }
         try? context.save()
+    }
+
+    /// Re-run the designer from the saved profile and replace the active programme, recording
+    /// whether Claude or the built-in template produced it — a verifiable, on-demand check.
+    private func regenerate() {
+        guard let input = profiles.first?.input else {
+            regenNote = "No saved profile to regenerate from."
+            return
+        }
+        isRegenerating = true
+        regenNote = nil
+        Task {
+            let (blueprint, source) = await ProgrammeDesigner().design(input: input)
+            await MainActor.run {
+                for programme in activePrograms { context.delete(programme) }
+                let programme = WorkoutService.insert(blueprint, into: context)
+                programme.applyDesign(source)
+                try? context.save()
+                switch source {
+                case .ai: regenNote = "Regenerated — designed by Claude."
+                case .fallback(let reason): regenNote = reason
+                }
+                isRegenerating = false
+            }
+        }
     }
 }
 

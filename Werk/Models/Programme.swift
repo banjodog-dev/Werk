@@ -1,6 +1,30 @@
 import Foundation
 import SwiftData
 
+/// Which generator produced a programme's exercise selection.
+/// `unknown` covers programmes created before design-source tracking existed.
+enum DesignSource: String {
+    case ai, template, unknown
+
+    /// Full label for Settings.
+    var label: String {
+        switch self {
+        case .ai: return "Claude (AI)"
+        case .template: return "Built-in template"
+        case .unknown: return "Unknown (made before tracking)"
+        }
+    }
+
+    /// Short badge for the Today header.
+    var badge: String {
+        switch self {
+        case .ai: return "AI"
+        case .template: return "TEMPLATE"
+        case .unknown: return "—"
+        }
+    }
+}
+
 /// A multi-week periodized plan. Owns its training days; each day owns its prescriptions.
 @Model
 final class Programme {
@@ -23,6 +47,12 @@ final class Programme {
     /// progression). A one-time launch migration backfills metadata + recovers real loads, then sets this.
     var loadModelMigrated: Bool = false
 
+    /// How this programme's split was designed (AI vs built-in template), persisted so it's
+    /// verifiable after the fact. Defaults to `unknown` for programmes made before tracking.
+    var designSourceRaw: String = DesignSource.unknown.rawValue
+    var designNote: String = ""          // human detail (e.g. the fallback reason)
+    var designedAt: Date? = nil          // when the current design was produced
+
     @Relationship(deleteRule: .cascade, inverse: \TrainingDay.programme)
     var days: [TrainingDay]? = []
 
@@ -32,6 +62,21 @@ final class Programme {
     var splitType: SplitType { SplitType(rawValue: splitTypeRaw) ?? .upperLower }
     var units: Units { Units(rawValue: unitsRaw) ?? .kg }
     var sortedDays: [TrainingDay] { (days ?? []).sorted { $0.dayIndex < $1.dayIndex } }
+
+    var designSource: DesignSource { DesignSource(rawValue: designSourceRaw) ?? .unknown }
+
+    /// Record which generator produced this programme. Call right after `WorkoutService.insert`.
+    func applyDesign(_ source: ProgrammeDesigner.Source) {
+        switch source {
+        case .ai:
+            designSourceRaw = DesignSource.ai.rawValue
+            designNote = "Designed by Claude."
+        case .fallback(let reason):
+            designSourceRaw = DesignSource.template.rawValue
+            designNote = reason
+        }
+        designedAt = Date()
+    }
 }
 
 /// One reusable session template within a programme (e.g. "Push A").

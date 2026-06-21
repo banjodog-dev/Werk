@@ -147,7 +147,8 @@ struct OnboardingView: View {
                 profile.includeWarmups = includeWarmups
                 context.insert(profile)
 
-                WorkoutService.insert(blueprint, into: context)
+                let programme = WorkoutService.insert(blueprint, into: context)
+                programme.applyDesign(source)
                 switch source {
                 case .ai: statusMessage = "Designed by Claude."
                 case .fallback(let reason): statusMessage = reason

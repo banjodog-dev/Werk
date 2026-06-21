@@ -233,6 +233,14 @@ private struct SessionScroll: View {
                 Text("Week \(session.week) · Block \(session.blockNumber)")
                     .font(.title3.weight(.semibold)).foregroundStyle(.white)
                 Spacer()
+                if programme.designSource != .unknown {
+                    let isAI = programme.designSource == .ai
+                    Text(programme.designSource.badge)
+                        .font(.caption2.bold())
+                        .foregroundStyle(isAI ? Theme.accent : Theme.secondaryText)
+                        .padding(.horizontal, 8).padding(.vertical, 3)
+                        .background((isAI ? Theme.accent : Theme.secondaryText).opacity(0.15), in: Capsule())
+                }
                 if pos.isDeload {
                     Text("DELOAD").font(.caption.bold()).foregroundStyle(.orange)
                         .padding(.horizontal, 8).padding(.vertical, 3)
