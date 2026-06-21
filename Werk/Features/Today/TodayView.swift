@@ -7,6 +7,7 @@ import UIKit
 struct TodayView: View {
     let programme: Programme
     @Environment(\.modelContext) private var context
+    @Query private var profiles: [TrainingProfile]
     @State private var session: WorkoutSession?
     @State private var reloadToken = 0
     @State private var selectedDayIndex: Int?       // nil ⇒ follow the recommended next day
@@ -34,6 +35,13 @@ struct TodayView: View {
                             self.session = nil
                             self.selectedDayIndex = nil       // snap back to the new recommendation
                             summary = result
+                            reloadToken += 1
+                        }, onTravel: { focus, equipment, minutes in
+                            let idx = selectedDayIndex ?? plan.recommendedDayIndex
+                            self.session = WorkoutService.makeTravelSession(
+                                programme: programme, week: plan.week, dayIndex: idx,
+                                equipment: equipment, focus: focus, minutes: minutes,
+                                input: trainingInput, context: context)
                             reloadToken += 1
                         })
                     } else {
@@ -94,6 +102,13 @@ struct TodayView: View {
         let dayIndex = selectedDayIndex ?? plan.recommendedDayIndex
         session = WorkoutService.session(for: programme, week: plan.week, dayIndex: dayIndex, context: context)
     }
+
+    private var trainingInput: TrainingInput {
+        profiles.first?.input ?? TrainingInput(
+            goal: programme.goal, experience: .intermediate, daysPerWeek: programme.daysPerWeek,
+            sessionMinutes: 60, units: programme.units, bodyweight: 80,
+            equipment: Set(Equipment.allCases), injuries: "", likes: "", dislikes: "")
+    }
 }
 
 // MARK: - Scrollable session content
@@ -105,6 +120,7 @@ private struct SessionScroll: View {
     let selectedDayIndex: Int
     let onSelectDay: (Int) -> Void
     let onComplete: () -> Void
+    let onTravel: (WorkoutService.TravelFocus, Set<Equipment>, Int) -> Void
 
     @Environment(\.modelContext) private var context
     @Query private var profiles: [TrainingProfile]
@@ -112,6 +128,7 @@ private struct SessionScroll: View {
     @State private var swapTarget: ExercisePrescription?
     @State private var showAddExercise = false
     @State private var showCompleteConfirm = false
+    @State private var showTravel = false
     @State private var keyboardUp = false
     @State private var daysExpanded = false
 
@@ -137,6 +154,21 @@ private struct SessionScroll: View {
             VStack(alignment: .leading, spacing: 22) {
                 sessionCard
                     .padding(.top, 8)
+
+                if session.isTravel {
+                    Label("Travel session — logged for credit, but it won't change your loads. Your programme resumes where it left off.",
+                          systemImage: "airplane")
+                        .font(.caption).foregroundStyle(Theme.rir)
+                        .padding(.horizontal, 4)
+                } else if session.startedAt == nil {
+                    Button { showTravel = true } label: {
+                        Label("Limited gym? Build a travel session", systemImage: "airplane")
+                            .font(.subheadline.weight(.medium))
+                            .frame(maxWidth: .infinity).padding(.vertical, 13)
+                            .foregroundStyle(Theme.accentGradient)
+                            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.cardStroke))
+                    }
+                }
 
                 ForEach(orders, id: \.self) { order in
                     if let p = prescriptionsByOrder[order] {
@@ -219,6 +251,12 @@ private struct SessionScroll: View {
             AddExerciseView(dayName: session.dayName, existing: existingExercises, input: trainingInput) { def, role in
                 WorkoutService.addOneOff(def, role: role, to: session, programme: programme, input: trainingInput, context: context)
             }
+        }
+        .sheet(isPresented: $showTravel) {
+            TravelSetupView(dayName: session.dayName,
+                            defaultEquipment: equipment,
+                            defaultMinutes: trainingInput.sessionMinutes,
+                            onGenerate: onTravel)
         }
     }
 
@@ -304,7 +342,9 @@ private struct SessionScroll: View {
                     HStack(spacing: 5) {
                         Text(day.name).font(.subheadline.weight(.medium)).foregroundStyle(.white)
                         if day.resolvedThisWeek {
-                            Image(systemName: "checkmark.circle.fill").font(.caption2).foregroundStyle(Theme.accent)
+                            Image(systemName: day.resolvedByTravel ? "airplane.circle.fill" : "checkmark.circle.fill")
+                                .font(.caption2)
+                                .foregroundStyle(day.resolvedByTravel ? Theme.rir : Theme.accent)
                         }
                     }
                     Text(dayDetail(day)).font(.caption2).foregroundStyle(Theme.secondaryText)
