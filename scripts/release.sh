@@ -29,13 +29,17 @@ cd "$(dirname "$0")/.."
 SCHEME="Werk"
 ARCHIVE_PATH="build/Werk.xcarchive"
 EXPORT_PATH="build/export"
-BUILD_NUMBER="$(git rev-list --count HEAD)"
+# Build number is the single source of truth in project.yml (CURRENT_PROJECT_VERSION).
+# Bump it there before each upload; App Store Connect rejects a duplicate/lower number.
+BUILD_NUMBER="$(grep -E 'CURRENT_PROJECT_VERSION:' project.yml | grep -oE '"[0-9]+"' | tr -d '"')"
 
 echo "==> Sanity checks"
 if grep -q "YOUR-PROXY.vercel.app" Werk/Secrets.swift 2>/dev/null; then
   echo "!! Werk/Secrets.swift still has the placeholder proxyURL — deploy the proxy and set the real URL first." >&2
   exit 1
 fi
+
+echo "==> Build number: $BUILD_NUMBER (from project.yml — make sure it exceeds the last upload)"
 
 echo "==> Regenerating project (xcodegen)"
 xcodegen generate
@@ -51,7 +55,6 @@ xcodebuild \
   -authenticationKeyPath "$ASC_KEY_PATH" \
   -authenticationKeyID "$ASC_KEY_ID" \
   -authenticationKeyIssuerID "$ASC_ISSUER_ID" \
-  CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
   clean archive
 
 echo "==> Exporting + uploading to TestFlight"
