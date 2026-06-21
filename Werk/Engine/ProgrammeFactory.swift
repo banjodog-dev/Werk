@@ -175,9 +175,10 @@ enum ProgrammeFactory {
         )
     }
 
-    // ~11 productive minutes per exercise incl. warmups/rest; clamp to a sane band.
+    // ~10 productive minutes per exercise incl. warmups/rest; clamp to a sane band.
+    // (60 min → 6 exercises; tuned up from 11 after sessions were finishing early.)
     static func exerciseBudget(minutes: Int) -> Int {
-        max(4, min(9, minutes / 11))
+        max(4, min(9, minutes / 10))
     }
 
     /// Pick the best catalog exercise for a slot, avoiding repeats within the day and preferring

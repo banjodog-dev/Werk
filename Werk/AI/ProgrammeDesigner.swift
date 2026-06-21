@@ -56,10 +56,19 @@ struct ProgrammeDesigner {
         You are an expert strength & hypertrophy coach. Design a weekly training split by \
         selecting exercises from the provided catalog ONLY (use exact ids). Respect the athlete's \
         equipment, injuries and preferences. Prioritise ~2x weekly frequency per muscle, balanced \
-        antagonists, compound-before-isolation ordering, and a sensible exercise count per session. \
+        antagonists, compound-before-isolation ordering, and the target exercise count per session. \
         Assign each exercise a role: primary (heaviest compound), secondary (supporting compound), \
         accessory (smaller compound/loaded isolation), isolation (single-joint). Do NOT specify \
         sets, reps, loads or RIR — those are computed downstream.
+
+        Programming style — keep it interesting without sacrificing results. Anchor each session on \
+        the proven foundational lifts for the primary/secondary roles (squat, hinge, bench, row, \
+        overhead press and their close variants) — these stay. For the accessory and isolation \
+        roles, deliberately favour the more engaging and less generic options the catalog offers: \
+        rotate movement variations and implements (dumbbell, cable, machine, unilateral, different \
+        angles) across the week rather than defaulting to the most obvious pick, and avoid repeating \
+        the same exercise on multiple days when a fresh equivalent exists. Aim for variety that a \
+        seasoned lifter would find fresh and motivating, while every choice still earns its place.
         """
 
         let user = """
@@ -67,7 +76,7 @@ struct ProgrammeDesigner {
         - Goal: \(input.goal.display)
         - Experience: \(input.experience.display)
         - Days/week: \(input.daysPerWeek) (suggested structure: \(split.display) = \(dayKinds.map { "\($0)" }.joined(separator: ", ")))
-        - Session length: \(input.sessionMinutes) min (≈ \(perSession) exercises per session)
+        - Session length: \(input.sessionMinutes) min — target \(perSession) exercises per session (aim for this count, do not under-fill)
         - Equipment: \(input.equipment.map(\.display).sorted().joined(separator: ", "))
         - Injuries/limitations: \(input.injuries.isEmpty ? "none" : input.injuries)
         - Likes: \(input.likes.isEmpty ? "none stated" : input.likes)

@@ -535,7 +535,10 @@ private struct SetRow: View {
         switch log.specialSet {
         case .topSetBackoff: return "Top"
         case .backoff: return "Back"
-        case .dropSet: return "Drop"
+        // The top of a drop cluster is performed at full working load — it's really the last
+        // working set (you strip weight off it), so label it "Set". Only the reduced-load rows
+        // below it (countsForProgression == false) are true drops.
+        case .dropSet: return log.countsForProgression ? "Set" : "Drop"
         case .myoReps: return "Myo"
         case .restPause: return "R-P"
         case .amrapFinisher: return "AMRAP"
