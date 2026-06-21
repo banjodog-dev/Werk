@@ -1,6 +1,14 @@
 import Foundation
 import SwiftData
 
+/// One target slot for a travel session — a muscle + role, plus the lift normally trained here (so
+/// the designer can keep it when the gym allows). Sendable so it can cross into the async designer.
+struct TravelSlot: Sendable {
+    let muscle: Muscle
+    let role: ExerciseRole
+    let preferred: String?
+}
+
 /// App-side glue between the pure engine and SwiftData: materialises blueprints, builds each
 /// session from current prescription state, and runs auto-progression on completion.
 @MainActor
@@ -312,16 +320,31 @@ enum WorkoutService {
     /// What a travel session should target.
     enum TravelFocus: Sendable { case mirrorDay, fullBody }
 
-    /// Build a one-off maintenance session for a limited gym: substitute exercises for the chosen
-    /// focus constrained to `equipment`, lighter volume taken closer to failure (loads are capped on
-    /// the road). It is logged for credit — history, Health, streak, and it covers the day — but it
-    /// NEVER progresses a lift and is ignored by the re-entry clock. The substitutes live as one-off
-    /// prescriptions, so the programme template is untouched. Returns nil if nothing is doable with
-    /// the given equipment.
+    /// The target slots for a travel session: mirror the scheduled day, or a full-body template.
+    static func travelSlots(for programme: Programme, dayIndex: Int, focus: TravelFocus) -> [TravelSlot] {
+        guard let day = programme.sortedDays.first(where: { $0.dayIndex == dayIndex }) else { return [] }
+        switch focus {
+        case .mirrorDay:
+            return day.sortedPrescriptions.filter { !$0.oneOff }
+                .map { TravelSlot(muscle: $0.primaryMuscle, role: $0.role, preferred: $0.exerciseID) }
+        case .fullBody:
+            return SplitLibrary.slots(for: .fullBodyA).map { TravelSlot(muscle: $0.muscle, role: $0.role, preferred: nil) }
+        }
+    }
+
+    /// Build a one-off maintenance session for a limited gym: lighter volume taken closer to failure
+    /// (loads are capped on the road). It is logged for credit — history, Health, streak, and it
+    /// covers the day — but it NEVER progresses a lift and is ignored by the re-entry clock. The
+    /// substitutes live as one-off prescriptions, so the programme template is untouched.
+    ///
+    /// `plan` is an AI-designed list of (exerciseID, role); when nil or unusable, the session is
+    /// built deterministically by substituting each slot from the catalog (offline-safe fallback).
+    /// Returns nil if nothing is doable with the given equipment.
     static func makeTravelSession(programme: Programme, week: Int, dayIndex: Int,
                                   equipment: Set<Equipment>, focus: TravelFocus, minutes: Int,
                                   input: TrainingInput, context: ModelContext,
-                                  catalog: ExerciseCatalog = .shared) -> WorkoutSession? {
+                                  catalog: ExerciseCatalog = .shared,
+                                  plan: [(exerciseID: String, role: ExerciseRole)]? = nil) -> WorkoutSession? {
         guard let day = programme.sortedDays.first(where: { $0.dayIndex == dayIndex }) else { return nil }
         let id = programme.uuid
 
@@ -331,15 +354,31 @@ enum WorkoutService {
         for s in inProgress { context.delete(s) }
         clearOneOffs(programmeID: id, dayIndex: dayIndex, context: context)
 
-        // Slots to fill: (muscle, role, the lift you'd normally do here if any).
-        let slots: [(muscle: Muscle, role: ExerciseRole, preferred: String?)]
-        switch focus {
-        case .mirrorDay:
-            slots = day.sortedPrescriptions.filter { !$0.oneOff }.map { ($0.primaryMuscle, $0.role, $0.exerciseID) }
-        case .fullBody:
-            slots = SplitLibrary.slots(for: .fullBodyA).map { ($0.muscle, $0.role, nil) }
-        }
         let budget = ProgrammeFactory.exerciseBudget(minutes: minutes)
+
+        // Prefer the AI plan; validate ids against the catalog + equipment, dedup, cap to budget.
+        var chosen: [(def: ExerciseDef, role: ExerciseRole)] = []
+        if let plan {
+            var seen = Set<String>()
+            for item in plan where chosen.count < budget {
+                guard let def = catalog.exercise(id: item.exerciseID),
+                      def.equipment.contains(where: { equipment.contains($0) }),
+                      !seen.contains(def.id) else { continue }
+                seen.insert(def.id)
+                chosen.append((def, item.role))
+            }
+        }
+        // Deterministic fallback (no/empty AI plan): substitute each slot from the catalog.
+        if chosen.isEmpty {
+            var used = Set<String>()
+            for slot in travelSlots(for: programme, dayIndex: dayIndex, focus: focus) where chosen.count < budget {
+                guard let def = pickTravel(muscle: slot.muscle, role: slot.role, preferred: slot.preferred,
+                                           equipment: equipment, used: used, catalog: catalog) else { continue }
+                used.insert(def.id)
+                chosen.append((def, slot.role))
+            }
+        }
+        guard !chosen.isEmpty else { return nil }
 
         let pos = Periodization.position(week: week, accumulationWeeks: programme.accumulationWeeks)
         let session = WorkoutSession()
@@ -353,22 +392,15 @@ enum WorkoutService {
         context.insert(session)
 
         let bw = currentBodyweight(context: context)
-        var used = Set<String>()
         var order = (day.sortedPrescriptions.map(\.order).max() ?? -1) + 1   // after the template
         var logs: [SetLog] = []
-        var chosen = 0
-        for slot in slots where chosen < budget {
-            guard let def = pickTravel(muscle: slot.muscle, role: slot.role, preferred: slot.preferred,
-                                       equipment: equipment, used: used, catalog: catalog) else { continue }
-            used.insert(def.id)
-            let p = makeTravelPrescription(def: def, role: slot.role, order: order, day: day, input: input, context: context)
+        for (def, role) in chosen {
+            let p = makeTravelPrescription(def: def, role: role, order: order, day: day, input: input, context: context)
             logs.append(contentsOf: makeSets(spec(from: p), isDeload: false, includeWarmups: false,
                                              bodyweight: bw, session: session, context: context,
                                              forceNoProgression: true))
             order += 1
-            chosen += 1
         }
-        guard !logs.isEmpty else { context.delete(session); try? context.save(); return nil }
         session.setLogs = logs
         try? context.save()
         return session

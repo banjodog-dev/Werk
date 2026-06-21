@@ -13,6 +13,7 @@ struct TodayView: View {
     @State private var selectedDayIndex: Int?       // nil ⇒ follow the recommended next day
     @State private var showSkipConfirm = false
     @State private var showCancelConfirm = false
+    @State private var generatingTravel = false
     @State private var summary: WorkoutService.SessionSummary?
 
     private var plan: WorkoutService.WeekPlan? { WorkoutService.weekPlan(for: programme, context: context) }
@@ -20,7 +21,13 @@ struct TodayView: View {
     var body: some View {
         NavigationStack {
             Group {
-                if let plan {
+                if generatingTravel {
+                    VStack(spacing: 14) {
+                        ProgressView().tint(Theme.accent)
+                        Text("Designing your travel session…")
+                            .font(.subheadline).foregroundStyle(Theme.secondaryText)
+                    }
+                } else if let plan {
                     if let session {
                         SessionScroll(session: session, programme: programme, plan: plan,
                                       selectedDayIndex: selectedDayIndex ?? plan.recommendedDayIndex,
@@ -38,11 +45,20 @@ struct TodayView: View {
                             reloadToken += 1
                         }, onTravel: { focus, equipment, minutes in
                             let idx = selectedDayIndex ?? plan.recommendedDayIndex
-                            self.session = WorkoutService.makeTravelSession(
-                                programme: programme, week: plan.week, dayIndex: idx,
-                                equipment: equipment, focus: focus, minutes: minutes,
-                                input: trainingInput, context: context)
-                            reloadToken += 1
+                            let slots = WorkoutService.travelSlots(for: programme, dayIndex: idx, focus: focus)
+                            let input = trainingInput
+                            generatingTravel = true
+                            Task {
+                                // AI designs the session; nil falls back to deterministic substitution.
+                                let aiPlan = await TravelDesigner().plan(
+                                    slots: slots, equipment: equipment, minutes: minutes, input: input)
+                                self.session = WorkoutService.makeTravelSession(
+                                    programme: programme, week: plan.week, dayIndex: idx,
+                                    equipment: equipment, focus: focus, minutes: minutes,
+                                    input: input, context: context, plan: aiPlan)
+                                generatingTravel = false
+                                reloadToken += 1
+                            }
                         })
                     } else {
                         ProgressView().tint(Theme.accent)
@@ -160,14 +176,6 @@ private struct SessionScroll: View {
                           systemImage: "airplane")
                         .font(.caption).foregroundStyle(Theme.rir)
                         .padding(.horizontal, 4)
-                } else if session.startedAt == nil {
-                    Button { showTravel = true } label: {
-                        Label("Limited gym? Build a travel session", systemImage: "airplane")
-                            .font(.subheadline.weight(.medium))
-                            .frame(maxWidth: .infinity).padding(.vertical, 13)
-                            .foregroundStyle(Theme.accentGradient)
-                            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.cardStroke))
-                    }
                 }
 
                 ForEach(orders, id: \.self) { order in
@@ -308,6 +316,8 @@ private struct SessionScroll: View {
                             if index > 0 { Rectangle().fill(Theme.cardStroke).frame(height: 1) }
                             dayChoiceRow(day)
                         }
+                        Rectangle().fill(Theme.cardStroke).frame(height: 1)
+                        travelChoiceRow
                     }
                     .padding(.top, 4)
                 }
@@ -348,6 +358,28 @@ private struct SessionScroll: View {
                         }
                     }
                     Text(dayDetail(day)).font(.caption2).foregroundStyle(Theme.secondaryText)
+                }
+                Spacer()
+            }
+            .contentShape(Rectangle())
+            .padding(.vertical, 8)
+        }
+        .buttonStyle(.plain)
+    }
+
+    /// A "limited gym" entry at the foot of the week list — opens the travel-session setup instead
+    /// of a programmed day. Sits where you'd look to pick an alternative workout.
+    private var travelChoiceRow: some View {
+        Button {
+            withAnimation(.easeInOut(duration: 0.2)) { daysExpanded = false }
+            showTravel = true
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "airplane.circle").font(.body).foregroundStyle(Theme.rir)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Travel / limited gym").font(.subheadline.weight(.medium)).foregroundStyle(.white)
+                    Text("Maintenance session — won't change your loads")
+                        .font(.caption2).foregroundStyle(Theme.secondaryText)
                 }
                 Spacer()
             }
