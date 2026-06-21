@@ -1,0 +1,80 @@
+# TestFlight — external testing setup
+
+Internal testing needs nothing extra. **External** testing requires the items below, entered in
+App Store Connect → your app → **TestFlight**. Apple runs a one-time **Beta App Review** on the
+first external build (usually < 24h).
+
+## 1. Privacy Policy URL (required)
+
+```
+https://werk-proxy.vercel.app/privacy.html
+```
+
+Source lives at `proxy/public/privacy.html` and is served by the existing Vercel project. To update
+it: edit that file and run `cd proxy && vercel deploy --prod --scope jvadnais-1029s-projects`.
+
+## 2. Test Information (TestFlight → Test Information)
+
+- **Feedback email:** `jvadnais@mac.com`  *(change if you want a different inbox)*
+- **Privacy Policy URL:** the URL above
+- **Marketing URL:** *(optional — leave blank)*
+
+**Beta App Description** (shown to testers):
+
+> Werk is an AI-designed strength-training app. It builds a personalised 12-week programme around
+> your goal, experience, equipment and schedule, then auto-progresses your loads and reps each week
+> on a build/deload wave. This beta is for trying the full loop: onboarding, the AI-designed split,
+> logging your sets, and the new travel / limited-gym sessions for when you're away from your usual
+> gym.
+
+## 3. Contact info (Beta App Review)
+
+Required on the first external submission — fill these in ASC:
+
+- First / last name: **[your name]**
+- Email: `jvadnais@mac.com`
+- Phone: **[your phone]**  *(required by Apple; not stored in the repo)*
+
+## 4. "What to Test" (per-build notes — optional but recommended)
+
+> - Onboarding: generate a programme and confirm it reflects your equipment and goal.
+> - Today: log a workout, edit weights/reps, complete it, and check next week's numbers progressed.
+> - Travel sessions: from the day picker tap "Travel / limited gym", pick your equipment, and
+>   confirm it's logged for credit but does **not** change your programmed loads.
+> - Apple Health: connect it and confirm completed workouts show up in Health.
+> - Flag anything that feels off about the AI's exercise picks or the suggested weights.
+
+## 5. App Privacy ("nutrition label") — App Store Connect → App Privacy
+
+This must be completed before external review. What Werk actually does:
+
+- **No accounts, no analytics, no ads, no trackers.**
+- Workouts/profile are stored **on-device + your iCloud** (CloudKit) — not collected by us.
+- **Apple Health** data (read bodyweight, write workouts) stays on-device — not sent to our servers.
+- The only off-device transmission is **AI design**: your training inputs (goal, experience,
+  equipment, session length, and free-text injuries/preferences) go to our proxy → Anthropic to
+  generate the plan. Not linked to your identity (no account), not retained by us, not used for
+  tracking.
+
+**Recommended answers:**
+- "Do you or your partners collect data?" → The cleanest honest answer is **Data Not Collected**,
+  relying on Apple's real-time-request exception (the AI inputs are sent only to fulfil the
+  generation request and aren't retained or linked to identity).
+- If you prefer to be conservative/transparent instead, declare **Health & Fitness → Fitness** with
+  purpose **App Functionality**, **not linked to identity**, **not used for tracking** — and nothing
+  else.
+- Either way: **Tracking = No.**
+
+> Verify against Apple's current "Data Collection" definition before submitting — this is guidance,
+> not legal advice.
+
+## 6. Steps in App Store Connect
+
+1. Upload build 19+ (`./scripts/release.sh`) — build 18 is already up.
+2. TestFlight → **Test Information**: paste the description, set the feedback email + privacy URL.
+3. **App Privacy**: complete the questionnaire (section 5).
+4. Create an **external group**, add testers by email (or enable a **public link**).
+5. Submit the build for **Beta App Review**; once approved, testers get invites.
+
+Export compliance is already declared in the build (`ITSAppUsesNonExemptEncryption = false`), so no
+per-build encryption prompt.
