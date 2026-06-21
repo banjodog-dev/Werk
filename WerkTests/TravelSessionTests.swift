@@ -1,0 +1,122 @@
+import XCTest
+import SwiftData
+@testable import Werk
+
+/// Guards the core promise of travel sessions: they're logged for credit but never corrupt the
+/// progression model, and they're invisible to the re-entry clock.
+@MainActor
+final class TravelSessionTests: XCTestCase {
+
+    private func makeContext() throws -> ModelContext {
+        let schema = Schema([
+            TrainingProfile.self, Programme.self, TrainingDay.self,
+            ExercisePrescription.self, WorkoutSession.self, SetLog.self
+        ])
+        let config = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)
+        let container = try ModelContainer(for: schema, configurations: [config])
+        return ModelContext(container)
+    }
+
+    private let input = TrainingInput(
+        goal: .hypertrophy, experience: .intermediate, daysPerWeek: 4, sessionMinutes: 60,
+        units: .kg, bodyweight: 80, equipment: [.barbell, .dumbbell, .machine, .cable, .pullupBar],
+        injuries: "", likes: "", dislikes: ""
+    )
+
+    private func loadSnapshot(_ programme: Programme) -> [String: Double] {
+        Dictionary(uniqueKeysWithValues: programme.sortedDays
+            .flatMap { $0.sortedPrescriptions }
+            .map { ("\($0.exerciseID)#\($0.order)", $0.currentLoad) })
+    }
+
+    /// Logging a travel session — even with absurd loads — must not move a single prescribed load,
+    /// and the one-off substitutes must be cleaned up so the template is untouched.
+    func testTravelSessionNeverProgressesAnyLift() throws {
+        let context = try makeContext()
+        let programme = WorkoutService.insert(ProgrammeFactory.make(input: input), into: context)
+        let before = loadSnapshot(programme)
+        let templateCounts = programme.sortedDays.map { $0.sortedPrescriptions.count }
+
+        guard let travel = WorkoutService.makeTravelSession(
+            programme: programme, week: 1, dayIndex: 0, equipment: input.equipment,
+            focus: .mirrorDay, minutes: 60, input: input, context: context) else {
+            return XCTFail("expected a travel session to be built")
+        }
+        XCTAssertTrue(travel.isTravel)
+        XCTAssertFalse(travel.sortedLogs.isEmpty)
+        XCTAssertTrue(travel.sortedLogs.allSatisfy { !$0.countsForProgression },
+                      "every travel row is non-progressing")
+
+        WorkoutService.start(travel, context: context)
+        for log in travel.sortedLogs where !log.isWarmup {
+            log.actualReps = log.prescribedReps
+            log.actualLoad = 999          // deliberately huge: would force progression if it counted
+            log.completed = true
+        }
+        XCTAssertNotNil(WorkoutService.complete(travel, programme: programme, context: context))
+        XCTAssertTrue(travel.isComplete)
+
+        XCTAssertEqual(loadSnapshot(programme), before, "no prescribed load may change")
+        XCTAssertEqual(programme.sortedDays.map { $0.sortedPrescriptions.count }, templateCounts,
+                       "one-off substitutes were cleared; template is intact")
+    }
+
+    /// A completed travel session covers the day in the week view, flagged distinctly (✈︎ not ✓).
+    func testTravelSessionCoversDayWithTravelMarker() throws {
+        let context = try makeContext()
+        let programme = WorkoutService.insert(ProgrammeFactory.make(input: input), into: context)
+
+        guard let travel = WorkoutService.makeTravelSession(
+            programme: programme, week: 1, dayIndex: 0, equipment: input.equipment,
+            focus: .mirrorDay, minutes: 60, input: input, context: context) else {
+            return XCTFail("expected a travel session")
+        }
+        WorkoutService.start(travel, context: context)
+        for log in travel.sortedLogs where !log.isWarmup { log.completed = true; log.actualReps = log.prescribedReps }
+        WorkoutService.complete(travel, programme: programme, context: context)
+
+        guard let plan = WorkoutService.weekPlan(for: programme, context: context),
+              let day0 = plan.days.first(where: { $0.dayIndex == 0 }) else {
+            return XCTFail("expected a week plan")
+        }
+        XCTAssertTrue(day0.resolvedThisWeek, "the day is covered")
+        XCTAssertTrue(day0.resolvedByTravel, "covered only by travel → ✈︎ marker, not ✓")
+    }
+
+    /// Re-entry measures the gap from the last *real* session. A recent travel session keeps the
+    /// streak but must not suppress the lighter return after a long trip.
+    func testReentryIgnoresTravelSessions() throws {
+        let context = try makeContext()
+        let programme = WorkoutService.insert(ProgrammeFactory.make(input: input), into: context)
+
+        // A real session, then backdate it 20 days (the trip).
+        guard let s0 = WorkoutService.session(for: programme, week: 1, dayIndex: 0, context: context) else {
+            return XCTFail("expected first session")
+        }
+        WorkoutService.start(s0, context: context)
+        for log in s0.sortedLogs where !log.isWarmup { log.actualReps = log.prescribedReps; log.completed = true }
+        WorkoutService.complete(s0, programme: programme, context: context)
+        s0.date = Date().addingTimeInterval(-20 * 86_400)
+        try? context.save()
+
+        // A travel session done "today" — keeps the streak, but isn't a real session.
+        guard let travel = WorkoutService.makeTravelSession(
+            programme: programme, week: 1, dayIndex: 1, equipment: input.equipment,
+            focus: .mirrorDay, minutes: 60, input: input, context: context) else {
+            return XCTFail("expected a travel session")
+        }
+        WorkoutService.start(travel, context: context)
+        for log in travel.sortedLogs where !log.isWarmup { log.completed = true; log.actualReps = log.prescribedReps }
+        WorkoutService.complete(travel, programme: programme, context: context)
+
+        // Build the next real session — re-entry should fire off the 20-day-old real session.
+        let primary = programme.sortedDays[0].sortedPrescriptions[0]
+        let before = primary.currentLoad
+        let next = WorkoutService.nextUp(for: programme, context: context)
+        guard let s2 = WorkoutService.session(for: programme, week: next.week, dayIndex: next.dayIndex, context: context) else {
+            return XCTFail("expected the next session")
+        }
+        XCTAssertTrue(s2.isReentry, "re-entry fires from the last real session, despite the recent travel one")
+        XCTAssertLessThan(primary.currentLoad, before, "loads eased down for the return")
+    }
+}

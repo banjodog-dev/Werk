@@ -13,7 +13,9 @@ final class WorkoutSession {
     var startedAt: Date? = nil       // when the overall workout timer was started
     var durationSeconds: Int = 0     // total workout time, recorded on completion
     var isComplete: Bool = false
-    var isSkipped: Bool = false      // advanced past without training (e.g. travel)
+    var isSkipped: Bool = false      // advanced past without training
+    var isTravel: Bool = false       // a limited-gym maintenance session: logged for credit, but
+                                     // never progresses lifts and is ignored by the re-entry clock
     var isReentry: Bool = false      // first session back after a layoff — loads reduced
     var reentryGapDays: Int = 0      // days off that triggered the re-entry (for display)
     var reentryPercent: Int = 0      // how much lighter the re-entry is (for display)

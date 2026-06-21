@@ -80,7 +80,8 @@ enum WorkoutService {
         let dayIndex: Int
         let name: String
         let resolvedThisWeek: Bool   // already completed or skipped this week
-        let lastCompleted: Date?     // most recent completion of this day, any week
+        let resolvedByTravel: Bool   // resolved this week only by a travel/maintenance session
+        let lastCompleted: Date?     // most recent real completion of this day, any week
     }
 
     /// The training week the user is on plus every day's status, so they can train the recommended
@@ -101,14 +102,18 @@ enum WorkoutService {
             predicate: #Predicate { $0.programmeID == id }))) ?? []
 
         let days = programme.sortedDays.map { day -> DaySchedule in
-            let resolved = sessions.contains {
+            let resolvers = sessions.filter {
                 $0.dayIndex == day.dayIndex && $0.week == next.week && ($0.isComplete || $0.isSkipped)
             }
+            let resolved = !resolvers.isEmpty
+            // Only a ✈︎ if every session that resolved this day was a travel session — a real
+            // session for the same day still earns the normal ✓.
+            let byTravel = resolved && resolvers.allSatisfy(\.isTravel)
             let lastDone = sessions
-                .filter { $0.dayIndex == day.dayIndex && $0.isComplete }
+                .filter { $0.dayIndex == day.dayIndex && $0.isComplete && !$0.isTravel }
                 .map(\.date).max()
             return DaySchedule(dayIndex: day.dayIndex, name: day.name,
-                               resolvedThisWeek: resolved, lastCompleted: lastDone)
+                               resolvedThisWeek: resolved, resolvedByTravel: byTravel, lastCompleted: lastDone)
         }
         // Recommend the lowest day not yet done this week (robust to training out of order); fall
         // back to the count-based next day if somehow all are resolved.
@@ -302,6 +307,121 @@ enum WorkoutService {
         for p in day.sortedPrescriptions where p.oneOff { context.delete(p) }
     }
 
+    // MARK: - Travel / limited-gym session
+
+    /// What a travel session should target.
+    enum TravelFocus: Sendable { case mirrorDay, fullBody }
+
+    /// Build a one-off maintenance session for a limited gym: substitute exercises for the chosen
+    /// focus constrained to `equipment`, lighter volume taken closer to failure (loads are capped on
+    /// the road). It is logged for credit — history, Health, streak, and it covers the day — but it
+    /// NEVER progresses a lift and is ignored by the re-entry clock. The substitutes live as one-off
+    /// prescriptions, so the programme template is untouched. Returns nil if nothing is doable with
+    /// the given equipment.
+    static func makeTravelSession(programme: Programme, week: Int, dayIndex: Int,
+                                  equipment: Set<Equipment>, focus: TravelFocus, minutes: Int,
+                                  input: TrainingInput, context: ModelContext,
+                                  catalog: ExerciseCatalog = .shared) -> WorkoutSession? {
+        guard let day = programme.sortedDays.first(where: { $0.dayIndex == dayIndex }) else { return nil }
+        let id = programme.uuid
+
+        // Replace any unstarted in-progress session for this slot, and clear leftover one-offs.
+        let inProgress = (try? context.fetch(FetchDescriptor<WorkoutSession>(
+            predicate: #Predicate { $0.programmeID == id && $0.week == week && $0.dayIndex == dayIndex && !$0.isComplete && !$0.isSkipped }))) ?? []
+        for s in inProgress { context.delete(s) }
+        clearOneOffs(programmeID: id, dayIndex: dayIndex, context: context)
+
+        // Slots to fill: (muscle, role, the lift you'd normally do here if any).
+        let slots: [(muscle: Muscle, role: ExerciseRole, preferred: String?)]
+        switch focus {
+        case .mirrorDay:
+            slots = day.sortedPrescriptions.filter { !$0.oneOff }.map { ($0.primaryMuscle, $0.role, $0.exerciseID) }
+        case .fullBody:
+            slots = SplitLibrary.slots(for: .fullBodyA).map { ($0.muscle, $0.role, nil) }
+        }
+        let budget = ProgrammeFactory.exerciseBudget(minutes: minutes)
+
+        let pos = Periodization.position(week: week, accumulationWeeks: programme.accumulationWeeks)
+        let session = WorkoutSession()
+        session.date = Date()
+        session.week = week
+        session.blockNumber = pos.blockNumber
+        session.dayIndex = dayIndex
+        session.dayName = day.name
+        session.programmeID = id
+        session.isTravel = true
+        context.insert(session)
+
+        let bw = currentBodyweight(context: context)
+        var used = Set<String>()
+        var order = (day.sortedPrescriptions.map(\.order).max() ?? -1) + 1   // after the template
+        var logs: [SetLog] = []
+        var chosen = 0
+        for slot in slots where chosen < budget {
+            guard let def = pickTravel(muscle: slot.muscle, role: slot.role, preferred: slot.preferred,
+                                       equipment: equipment, used: used, catalog: catalog) else { continue }
+            used.insert(def.id)
+            let p = makeTravelPrescription(def: def, role: slot.role, order: order, day: day, input: input, context: context)
+            logs.append(contentsOf: makeSets(spec(from: p), isDeload: false, includeWarmups: false,
+                                             bodyweight: bw, session: session, context: context,
+                                             forceNoProgression: true))
+            order += 1
+            chosen += 1
+        }
+        guard !logs.isEmpty else { context.delete(session); try? context.save(); return nil }
+        session.setLogs = logs
+        try? context.save()
+        return session
+    }
+
+    /// Pick a substitute for a slot, constrained to the travel equipment. Keeps the lift you'd
+    /// normally do here if the gym supports it, else matches the slot's compound-ness.
+    private static func pickTravel(muscle: Muscle, role: ExerciseRole, preferred: String?,
+                                   equipment: Set<Equipment>, used: Set<String>,
+                                   catalog: ExerciseCatalog) -> ExerciseDef? {
+        let candidates = catalog.candidates(for: muscle, equipment: equipment).filter { !used.contains($0.id) }
+        guard !candidates.isEmpty else { return nil }
+        if let preferred, let keep = candidates.first(where: { $0.id == preferred }) { return keep }
+        let wantsCompound = role == .primary || role == .secondary
+        return candidates.first { ($0.pattern != .isolation) == wantsCompound } ?? candidates.first
+    }
+
+    /// A one-off prescription on a maintenance scheme: low volume, higher reps, closer to failure.
+    @discardableResult
+    private static func makeTravelPrescription(def: ExerciseDef, role: ExerciseRole, order: Int,
+                                               day: TrainingDay, input: TrainingInput,
+                                               context: ModelContext) -> ExercisePrescription {
+        let bp = ProgrammeFactory.makePrescription(def: def, role: role, input: input)
+        let p = ExercisePrescription()
+        p.order = order
+        p.oneOff = true
+        p.exerciseID = bp.exerciseID
+        p.exerciseName = bp.exerciseName
+        p.primaryMuscleRaw = bp.primaryMuscle.rawValue
+        p.roleRaw = bp.role.rawValue
+        p.sets = 2
+        p.baseSets = 2
+        p.repMin = max(10, bp.repMin)
+        p.repMax = max(15, bp.repMax)
+        p.targetRIR = 1.5
+        p.restSeconds = 75
+        p.specialSetRaw = SpecialSet.none.rawValue
+        p.progressionRuleRaw = bp.progressionRule.rawValue
+        p.loadIncrement = bp.loadIncrement
+        p.loadModeRaw = bp.loadMode.rawValue
+        p.bodyweightFactor = bp.bodyweightFactor
+        p.loadEstimated = false
+        p.unitCount = bp.unitCount
+        p.unilateral = bp.unilateral
+        p.currentLoad = bp.initialLoad
+        p.currentRepTarget = max(10, bp.repMin)
+        p.currentRIR = 1.5
+        p.blockStartLoad = bp.initialLoad
+        p.day = day
+        context.insert(p)
+        return p
+    }
+
     // MARK: - Gap-aware re-entry
 
     /// If enough days have passed since the last *completed* session, reduce every lift's working
@@ -309,7 +429,9 @@ enum WorkoutService {
     /// at most once per gap — a later skip won't re-trigger it.
     private static func applyReentryIfNeeded(programme: Programme, context: ModelContext) -> (applied: Bool, gapDays: Int, percent: Int) {
         let id = programme.uuid
-        var d = FetchDescriptor<WorkoutSession>(predicate: #Predicate { $0.programmeID == id && $0.isComplete })
+        // Measure the gap from the last *real* session. Travel/maintenance sessions keep the streak
+        // but don't count here, so a long trip on light weights still earns a lighter return.
+        var d = FetchDescriptor<WorkoutSession>(predicate: #Predicate { $0.programmeID == id && $0.isComplete && !$0.isTravel })
         d.sortBy = [SortDescriptor(\.date, order: .reverse)]
         d.fetchLimit = 1
         guard let lastDone = (try? context.fetch(d))?.first?.date else { return (false, 0, 0) }
@@ -477,9 +599,11 @@ enum WorkoutService {
         }
     }
 
-    /// Generate warm-up + working set placeholders for one slot.
+    /// Generate warm-up + working set placeholders for one slot. `forceNoProgression` marks every
+    /// row as non-progressing (used by travel sessions, which must never feed the load decision).
     private static func makeSets(_ s: SetSpec, isDeload: Bool, includeWarmups: Bool, bodyweight: Double,
-                                 session: WorkoutSession, context: ModelContext) -> [SetLog] {
+                                 session: WorkoutSession, context: ModelContext,
+                                 forceNoProgression: Bool = false) -> [SetLog] {
         var result: [SetLog] = []
         var index = 0
 
@@ -502,7 +626,7 @@ enum WorkoutService {
             log.bodyweightAtTime = bodyweight
             log.bodyweightFactor = s.bodyweightFactor
             log.unitCount = s.unitCount
-            log.countsForProgression = countsForProgression
+            log.countsForProgression = countsForProgression && !forceNoProgression
             log.session = session
             context.insert(log)
             index += 1
@@ -646,6 +770,8 @@ enum WorkoutService {
     @discardableResult
     static func complete(_ session: WorkoutSession, programme: Programme, context: ModelContext) -> SessionSummary? {
         guard canComplete(session) else { return nil }
+        // A travel/maintenance session is logged for credit but must never advance any lift.
+        if session.isTravel { return completeTravel(session, programme: programme, context: context) }
         let completedWeek = Periodization.position(week: session.week, accumulationWeeks: programme.accumulationWeeks)
         let nextWeek = Periodization.position(week: session.week + 1, accumulationWeeks: programme.accumulationWeeks)
         recordDuration(session)
@@ -731,6 +857,28 @@ enum WorkoutService {
                               durationSeconds: session.durationSeconds, setsCompleted: setsCompleted,
                               totalSets: totalSets, totalVolume: totalVolume, units: programme.units,
                               lifts: lifts)
+    }
+
+    /// Complete a travel/maintenance session: record time + volume for credit (history, Health,
+    /// streak), clear the session's one-off exercises, and mark it done — without touching any
+    /// prescription. No lift progresses; the programme resumes exactly where it was.
+    private static func completeTravel(_ session: WorkoutSession, programme: Programme, context: ModelContext) -> SessionSummary? {
+        recordDuration(session)
+        let working = session.sortedLogs.filter { !$0.isWarmup }
+        let done = working.filter(\.completed)
+        let totalVolume = done.reduce(0) { $0 + $1.effectiveLoad * Double($1.actualReps) }
+
+        // Travel exercises live as one-offs on the day; remove them so the template is untouched.
+        if let day = programme.sortedDays.first(where: { $0.dayIndex == session.dayIndex }) {
+            for p in day.sortedPrescriptions where p.oneOff { context.delete(p) }
+        }
+        session.isComplete = true
+        try? context.save()
+
+        return SessionSummary(dayName: session.dayName, week: session.week,
+                              durationSeconds: session.durationSeconds, setsCompleted: done.count,
+                              totalSets: working.count, totalVolume: totalVolume, units: programme.units,
+                              lifts: [])
     }
 
     private static func liftSummary(_ p: ExercisePrescription, best: SetLog?,
