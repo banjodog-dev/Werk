@@ -73,16 +73,24 @@ struct TodayView: View {
             .navigationTitle("Today")
             .navigationBarTitleDisplayMode(.large)
             .toolbar {
-                if session != nil {
+                if let session {
                     ToolbarItem(placement: .topBarTrailing) {
                         Menu {
-                            if session?.startedAt != nil {
+                            if session.isTravel {
+                                // A travel session isn't a programmed slot to skip past — you just
+                                // discard it and drop back to your real workout.
                                 Button(role: .destructive) { showCancelConfirm = true } label: {
-                                    Label("Cancel workout", systemImage: "xmark.circle")
+                                    Label("Cancel travel session", systemImage: "xmark.circle")
                                 }
-                            }
-                            Button(role: .destructive) { showSkipConfirm = true } label: {
-                                Label("Skip this workout", systemImage: "forward.end")
+                            } else {
+                                if session.startedAt != nil {
+                                    Button(role: .destructive) { showCancelConfirm = true } label: {
+                                        Label("Cancel workout", systemImage: "xmark.circle")
+                                    }
+                                }
+                                Button(role: .destructive) { showSkipConfirm = true } label: {
+                                    Label("Skip this workout", systemImage: "forward.end")
+                                }
                             }
                         } label: {
                             Image(systemName: "ellipsis.circle")
@@ -103,7 +111,9 @@ struct TodayView: View {
             Button("Cancel workout", role: .destructive) { resolve { WorkoutService.cancel($0, context: context) } }
             Button("Keep going", role: .cancel) {}
         } message: {
-            Text("Discards the sets you've logged and resets the timer. This workout stays next in line and starts fresh — nothing is skipped or progressed.")
+            Text(session?.isTravel == true
+                 ? "Discards this travel session and drops you back to your programmed workout. Nothing is logged or progressed."
+                 : "Discards the sets you've logged and resets the timer. This workout stays next in line and starts fresh — nothing is skipped or progressed.")
         }
         .sheet(item: $summary) { SessionSummaryView(summary: $0) }
         .task(id: reloadToken) { resolveSession() }
@@ -271,15 +281,19 @@ private struct SessionScroll: View {
     private var sessionCard: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 12) {
-                Image(systemName: "calendar")
+                Image(systemName: session.isTravel ? "airplane" : "calendar")
                     .font(.subheadline.weight(.bold))
                     .foregroundStyle(Theme.background)
                     .frame(width: 30, height: 30)
                     .background(Theme.accentGradient, in: RoundedRectangle(cornerRadius: 8))
-                Text("Week \(session.week) · Block \(session.blockNumber)")
+                Text(session.isTravel ? "Travel session" : "Week \(session.week) · Block \(session.blockNumber)")
                     .font(.title3.weight(.semibold)).foregroundStyle(.white)
                 Spacer()
-                if programme.designSource != .unknown {
+                if session.isTravel {
+                    Text("TRAVEL").font(.caption2.bold()).foregroundStyle(Theme.rir)
+                        .padding(.horizontal, 8).padding(.vertical, 3)
+                        .background(Theme.rir.opacity(0.15), in: Capsule())
+                } else if programme.designSource != .unknown {
                     let isAI = programme.designSource == .ai
                     Text(programme.designSource.badge)
                         .font(.caption2.bold())
@@ -299,7 +313,7 @@ private struct SessionScroll: View {
                     HStack(alignment: .firstTextBaseline) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(session.dayName).font(.title3.weight(.semibold)).foregroundStyle(.white)
-                            Text("target \(Format.rir(Periodization.targetRIR(at: pos)))")
+                            Text(session.isTravel ? "Maintenance · limited gym" : "target \(Format.rir(Periodization.targetRIR(at: pos)))")
                                 .font(.caption).foregroundStyle(Theme.secondaryText)
                         }
                         Spacer()
@@ -322,7 +336,8 @@ private struct SessionScroll: View {
                     .padding(.top, 4)
                 }
             } else {
-                Text("\(session.dayName) · target \(Format.rir(Periodization.targetRIR(at: pos)))")
+                Text(session.isTravel ? "\(session.dayName) · maintenance"
+                                      : "\(session.dayName) · target \(Format.rir(Periodization.targetRIR(at: pos)))")
                     .font(.subheadline).foregroundStyle(Theme.secondaryText)
             }
             if session.isReentry {

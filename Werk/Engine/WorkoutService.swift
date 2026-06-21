@@ -431,12 +431,14 @@ enum WorkoutService {
         p.exerciseName = bp.exerciseName
         p.primaryMuscleRaw = bp.primaryMuscle.rawValue
         p.roleRaw = bp.role.rawValue
-        p.sets = 2
-        p.baseSets = 2
-        p.repMin = max(10, bp.repMin)
-        p.repMax = max(15, bp.repMax)
-        p.targetRIR = 1.5
-        p.restSeconds = 75
+        // Maintenance scheme: with light, capped loads the stimulus comes from reps and effort, not
+        // weight — so higher reps (12–20) taken close to failure (RIR 1), at a modest 3 sets.
+        p.sets = 3
+        p.baseSets = 3
+        p.repMin = 12
+        p.repMax = 20
+        p.targetRIR = 1
+        p.restSeconds = 60
         p.specialSetRaw = SpecialSet.none.rawValue
         p.progressionRuleRaw = bp.progressionRule.rawValue
         p.loadIncrement = bp.loadIncrement
@@ -446,8 +448,8 @@ enum WorkoutService {
         p.unitCount = bp.unitCount
         p.unilateral = bp.unilateral
         p.currentLoad = bp.initialLoad
-        p.currentRepTarget = max(10, bp.repMin)
-        p.currentRIR = 1.5
+        p.currentRepTarget = 12
+        p.currentRIR = 1
         p.blockStartLoad = bp.initialLoad
         p.day = day
         context.insert(p)
