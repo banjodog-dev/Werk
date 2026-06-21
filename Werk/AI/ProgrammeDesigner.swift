@@ -143,7 +143,7 @@ struct ProgrammeDesigner {
         guard days.count >= max(1, input.daysPerWeek - 1) else { return nil }
         let split = SplitType(rawValue: design.split) ?? SplitLibrary.days(for: input.daysPerWeek, experience: input.experience).0
         return ProgrammeBlueprint(
-            title: design.title.isEmpty ? "\(input.goal.display) Programme" : design.title,
+            title: design.title.isEmpty ? "\(input.goal.display) \(String(localized: "Programme"))" : design.title,
             goal: input.goal,
             split: split,
             totalWeeks: 12,

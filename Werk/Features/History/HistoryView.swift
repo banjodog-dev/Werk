@@ -6,7 +6,10 @@ import Charts
 struct HistoryView: View {
     let programme: Programme
     @Environment(\.modelContext) private var context
+    @AppStorage(displayUnitsDefaultsKey) private var displayOverrideRaw = DisplayUnitsPreference.follow.rawValue
     @Query private var sessions: [WorkoutSession]
+
+    private var displayUnits: Units { resolvedDisplayUnits(programme.units, override: displayOverrideRaw) }
     @State private var sessionToDelete: WorkoutSession?
     @State private var expanded: Set<PersistentIdentifier> = []
     @State private var expandedLifts: Set<String> = []
@@ -113,13 +116,13 @@ struct HistoryView: View {
                         .font(.caption2).foregroundStyle(Theme.secondaryText)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(trend.exercise).font(.subheadline.weight(.medium)).foregroundStyle(.white)
-                        Text("est. 1RM \(Format.load(latest, units: programme.units))")
+                        Text("est. 1RM \(Format.load(latest, units: programme.units, display: displayUnits))")
                             .font(.caption).foregroundStyle(Theme.secondaryText)
                     }
                     Spacer()
                     if trend.points.count > 1 && abs(delta) >= 0.5 {
                         let up = delta > 0
-                        Label("\(up ? "+" : "−")\(Format.load(abs(delta), units: programme.units))",
+                        Label("\(up ? "+" : "−")\(Format.load(abs(delta), units: programme.units, display: displayUnits))",
                               systemImage: up ? "arrow.up.right" : "arrow.down.right")
                             .font(.caption.weight(.medium))
                             .foregroundStyle(up ? AnyShapeStyle(Theme.accent) : AnyShapeStyle(.orange))
@@ -138,7 +141,7 @@ struct HistoryView: View {
                         .foregroundStyle(Theme.accentGradient)
                 }
                 .frame(height: 150)
-                .chartYAxisLabel("est. 1RM (\(programme.units.display.lowercased()))")
+                .chartYAxisLabel("est. 1RM (\(displayUnits.display.lowercased()))")
                 .padding(.top, 12)
             }
         }
@@ -215,7 +218,7 @@ struct HistoryView: View {
     }
 
     private func setText(_ log: SetLog) -> String {
-        let w = Format.load(log.actualLoad, units: programme.units, mode: log.loadMode)
+        let w = Format.load(log.actualLoad, units: programme.units, display: displayUnits, mode: log.loadMode)
         let mark = log.completed ? "" : "·"   // tiny marker for an unticked set
         return "\(mark)\(w)×\(log.actualReps)"
     }

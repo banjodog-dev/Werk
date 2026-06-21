@@ -8,6 +8,7 @@ struct TodayView: View {
     let programme: Programme
     @Environment(\.modelContext) private var context
     @Query private var profiles: [TrainingProfile]
+    @AppStorage(displayUnitsDefaultsKey) private var displayOverrideRaw = DisplayUnitsPreference.follow.rawValue
     @State private var session: WorkoutSession?
     @State private var reloadToken = 0
     @State private var selectedDayIndex: Int?       // nil ⇒ follow the recommended next day
@@ -85,6 +86,8 @@ struct TodayView: View {
                 if let session {
                     ToolbarItem(placement: .topBarTrailing) {
                         Menu {
+                            unitToggle
+                            Divider()
                             if session.isTravel {
                                 // A travel session isn't a programmed slot to skip past — you just
                                 // discard it and drop back to your real workout.
@@ -144,6 +147,23 @@ struct TodayView: View {
             sessionMinutes: 60, units: programme.units, bodyweight: 80,
             equipment: Set(Equipment.allCases), injuries: "", likes: "", dislikes: "")
     }
+
+    private var displayUnits: Units { resolvedDisplayUnits(programme.units, override: displayOverrideRaw) }
+
+    /// Flips the displayed weights between the programme's own unit and the other one — for training
+    /// against a foreign gym's plates (e.g. lb while travelling in the US) without converting any
+    /// stored data. Plate-aware: shown loads snap to loadable plates in the chosen unit.
+    @ViewBuilder private var unitToggle: some View {
+        let alt: Units = programme.units == .kg ? .lb : .kg
+        let showingAlt = displayUnits == alt
+        Button {
+            displayOverrideRaw = showingAlt ? DisplayUnitsPreference.follow.rawValue : alt.rawValue
+        } label: {
+            Label(showingAlt ? "Show weights in \(programme.units.display)"
+                             : "Show weights in \(alt.display)",
+                  systemImage: "scalemass")
+        }
+    }
 }
 
 // MARK: - Scrollable session content
@@ -159,6 +179,7 @@ private struct SessionScroll: View {
 
     @Environment(\.modelContext) private var context
     @Query private var profiles: [TrainingProfile]
+    @AppStorage(displayUnitsDefaultsKey) private var displayOverrideRaw = DisplayUnitsPreference.follow.rawValue
     @StateObject private var timer = RestTimer()
     @State private var swapTarget: ExercisePrescription?
     @State private var showAddExercise = false
@@ -177,6 +198,7 @@ private struct SessionScroll: View {
         orders.compactMap { prescriptionsByOrder[$0] }.map { ($0.exerciseName, $0.primaryMuscle, $0.role) }
     }
     private var equipment: Set<Equipment> { profiles.first?.equipment ?? Set(Equipment.allCases) }
+    private var displayUnits: Units { resolvedDisplayUnits(programme.units, override: displayOverrideRaw) }
     private var trainingInput: TrainingInput {
         profiles.first?.input ?? TrainingInput(
             goal: programme.goal, experience: .intermediate, daysPerWeek: programme.daysPerWeek,
@@ -197,11 +219,19 @@ private struct SessionScroll: View {
                         .padding(.horizontal, 4)
                 }
 
+                if displayUnits != programme.units {
+                    Label("Showing weights in \(displayUnits.display), rounded to the nearest plate. Your programme still tracks in \(programme.units.display).",
+                          systemImage: "scalemass")
+                        .font(.caption).foregroundStyle(Theme.accent)
+                        .padding(.horizontal, 4)
+                }
+
                 ForEach(orders, id: \.self) { order in
                     if let p = prescriptionsByOrder[order] {
                         ExerciseCard(prescription: p,
                                      logs: session.sortedLogs.filter { $0.order == order },
                                      units: programme.units,
+                                     displayUnits: displayUnits,
                                      isActive: session.startedAt != nil,
                                      onSwap: { swapTarget = p },
                                      onSetCompleted: { startsRest in
@@ -456,6 +486,7 @@ private struct ExerciseCard: View {
     let prescription: ExercisePrescription
     let logs: [SetLog]
     let units: Units
+    let displayUnits: Units
     let isActive: Bool
     let onSwap: () -> Void
     let onSetCompleted: (Bool) -> Void
@@ -489,7 +520,8 @@ private struct ExerciseCard: View {
                 Keyline().padding(.bottom, 2)
                 ForEach(Array(logs.enumerated()), id: \.element.id) { index, log in
                     if index > 0 { Rectangle().fill(Theme.cardStroke).frame(height: 1) }
-                    SetRow(log: log, units: units, isActive: isActive,
+                    SetRow(log: log, units: units, displayUnits: displayUnits,
+                           loadIncrement: prescription.loadIncrement, isActive: isActive,
                            onCompletedWorkingSet: onSetCompleted, onUncompleted: onSetUncompleted,
                            onLoadEdited: { propagateLoad(from: log) },
                            onRepsEdited: { propagateReps(from: log) })
@@ -555,11 +587,22 @@ private struct RIRHeaderLabel: View {
 private struct SetRow: View {
     @Bindable var log: SetLog
     let units: Units
+    let displayUnits: Units
+    let loadIncrement: Double
     let isActive: Bool
     let onCompletedWorkingSet: (Bool) -> Void
     let onUncompleted: () -> Void
     var onLoadEdited: () -> Void = {}
     var onRepsEdited: () -> Void = {}
+
+    private var conv: UnitConvert { UnitConvert(stored: units, display: displayUnits) }
+
+    /// The editable weight, shown in the display unit (plate-rounded) but stored in the programme's
+    /// own unit — so logging in lb while travelling never rewrites the underlying kg data.
+    private var loadField: Binding<Double> {
+        Binding(get: { conv.displayLoad(log.actualLoad, increment: loadIncrement) },
+                set: { log.actualLoad = conv.storeLoad($0, increment: loadIncrement) })
+    }
 
     var body: some View {
         HStack(spacing: 8) {
@@ -584,17 +627,17 @@ private struct SetRow: View {
                         if let sign = loadSign {
                             Text(sign).font(.title3.weight(.medium)).foregroundStyle(Theme.secondaryText)
                         }
-                        TextField("", value: $log.actualLoad, format: .number)
+                        TextField("", value: loadField, format: .number)
                             .keyboardType(.decimalPad).multilineTextAlignment(.trailing)
                             .font(.title3.weight(.medium)).foregroundStyle(.white).frame(width: 52)
-                        Text(log.unitCount > 1 ? "ea" : units.display.lowercased())
+                        Text(log.unitCount > 1 ? "ea" : displayUnits.display.lowercased())
                             .font(.caption).foregroundStyle(Theme.secondaryText)
                     } else {
                         Text("BW").font(.subheadline).foregroundStyle(Theme.secondaryText)
                     }
                 }
                 if log.unitCount > 1 && log.actualLoad > 0 {
-                    Text("\(Format.load(log.actualLoad * Double(log.unitCount), units: units)) total")
+                    Text("\(Format.load(log.actualLoad * Double(log.unitCount), units: units, display: displayUnits, increment: loadIncrement)) total")
                         .font(.caption2).foregroundStyle(Theme.secondaryText)
                 }
             }
@@ -710,7 +753,10 @@ private struct RestTimerBar: View {
 /// Post-workout recap: what you logged, and what each lift will do next time.
 private struct SessionSummaryView: View {
     let summary: WorkoutService.SessionSummary
+    @AppStorage(displayUnitsDefaultsKey) private var displayOverrideRaw = DisplayUnitsPreference.follow.rawValue
     @Environment(\.dismiss) private var dismiss
+
+    private var displayUnits: Units { resolvedDisplayUnits(summary.units, override: displayOverrideRaw) }
 
     var body: some View {
         NavigationStack {
@@ -719,7 +765,7 @@ private struct SessionSummaryView: View {
                     HStack(spacing: 18) {
                         stat("\(summary.setsCompleted)/\(summary.totalSets)", "sets")
                         stat(Format.duration(summary.durationSeconds), "time")
-                        stat(volumeText, summary.units.display.lowercased())
+                        stat(volumeText, displayUnits.display.lowercased())
                     }
                     .padding(.top, 6)
 
@@ -730,14 +776,14 @@ private struct SessionSummaryView: View {
                                 Text(lift.name).font(.subheadline.weight(.medium)).foregroundStyle(.white)
                                 HStack(spacing: 8) {
                                     // What you actually logged this session.
-                                    Text("You: \(lift.bestReps > 0 ? "\(Format.load(lift.bestLoad, units: summary.units, mode: lift.loadMode)) × \(lift.bestReps)" : "—")")
+                                    Text("You: \(lift.bestReps > 0 ? "\(Format.load(lift.bestLoad, units: summary.units, display: displayUnits, mode: lift.loadMode)) × \(lift.bestReps)" : "—")")
                                         .font(.caption.monospaced()).foregroundStyle(.white)
                                     Spacer(minLength: 8)
                                     // What's programmed for next time (green if it went up).
                                     if lift.progressed {
                                         Image(systemName: "arrow.up.right").font(.caption2).foregroundStyle(Theme.accent)
                                     }
-                                    Text("Next: \(Format.load(lift.nextLoad, units: summary.units, mode: lift.loadMode)) × \(lift.nextRepTarget)")
+                                    Text("Next: \(Format.load(lift.nextLoad, units: summary.units, display: displayUnits, mode: lift.loadMode)) × \(lift.nextRepTarget)")
                                         .font(.caption.monospaced())
                                         .foregroundStyle(lift.progressed ? AnyShapeStyle(Theme.accentGradient) : AnyShapeStyle(Theme.secondaryText))
                                 }
@@ -764,7 +810,7 @@ private struct SessionSummaryView: View {
     }
 
     private var volumeText: String {
-        let v = summary.totalVolume
+        let v = UnitConvert(stored: summary.units, display: displayUnits).toDisplay(summary.totalVolume)
         return v >= 1000 ? String(format: "%.1fk", v / 1000) : String(format: "%.0f", v)
     }
 

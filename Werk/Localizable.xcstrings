@@ -1,0 +1,226 @@
+{
+  "sourceLanguage": "en",
+  "version": "1.0",
+  "strings": {
+    "Active programme": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Active program"
+          }
+        }
+      }
+    },
+    "Add an Anthropic key to enable AI-designed programmes. Without one, Werk uses the built-in best-practice template.": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Add an Anthropic key to enable AI-designed programs. Without one, Werk uses the built-in best-practice template."
+          }
+        }
+      }
+    },
+    "Builds a fresh split from your saved profile and replaces the current programme and its logs. Use this to confirm AI design is working — the result shows whether Claude or the built-in template was used.": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Builds a fresh split from your saved profile and replaces the current program and its logs. Use this to confirm AI design is working — the result shows whether Claude or the built-in template was used."
+          }
+        }
+      }
+    },
+    "Claude fits it a rep/load scheme that matches your programme.": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Claude fits it a rep/load scheme that matches your program."
+          }
+        }
+      }
+    },
+    "Claude will classify it and fit a rep/load scheme to your programme.": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Claude will classify it and fit a rep/load scheme to your program."
+          }
+        }
+      }
+    },
+    "Delete the current programme and start over?": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delete the current program and start over?"
+          }
+        }
+      }
+    },
+    "Designing your programme…": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Designing your program…"
+          }
+        }
+      }
+    },
+    "Edit programme": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Edit program"
+          }
+        }
+      }
+    },
+    "Generate 12-week programme": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Generate 12-week program"
+          }
+        }
+      }
+    },
+    "It won't be logged and these lifts won't progress, but the programme moves on to the next session.": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "It won't be logged and these lifts won't progress, but the program moves on to the next session."
+          }
+        }
+      }
+    },
+    "Programme": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Program"
+          }
+        }
+      }
+    },
+    "Programme complete": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Program complete"
+          }
+        }
+      }
+    },
+    "Regenerate programme with AI?": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Regenerate program with AI?"
+          }
+        }
+      }
+    },
+    "Replaces it in the programme — progression continues on the new lift.": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Replaces it in the program — progression continues on the new lift."
+          }
+        }
+      }
+    },
+    "Save your programme + logs to a file, or restore one. iCloud also backs you up automatically across reinstalls.": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save your program + logs to a file, or restore one. iCloud also backs you up automatically across reinstalls."
+          }
+        }
+      }
+    },
+    "Showing weights in %@, rounded to the nearest plate. Your programme still tracks in %@.": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Showing weights in %@, rounded to the nearest plate. Your program still tracks in %@."
+          }
+        }
+      }
+    },
+    "Start a new programme": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Start a new program"
+          }
+        }
+      }
+    },
+    "Swaps just today's workout. Your programme keeps the original exercise.": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Swaps just today's workout. Your program keeps the original exercise."
+          }
+        }
+      }
+    },
+    "This replaces your current programme and all logs with the backup's contents.": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This replaces your current program and all logs with the backup's contents."
+          }
+        }
+      }
+    },
+    "Travel session — logged for credit, but it won't change your loads. Your programme resumes where it left off.": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Travel session — logged for credit, but it won't change your loads. Your program resumes where it left off."
+          }
+        }
+      }
+    },
+    "Used only to design programmes. Stored locally; never leaves your device except to call api.anthropic.com.": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Used only to design programs. Stored locally; never leaves your device except to call api.anthropic.com."
+          }
+        }
+      }
+    },
+    "You've logged every session. Add or regenerate a programme in Settings.": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "You've logged every session. Add or regenerate a program in Settings."
+          }
+        }
+      }
+    }
+  }
+}

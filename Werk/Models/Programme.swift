@@ -29,7 +29,7 @@ enum DesignSource: String {
 @Model
 final class Programme {
     var uuid: String = UUID().uuidString
-    var title: String = "Programme"
+    var title: String = String(localized: "Programme")   // localised at creation (e.g. "Program" in en-US)
     var goalRaw: String = Goal.hypertrophy.rawValue
     var splitTypeRaw: String = SplitType.upperLower.rawValue
     var totalWeeks: Int = 12

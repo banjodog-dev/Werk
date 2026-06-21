@@ -5,7 +5,10 @@ import SwiftData
 /// with their current working state.
 struct ProgrammeView: View {
     let programme: Programme
+    @AppStorage(displayUnitsDefaultsKey) private var displayOverrideRaw = DisplayUnitsPreference.follow.rawValue
     @State private var showEdit = false
+
+    private var displayUnits: Units { resolvedDisplayUnits(programme.units, override: displayOverrideRaw) }
 
     var body: some View {
         WerkScreen(title: "Programme") {
@@ -47,7 +50,7 @@ struct ProgrammeView: View {
             HStack {
                 Text(p.exerciseName).font(.subheadline.weight(.medium)).foregroundStyle(.white)
                 Spacer()
-                Text(Format.load(p.currentLoad, units: programme.units, mode: p.loadMode))
+                Text(Format.load(p.currentLoad, units: programme.units, display: displayUnits, increment: p.loadIncrement, mode: p.loadMode))
                     .font(.subheadline.monospaced()).foregroundStyle(Theme.accentGradient)
             }
             HStack(spacing: 6) {

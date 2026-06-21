@@ -4,7 +4,7 @@ import SwiftUI
 /// a serif title, and scrollable content. Used by the Programme / Progress / Settings tabs so
 /// they match the Today screen's chrome exactly.
 struct WerkScreen<Content: View, Trailing: View>: View {
-    let title: String
+    let title: LocalizedStringKey
     @ViewBuilder var content: Content
     @ViewBuilder var trailing: Trailing
 
@@ -28,7 +28,7 @@ struct WerkScreen<Content: View, Trailing: View>: View {
 }
 
 extension WerkScreen where Trailing == EmptyView {
-    init(title: String, @ViewBuilder content: () -> Content) {
+    init(title: LocalizedStringKey, @ViewBuilder content: () -> Content) {
         self.title = title
         self.content = content()
         self.trailing = EmptyView()
@@ -37,13 +37,14 @@ extension WerkScreen where Trailing == EmptyView {
 
 /// A titled dark card section (small tracked caption header + a card of content).
 struct CardSection<Content: View>: View {
-    var title: String? = nil
+    var title: LocalizedStringKey? = nil
     @ViewBuilder var content: Content
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             if let title {
-                Text(title.uppercased()).font(.caption).tracking(1.5).foregroundStyle(Theme.secondaryText)
+                // .textCase uppercases the *localised* string, so titles still localise (e.g. en-US).
+                Text(title).textCase(.uppercase).font(.caption).tracking(1.5).foregroundStyle(Theme.secondaryText)
             }
             VStack(alignment: .leading, spacing: 12) { content }
                 .frame(maxWidth: .infinity, alignment: .leading)

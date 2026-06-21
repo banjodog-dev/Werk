@@ -9,7 +9,7 @@ struct OnboardingView: View {
     @State private var experience: Experience = .intermediate
     @State private var daysPerWeek = 4
     @State private var sessionMinutes = 60
-    @State private var units: Units = .kg
+    @State private var units: Units = .regionalDefault
     @State private var bodyweight = 80.0
     @State private var sex: BiologicalSex = .male
     @State private var equipment: Set<Equipment> = [.barbell, .dumbbell, .machine, .cable, .pullupBar]
