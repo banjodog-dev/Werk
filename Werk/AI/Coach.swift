@@ -4,8 +4,12 @@ import Foundation
 /// to Claude: the full designed programme plus the inputs that shaped it. Kept in one place so the
 /// assistant and the explainer always describe the athlete identically.
 enum CoachContext {
-    static func describe(programme: Programme, profile: TrainingProfile?) -> String {
+    static func describe(programme: Programme, profile: TrainingProfile?, currentSession: WorkoutSession? = nil) -> String {
         var lines: [String] = []
+        if let session = currentSession {
+            lines.append(currentSessionLine(session))
+            lines.append("")
+        }
         lines.append("PROGRAMME: \"\(programme.title)\"")
         lines.append("- Goal: \(programme.goal.display)")
         lines.append("- Split: \(programme.splitType.display), \(programme.daysPerWeek) days/week")
@@ -35,6 +39,25 @@ enum CoachContext {
             }
         }
         return lines.joined(separator: "\n")
+    }
+
+    /// One-line summary of the session the athlete is looking at right now, so the coach answers
+    /// "warm-up?", "stretches?", "these exercises" for THIS day rather than the whole programme.
+    static func currentSessionLine(_ session: WorkoutSession) -> String {
+        let kind = session.isTravel ? "travel/maintenance session" : "week \(session.week) session"
+        let names = workingExerciseNames(session)
+        let list = names.isEmpty ? "(exercises not loaded yet)" : names.joined(separator: ", ")
+        return "TODAY'S SESSION (what the athlete is doing now): \(session.dayName) — \(kind). Exercises: \(list)."
+    }
+
+    /// Unique non-warmup exercise names in session order.
+    static func workingExerciseNames(_ session: WorkoutSession) -> [String] {
+        var names: [String] = []
+        var seen = Set<Int>()
+        for log in session.sortedLogs where !log.isWarmup {
+            if seen.insert(log.order).inserted { names.append(log.exerciseName) }
+        }
+        return names
     }
 }
 
@@ -106,9 +129,13 @@ final class WorkoutCoach: ObservableObject {
     @Published private(set) var messages: [Message] = []
     @Published private(set) var thinking = false
 
+    /// Example prompts shown before the first message — tailored to today's actual exercises.
+    let starters: [String]
+
     private let system: String
 
-    init(programme: Programme, profile: TrainingProfile?) {
+    init(programme: Programme, profile: TrainingProfile?, session: WorkoutSession? = nil) {
+        self.starters = Self.starters(for: session, programme: programme)
         self.system = """
         You are the athlete's personal strength & hypertrophy coach, available during their workout. \
         Answer their questions clearly and concisely (a few sentences unless they ask for more). You \
@@ -117,8 +144,29 @@ final class WorkoutCoach: ObservableObject {
         swaps or stretches). If asked about something medical or an injury, give general guidance and \
         suggest seeing a professional. Be encouraging and practical.
 
-        \(CoachContext.describe(programme: programme, profile: profile))
+        The athlete is partway through TODAY'S SESSION (shown below). Treat "today", "this workout", \
+        "these exercises", warm-ups and cool-downs as referring to THAT session specifically — answer \
+        for it directly with its actual exercises. Don't list other days or ask which day they're \
+        doing unless they explicitly ask about a different day.
+
+        \(CoachContext.describe(programme: programme, profile: profile, currentSession: session))
         """
+    }
+
+    /// Build example questions from today's session so they reference real exercises on screen.
+    private static func starters(for session: WorkoutSession?, programme: Programme) -> [String] {
+        guard let session else {
+            return ["What's a good warm-up for today?",
+                    "Cool-down stretches after this?",
+                    "Why these exercises for me?"]
+        }
+        let names = CoachContext.workingExerciseNames(session)
+        var out: [String] = []
+        if let first = names.first { out.append("How do I do a \(first)?") }
+        out.append("Warm-up for \(session.dayName)?")
+        if names.count >= 2 { out.append("Why \(names[0]) and \(names[1]) together?") }
+        out.append("Cool-down stretches after this session?")
+        return Array(out.prefix(3))
     }
 
     func send(_ text: String) {

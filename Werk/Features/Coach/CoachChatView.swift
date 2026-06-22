@@ -9,14 +9,8 @@ struct CoachChatView: View {
     @State private var draft = ""
     @FocusState private var inputFocused: Bool
 
-    private let starters = [
-        "What's a Pendlay row?",
-        "Why these exercises for me?",
-        "Stretches for after this workout?"
-    ]
-
-    init(programme: Programme, profile: TrainingProfile?) {
-        _coach = StateObject(wrappedValue: WorkoutCoach(programme: programme, profile: profile))
+    init(programme: Programme, profile: TrainingProfile?, session: WorkoutSession?) {
+        _coach = StateObject(wrappedValue: WorkoutCoach(programme: programme, profile: profile, session: session))
     }
 
     var body: some View {
@@ -65,7 +59,7 @@ struct CoachChatView: View {
             Text("I know your full programme and the inputs behind it. Ask about a movement, why something's in your plan, or what to do before/after.")
                 .font(.subheadline).foregroundStyle(Theme.secondaryText)
             VStack(alignment: .leading, spacing: 8) {
-                ForEach(starters, id: \.self) { s in
+                ForEach(coach.starters, id: \.self) { s in
                     Button { send(s) } label: {
                         Text(s).font(.subheadline)
                             .padding(.horizontal, 12).padding(.vertical, 9)

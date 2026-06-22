@@ -341,7 +341,7 @@ private struct SessionScroll: View {
         }
         .overlay(alignment: .bottomTrailing) { coachButton }
         .sheet(isPresented: $showCoach) {
-            CoachChatView(programme: programme, profile: profiles.first)
+            CoachChatView(programme: programme, profile: profiles.first, session: session)
         }
     }
 
@@ -497,8 +497,23 @@ private struct SessionScroll: View {
 
     private func dayDetail(_ day: WorkoutService.DaySchedule) -> String {
         if day.dayIndex == plan.recommendedDayIndex && !day.resolvedThisWeek { return "Recommended" }
-        if let last = day.lastCompleted { return "Last: \(last.formatted(.relative(presentation: .named)))" }
+        if let last = day.lastCompleted { return "Last: \(Self.relativeDay(last))" }
         return "Not yet trained"
+    }
+
+    /// Calendar-day-accurate "today / yesterday / N days ago" relative to the real current date.
+    /// `.relative(.named)` measures elapsed time, so a session done this morning could round to
+    /// "yesterday" or show "5 hours ago" — this compares whole days so it always reads "today".
+    static func relativeDay(_ date: Date) -> String {
+        let cal = Calendar.current
+        let days = cal.dateComponents([.day], from: cal.startOfDay(for: date), to: cal.startOfDay(for: .now)).day ?? 0
+        switch days {
+        case ..<0: return date.formatted(date: .abbreviated, time: .omitted)   // future (shouldn't happen)
+        case 0:    return "today"
+        case 1:    return "yesterday"
+        case 2...6: return "\(days) days ago"
+        default:   return date.formatted(date: .abbreviated, time: .omitted)
+        }
     }
 }
 
