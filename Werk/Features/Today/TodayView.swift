@@ -187,6 +187,17 @@ private struct SessionScroll: View {
     @State private var showTravel = false
     @State private var keyboardUp = false
     @State private var daysExpanded = false
+    @State private var showCoach = false
+    @State private var continuationCue: String?      // "drop set" / "myo-reps" / "rest-pause" cue to show now
+
+    /// Surface a "go straight into the next set" cue with an attention-grabbing haptic.
+    private func showContinuationCue(_ cue: String) {
+        timer.skip()                 // ensure no rest bar competes
+        continuationCue = cue
+        #if canImport(UIKit)
+        UINotificationFeedbackGenerator().notificationOccurred(.warning)
+        #endif
+    }
 
     private var prescriptionsByOrder: [Int: ExercisePrescription] {
         guard let day = programme.sortedDays.first(where: { $0.dayIndex == session.dayIndex }) else { return [:] }
@@ -239,12 +250,14 @@ private struct SessionScroll: View {
                                          // Drop / myo / rest-pause sets continue with little or no
                                          // rest, so they don't kick off the full rest timer.
                                          if startsRest {
+                                             continuationCue = nil   // a real rest replaces any cue
                                              timer.start(seconds: p.restSeconds, exerciseName: p.exerciseName)
                                          } else {
                                              timer.skip()
                                          }
                                      },
-                                     onSetUncompleted: { timer.skip() })
+                                     onSetUncompleted: { timer.skip() },
+                                     onContinuationNext: { cue in showContinuationCue(cue) })
                     }
                 }
 
@@ -281,8 +294,19 @@ private struct SessionScroll: View {
             Text("Your logged sets are saved and your lifts progress to next time. Unticked sets won't count.")
         }
         .safeAreaInset(edge: .bottom) {
-            // Hide the rest bar while editing so it doesn't collide with the keyboard's Done bar.
-            if timer.isActive && !keyboardUp { RestTimerBar(timer: timer) }
+            // Hide these while editing so they don't collide with the keyboard's Done bar.
+            if !keyboardUp {
+                if timer.isActive {
+                    RestTimerBar(timer: timer)
+                } else if let cue = continuationCue {
+                    ContinuationCueBar(label: cue) { continuationCue = nil }
+                        .task(id: cue) {
+                            // Auto-dismiss after a few seconds so it doesn't linger into the next set.
+                            try? await Task.sleep(for: .seconds(6))
+                            if continuationCue == cue { continuationCue = nil }
+                        }
+                }
+            }
         }
         #if canImport(UIKit)
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in keyboardUp = true }
@@ -314,6 +338,31 @@ private struct SessionScroll: View {
                             defaultEquipment: equipment,
                             defaultMinutes: trainingInput.sessionMinutes,
                             onGenerate: onTravel)
+        }
+        .overlay(alignment: .bottomTrailing) { coachButton }
+        .sheet(isPresented: $showCoach) {
+            CoachChatView(programme: programme, profile: profiles.first)
+        }
+    }
+
+    /// Persistent "ask your coach" button, floating over the workout. Lifts above the rest/cue bar
+    /// when one is showing, and hides while the keyboard is up so it never covers the number pad.
+    @ViewBuilder private var coachButton: some View {
+        let barShowing = (timer.isActive || continuationCue != nil)
+        if !keyboardUp {
+            Button { showCoach = true } label: {
+                Image(systemName: "sparkles")
+                    .font(.title3.weight(.semibold))
+                    .foregroundStyle(Theme.background)
+                    .frame(width: 52, height: 52)
+                    .background(Theme.accentGradient, in: Circle())
+                    .shadow(color: .black.opacity(0.35), radius: 8, y: 3)
+            }
+            .buttonStyle(.plain)
+            .padding(.trailing, 20)
+            .padding(.bottom, barShowing ? 104 : 28)
+            .animation(.easeInOut(duration: 0.2), value: barShowing)
+            .accessibilityLabel("Ask your coach")
         }
     }
 
@@ -491,9 +540,27 @@ private struct ExerciseCard: View {
     let onSwap: () -> Void
     let onSetCompleted: (Bool) -> Void
     let onSetUncompleted: () -> Void
+    /// Fired when the set just completed is immediately followed by a no-rest continuation set
+    /// (a weight-strip drop, myo-reps or rest-pause) — passes a short label for the cue.
+    var onContinuationNext: (String) -> Void = { _ in }
 
     private var displayName: String {
         logs.first(where: { !$0.isWarmup })?.exerciseName ?? prescription.exerciseName
+    }
+
+    /// If the working set right after `log` is a no-rest continuation the lifter should move
+    /// straight into, return its short label; otherwise nil.
+    private func continuationAfter(_ log: SetLog) -> String? {
+        let working = logs.filter { !$0.isWarmup }.sorted { $0.setIndex < $1.setIndex }
+        guard let i = working.firstIndex(where: { $0.id == log.id }), i + 1 < working.count else { return nil }
+        let next = working[i + 1]
+        guard !next.completed else { return nil }
+        switch next.specialSet {
+        case .myoReps: return "myo-reps"
+        case .restPause: return "rest-pause"
+        case .dropSet where !next.countsForProgression: return "drop set"
+        default: return nil
+        }
     }
 
     var body: some View {
@@ -522,7 +589,11 @@ private struct ExerciseCard: View {
                     if index > 0 { Rectangle().fill(Theme.cardStroke).frame(height: 1) }
                     SetRow(log: log, units: units, displayUnits: displayUnits,
                            loadIncrement: prescription.loadIncrement, isActive: isActive,
-                           onCompletedWorkingSet: onSetCompleted, onUncompleted: onSetUncompleted,
+                           onCompletedWorkingSet: { startsRest in
+                               onSetCompleted(startsRest)
+                               if let cue = continuationAfter(log) { onContinuationNext(cue) }
+                           },
+                           onUncompleted: onSetUncompleted,
                            onLoadEdited: { propagateLoad(from: log) },
                            onRepsEdited: { propagateReps(from: log) })
                 }
@@ -577,8 +648,9 @@ private struct RIRHeaderLabel: View {
                 .font(.footnote)
                 .foregroundStyle(.primary)
                 .multilineTextAlignment(.leading)
+                .frame(width: 240, alignment: .leading)        // constrain width first…
+                .fixedSize(horizontal: false, vertical: true)  // …then let it grow to fit every line
                 .padding()
-                .frame(maxWidth: 260)
                 .presentationCompactAdaptation(.popover)
         }
     }
@@ -745,6 +817,45 @@ private struct RestTimerBar: View {
         .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Theme.cardStroke))
         .padding(.horizontal, 16)
         .padding(.bottom, 6)
+    }
+}
+
+/// Bottom banner that appears instead of the rest timer when the next set is a no-rest continuation
+/// (drop / myo-reps / rest-pause) — a loud visual reminder to keep going rather than wait for a timer.
+private struct ContinuationCueBar: View {
+    let label: String          // "drop set" / "myo-reps" / "rest-pause"
+    let onDismiss: () -> Void
+
+    private var headline: String {
+        switch label {
+        case "drop set":   return "Drop set next — strip weight & go!"
+        case "myo-reps":   return "Myo-reps next — short breaths, keep going!"
+        case "rest-pause": return "Rest-pause next — brief pause, then go!"
+        default:           return "Keep going — no rest!"
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "arrow.down.circle.fill")
+                .font(.title2).foregroundStyle(.orange)
+                .symbolEffect(.bounce, options: .repeat(2))
+            VStack(alignment: .leading, spacing: 1) {
+                Text("NO REST").font(.caption2.bold()).tracking(1.5).foregroundStyle(.orange)
+                Text(headline).font(.subheadline.weight(.semibold)).foregroundStyle(.white)
+            }
+            Spacer()
+            Button { onDismiss() } label: {
+                Image(systemName: "xmark.circle.fill").font(.title3).foregroundStyle(Theme.secondaryText)
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(14)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16))
+        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(.orange.opacity(0.6), lineWidth: 1.5))
+        .padding(.horizontal, 16)
+        .padding(.bottom, 6)
+        .transition(.move(edge: .bottom).combined(with: .opacity))
     }
 }
 

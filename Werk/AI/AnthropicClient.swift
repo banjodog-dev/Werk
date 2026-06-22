@@ -64,18 +64,52 @@ struct AnthropicClient {
         }
     }
 
-    /// Build the request for the active endpoint. The proxy speaks the same Messages JSON, so the
-    /// body is identical — only the URL and auth header differ (the proxy injects the real key and
-    /// `anthropic-version` server-side).
-    private func makeRequest(system: String, userPrompt: String, tool: ToolSpec) throws -> URLRequest {
+    /// Call the API for a free-text reply (no forced tool), with optional multi-turn history.
+    /// Used by the in-workout coach chat and the programme-explanation summary.
+    func reply(system: String, messages: [ChatTurn], maxTokens: Int = 1024) async throws -> String {
         let body: [String: Any] = [
+            "model": model,
+            "max_tokens": maxTokens,
+            "system": system,
+            "messages": messages.map { ["role": $0.role, "content": $0.content] }
+        ]
+        let request = try makeRequest(body: body)
+
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse else {
+            throw ClientError.decoding("No HTTP response")
+        }
+        guard (200..<300).contains(http.statusCode) else {
+            throw ClientError.http(http.statusCode, String(data: data, encoding: .utf8) ?? "")
+        }
+        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let content = root["content"] as? [[String: Any]] else {
+            throw ClientError.decoding("Malformed response envelope")
+        }
+        let text = content
+            .filter { $0["type"] as? String == "text" }
+            .compactMap { $0["text"] as? String }
+            .joined()
+        guard !text.isEmpty else { throw ClientError.decoding("Empty response") }
+        return text
+    }
+
+    /// Build the tool-forcing request (single-shot structured output).
+    private func makeRequest(system: String, userPrompt: String, tool: ToolSpec) throws -> URLRequest {
+        try makeRequest(body: [
             "model": model,
             "max_tokens": 8000,
             "system": system,
             "tools": [tool.json],
             "tool_choice": ["type": "tool", "name": tool.name],
             "messages": [["role": "user", "content": userPrompt]]
-        ]
+        ])
+    }
+
+    /// Wrap a Messages-API JSON body for the active endpoint. The proxy speaks the same JSON, so the
+    /// body is identical — only the URL and auth header differ (the proxy injects the real key and
+    /// `anthropic-version` server-side).
+    private func makeRequest(body: [String: Any]) throws -> URLRequest {
         let bodyData = try JSONSerialization.data(withJSONObject: body)
 
         var request: URLRequest
@@ -95,6 +129,12 @@ struct AnthropicClient {
         request.httpBody = bodyData
         return request
     }
+}
+
+/// One turn in a multi-message conversation. `role` is "user" or "assistant".
+struct ChatTurn: Equatable {
+    let role: String
+    let content: String
 }
 
 /// A JSON-schema tool definition for forcing structured output.

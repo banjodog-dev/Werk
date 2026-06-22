@@ -1,6 +1,7 @@
 import Foundation
 import SwiftUI
 import UserNotifications
+import AudioToolbox
 #if canImport(UIKit)
 import UIKit
 #endif
@@ -39,13 +40,17 @@ final class RestTimer: ObservableObject {
         tick()
     }
 
-    func skip() { finish(playHaptic: false) }
+    func skip() { finish(playAlert: false) }
 
     private func startTicker() {
         ticker?.invalidate()
-        ticker = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+        let t = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.tick() }
         }
+        // .common keeps the ticker firing during scroll/touch tracking — in .default mode it would
+        // pause while you interact, which is what made the rest-done alert land seconds late.
+        RunLoop.main.add(t, forMode: .common)
+        ticker = t
     }
 
     private func tick() {
@@ -53,22 +58,25 @@ final class RestTimer: ObservableObject {
         let r = Int(ceil(end.timeIntervalSinceNow))
         if r <= 0 {
             remaining = 0
-            finish(playHaptic: true)
+            finish(playAlert: true)
         } else {
             remaining = r
         }
     }
 
-    private func finish(playHaptic: Bool) {
+    private func finish(playAlert: Bool) {
         ticker?.invalidate(); ticker = nil
         endDate = nil
         isActive = false
+        // The scheduled notification only fires when backgrounded/locked; in the foreground we play
+        // the cue directly the instant the countdown hits zero, so it's exactly on time.
         NotificationManager.cancel(id: notifID)
-        #if canImport(UIKit)
-        if playHaptic {
+        if playAlert {
+            AudioServicesPlaySystemSound(1322)   // short "complete" chime
+            #if canImport(UIKit)
             UINotificationFeedbackGenerator().notificationOccurred(.success)
+            #endif
         }
-        #endif
     }
 
     var progress: Double {
@@ -85,8 +93,7 @@ final class RestTimer: ObservableObject {
 /// Local-notification helpers for the rest timer.
 enum NotificationManager {
     static func requestAuthorization() {
-        // Alert-only: no sound permission, so the rest-done notification never interrupts music.
-        UNUserNotificationCenter.current().requestAuthorization(options: [.alert]) { _, _ in }
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
     }
 
     static func scheduleRestDone(after seconds: Int, exercise: String, id: String) {
@@ -95,9 +102,7 @@ enum NotificationManager {
         let content = UNMutableNotificationContent()
         content.title = "Rest complete"
         content.body = exercise.isEmpty ? "Time for your next set." : "\(exercise) — time for your next set."
-        // Deliberately silent — banner only. An audible cue would duck/pause the user's gym music;
-        // the in-app haptic covers the foreground case.
-        content.sound = nil
+        content.sound = .default   // audible cue for when the phone is locked/backgrounded at the gym
         let trigger = UNTimeIntervalNotificationTrigger(timeInterval: TimeInterval(max(1, seconds)), repeats: false)
         center.add(UNNotificationRequest(identifier: id, content: content, trigger: trigger))
     }

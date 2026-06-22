@@ -52,6 +52,7 @@ final class Programme {
     var designSourceRaw: String = DesignSource.unknown.rawValue
     var designNote: String = ""          // human detail (e.g. the fallback reason)
     var designedAt: Date? = nil          // when the current design was produced
+    var designRationale: String = ""     // cached AI "how this was developed" summary (lazy; see ProgrammeExplainer)
 
     @Relationship(deleteRule: .cascade, inverse: \TrainingDay.programme)
     var days: [TrainingDay]? = []
@@ -75,6 +76,7 @@ final class Programme {
             designSourceRaw = DesignSource.template.rawValue
             designNote = reason
         }
+        designRationale = ""   // invalidate any cached summary; it'll regenerate for the new design
         designedAt = Date()
     }
 }

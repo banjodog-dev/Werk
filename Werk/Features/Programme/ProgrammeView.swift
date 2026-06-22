@@ -7,6 +7,7 @@ struct ProgrammeView: View {
     let programme: Programme
     @AppStorage(displayUnitsDefaultsKey) private var displayOverrideRaw = DisplayUnitsPreference.follow.rawValue
     @State private var showEdit = false
+    @State private var showSummary = false
 
     private var displayUnits: Units { resolvedDisplayUnits(programme.units, override: displayOverrideRaw) }
 
@@ -18,6 +19,24 @@ struct ProgrammeView: View {
                 InfoRow(label: "Length", value: "\(programme.totalWeeks) weeks")
                 InfoRow(label: "Blocks", value: "\(programme.accumulationWeeks) build + 1 deload")
             }
+
+            Button { showSummary = true } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "sparkles")
+                        .font(.subheadline.weight(.bold)).foregroundStyle(Theme.background)
+                        .frame(width: 30, height: 30)
+                        .background(Theme.accentGradient, in: RoundedRectangle(cornerRadius: 8))
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("How this was designed").font(.subheadline.weight(.medium)).foregroundStyle(.white)
+                        Text("A plain-English overview of the logic behind your plan")
+                            .font(.caption).foregroundStyle(Theme.secondaryText)
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.right").font(.caption).foregroundStyle(Theme.secondaryText)
+                }
+                .padding(16).frame(maxWidth: .infinity).werkCard()
+            }
+            .buttonStyle(.plain)
 
             CardSection(title: "Block structure") {
                 BlockTimeline(totalWeeks: programme.totalWeeks, accumulationWeeks: programme.accumulationWeeks)
@@ -43,6 +62,7 @@ struct ProgrammeView: View {
             }
         }
         .sheet(isPresented: $showEdit) { EditProgrammeView(programme: programme) }
+        .sheet(isPresented: $showSummary) { ProgrammeSummaryView(programme: programme) }
     }
 
     private func prescriptionRow(_ p: ExercisePrescription) -> some View {
