@@ -82,8 +82,9 @@ enum ProgrammeExplainer {
         days and experience; weekly frequency and exercise ordering; how their equipment, injuries, \
         likes and dislikes shaped the choices; and how it progresses over the weeks (build blocks → \
         deload, double progression). Be specific to the details given — reference real exercises and \
-        their inputs. Do NOT invent numbers or facts not present below. Use a few short Markdown \
-        sections with bold headers; no preamble, start straight into the explanation.
+        their inputs. Do NOT invent numbers or facts not present below. Structure it as a few short \
+        sections, each introduced by a `##` Markdown heading, with plain prose underneath; no \
+        preamble — start straight into the first heading.
         """
         do {
             let text = try await AnthropicClient(endpoint: endpoint)
