@@ -27,6 +27,7 @@ targets:
         com.apple.developer.healthkit: true
         com.apple.developer.icloud-container-identifiers: ["iCloud.com.banjodog.werk"]
         com.apple.developer.icloud-services: ["CloudKit"]
+        com.apple.developer.usernotifications.time-sensitive: true   # rest-done alert breaks through Focus
     dependencies:
       - target: WerkWidgets   # embeds the widget extension (rest-timer Live Activity)
     settings:

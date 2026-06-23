@@ -17,7 +17,10 @@ enum NotificationManager {
         let content = UNMutableNotificationContent()
         content.title = "Rest complete"
         content.body = exercise.isEmpty ? "Time for your next set." : "\(exercise) — time for your next set."
-        content.sound = .default   // audible cue for when the phone is locked/backgrounded at the gym
+        content.sound = .default
+        // A rest timer is a textbook time-sensitive alert: this breaks through Focus modes and
+        // Scheduled Summary so it actually chimes the moment rest ends, even with the phone locked.
+        content.interruptionLevel = .timeSensitive
         let trigger = UNTimeIntervalNotificationTrigger(timeInterval: TimeInterval(max(1, seconds)), repeats: false)
         center.add(UNNotificationRequest(identifier: id, content: content, trigger: trigger))
     }

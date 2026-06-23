@@ -99,10 +99,13 @@ private struct RestLockScreenView: View {
     }
 }
 
-/// Shared timer-text helper, clamped so an already-elapsed end date can't form an inverted range.
+/// The full rest interval, anchored at the original start (`end − total`). Using a fixed start —
+/// rather than `now` — keeps the progress bar continuous when ±15s shifts the end date, instead of
+/// snapping back to full on every adjustment. total ≥ 1 guarantees a valid (non-inverted) range.
 private func range(_ state: RestActivityAttributes.ContentState) -> ClosedRange<Date> {
     let end = state.endDate
-    return min(Date.now, end)...max(Date.now, end)
+    let start = end.addingTimeInterval(-Double(max(1, state.total)))
+    return start...end
 }
 
 private func countdown(_ state: RestActivityAttributes.ContentState) -> Text {

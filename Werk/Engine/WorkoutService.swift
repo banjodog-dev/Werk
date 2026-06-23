@@ -166,7 +166,12 @@ enum WorkoutService {
     /// Start the overall workout timer for a session (no-op if already started).
     static func start(_ session: WorkoutSession, context: ModelContext) {
         guard session.startedAt == nil else { return }
-        session.startedAt = Date()
+        let now = Date()
+        session.startedAt = now
+        // Stamp the actual training day. `date` defaults to when the session row was first built
+        // (which can be days earlier, when you first opened Today), so History/"last done" would
+        // otherwise show the wrong day. Set it when the workout actually starts.
+        session.date = now
         try? context.save()
     }
 
