@@ -27,6 +27,8 @@ targets:
         com.apple.developer.healthkit: true
         com.apple.developer.icloud-container-identifiers: ["iCloud.com.banjodog.werk"]
         com.apple.developer.icloud-services: ["CloudKit"]
+    dependencies:
+      - target: WerkWidgets   # embeds the widget extension (rest-timer Live Activity)
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.banjodog.werk
@@ -34,6 +36,7 @@ targets:
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
         INFOPLIST_KEY_CFBundleDisplayName: Werk
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        INFOPLIST_KEY_NSSupportsLiveActivities: YES   # lock-screen / Dynamic Island rest timer
         INFOPLIST_KEY_UIUserInterfaceStyle: Dark
         INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait   # portrait only — no landscape
         INFOPLIST_KEY_LSApplicationCategoryType: "public.app-category.healthcare-fitness"
@@ -43,6 +46,29 @@ targets:
         TARGETED_DEVICE_FAMILY: "1"
         SWIFT_EMIT_LOC_STRINGS: YES
         ENABLE_PREVIEWS: YES
+  WerkWidgets:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: WerkWidgets
+      # Shared with the app (Apple's "shared attributes file" pattern — no framework needed).
+      - path: Werk/Live/RestActivityAttributes.swift
+      - path: Werk/Live/RestLiveActivityIntents.swift
+      - path: Werk/Live/RestNotifications.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.banjodog.werk.widgets
+        GENERATE_INFOPLIST_FILE: NO
+        INFOPLIST_KEY_CFBundleDisplayName: Werk
+    info:
+      path: WerkWidgets/Info.plist
+      properties:
+        CFBundleDisplayName: Werk
+        # Must match the app exactly or App Store Connect rejects the archive.
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
   WerkTests:
     type: bundle.unit-test
     platform: iOS

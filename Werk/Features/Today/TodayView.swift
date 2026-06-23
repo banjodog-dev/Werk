@@ -178,6 +178,7 @@ private struct SessionScroll: View {
     let onTravel: (WorkoutService.TravelFocus, Set<Equipment>, Int) -> Void
 
     @Environment(\.modelContext) private var context
+    @Environment(\.scenePhase) private var scenePhase
     @Query private var profiles: [TrainingProfile]
     @AppStorage(displayUnitsDefaultsKey) private var displayOverrideRaw = DisplayUnitsPreference.follow.rawValue
     @StateObject private var timer = RestTimer()
@@ -312,6 +313,8 @@ private struct SessionScroll: View {
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in keyboardUp = true }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in keyboardUp = false }
         #endif
+        // Re-sync the timer when returning to the app — the user may have hit ±15s/Skip on the lock screen.
+        .onChange(of: scenePhase) { _, phase in if phase == .active { timer.resync() } }
         #if DEBUG
         .onAppear {
             let day = programme.sortedDays.first { $0.dayIndex == session.dayIndex }

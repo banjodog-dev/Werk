@@ -13,6 +13,7 @@ final class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
 struct WerkApp: App {
     let container: ModelContainer
     private let notificationDelegate = NotificationDelegate()
+    @Environment(\.scenePhase) private var scenePhase
 
     init() {
         UNUserNotificationCenter.current().delegate = notificationDelegate
@@ -55,6 +56,13 @@ struct WerkApp: App {
     var body: some Scene {
         WindowGroup {
             RootView()
+                // Clear any rest Live Activity whose countdown already elapsed — covers a finish that
+                // happened while backgrounded/locked, or one orphaned by a force-quit. Runs on launch
+                // and whenever the app returns to the foreground, so it can never stay stuck.
+                .task { await RestActivityController.endIfFinished() }
+                .onChange(of: scenePhase) { _, phase in
+                    if phase == .active { Task { await RestActivityController.endIfFinished() } }
+                }
         }
         .modelContainer(container)
     }

@@ -1,0 +1,28 @@
+import Foundation
+import UserNotifications
+
+/// Local-notification helpers for the rest timer. Lives in a shared file (compiled into the app and
+/// the widget extension) so the lock-screen interactive intents can reschedule/cancel the same
+/// notification the app schedules.
+enum NotificationManager {
+    static let restID = "werk.rest.timer"
+
+    static func requestAuthorization() {
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
+    }
+
+    static func scheduleRestDone(after seconds: Int, exercise: String, id: String = restID) {
+        let center = UNUserNotificationCenter.current()
+        center.removePendingNotificationRequests(withIdentifiers: [id])
+        let content = UNMutableNotificationContent()
+        content.title = "Rest complete"
+        content.body = exercise.isEmpty ? "Time for your next set." : "\(exercise) — time for your next set."
+        content.sound = .default   // audible cue for when the phone is locked/backgrounded at the gym
+        let trigger = UNTimeIntervalNotificationTrigger(timeInterval: TimeInterval(max(1, seconds)), repeats: false)
+        center.add(UNNotificationRequest(identifier: id, content: content, trigger: trigger))
+    }
+
+    static func cancel(id: String = restID) {
+        UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [id])
+    }
+}

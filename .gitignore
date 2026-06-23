@@ -5,9 +5,10 @@ DerivedData/
 *.xcuserdatad/
 xcuserdata/
 
-# XcodeGen-generated project & entitlements — regenerate with `xcodegen generate`
+# XcodeGen-generated project, entitlements & extension Info.plist — regenerate with `xcodegen generate`
 Werk.xcodeproj/
 Werk/Werk.entitlements
+WerkWidgets/Info.plist
 
 # Swift Package Manager
 .build/
