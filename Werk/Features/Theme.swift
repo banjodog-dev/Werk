@@ -2,17 +2,18 @@ import SwiftUI
 
 /// Central design tokens. Tweak here to retune the whole look.
 enum Theme {
-    /// Muted lime-green accent (solid) — used for system tints that require a Color.
-    static let accent = Color(red: 0.70, green: 0.84, blue: 0.38)
+    /// Punchy green accent (solid) — used for system tints that require a Color. A clean vivid green
+    /// pulled from the middle of the gradient below (no olive/yellow muddiness).
+    static let accent = Color(red: 0.44, green: 0.86, blue: 0.51)
 
-    /// The accent as a muted green gradient (light at top, deeper at the bottom). Used for the
-    /// prominent accent fills and text so they get the same soft "emanating" treatment as the
-    /// title, while staying a single colour.
+    /// The accent gradient: a bright lime up top travelling to a clean emerald at the bottom. The
+    /// hue travel (not just light→dark) gives the "emanating" text/fills their punch without tipping
+    /// into generic neon green.
     static var accentGradient: LinearGradient {
         LinearGradient(
             colors: [
-                Color(red: 0.81, green: 0.92, blue: 0.53),
-                Color(red: 0.47, green: 0.66, blue: 0.33),
+                Color(red: 0.82, green: 0.97, blue: 0.44),
+                Color(red: 0.16, green: 0.74, blue: 0.52),
             ],
             startPoint: .top, endPoint: .bottom
         )
