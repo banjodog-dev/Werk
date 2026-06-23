@@ -3,12 +3,10 @@ import WidgetKit
 import SwiftUI
 import AppIntents
 
-// Mirrors Theme.accent / Theme.accentGradient (the widget can't import the app's Theme).
+// Mirrors Theme.accent (the widget can't import the app's Theme). NOTE: the countdown uses this
+// SOLID colour deliberately — `Text(timerInterval:)` only stays live/ticking with a solid fill; a
+// gradient foregroundStyle freezes it to a static snapshot.
 private let werkAccent = Color(red: 0.44, green: 0.86, blue: 0.51)
-private let werkAccentGradient = LinearGradient(
-    colors: [Color(red: 0.82, green: 0.97, blue: 0.44), Color(red: 0.16, green: 0.74, blue: 0.52)],
-    startPoint: .top, endPoint: .bottom
-)
 
 /// Live Activity for the between-sets rest timer: a self-counting clock on the lock screen and in
 /// the Dynamic Island, with ±15s / Skip controls that drive the app via LiveActivityIntents.
@@ -25,7 +23,7 @@ struct RestLiveActivity: Widget {
                 }
                 DynamicIslandExpandedRegion(.trailing) {
                     countdown(context.state).font(.title3.monospacedDigit().bold())
-                        .foregroundStyle(werkAccentGradient).frame(maxWidth: 64)
+                        .foregroundStyle(werkAccent).frame(maxWidth: 64)
                 }
                 DynamicIslandExpandedRegion(.center) {
                     Text(context.attributes.exerciseName).font(.caption).foregroundStyle(.secondary).lineLimit(1)
@@ -79,7 +77,7 @@ private struct RestLockScreenView: View {
                 }
                 Spacer()
                 countdown(state).font(.title.monospacedDigit().bold())
-                    .foregroundStyle(werkAccentGradient).frame(maxWidth: 96)
+                    .foregroundStyle(werkAccent).frame(maxWidth: 96)
             }
             ProgressView(timerInterval: range(state), countsDown: true) { EmptyView() } currentValueLabel: { EmptyView() }
                 .tint(werkAccent)
