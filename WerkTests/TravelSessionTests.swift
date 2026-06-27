@@ -83,6 +83,63 @@ final class TravelSessionTests: XCTestCase {
         XCTAssertTrue(day0.resolvedByTravel, "covered only by travel → ✈︎ marker, not ✓")
     }
 
+    /// A travel substitute for a lift the athlete already trains must be anchored to what they really
+    /// lift — never heavier than their logged working load. Regression for "incline press as a new PR".
+    func testTravelLoadNeverExceedsLoggedWorkingLoad() throws {
+        let context = try makeContext()
+        let programme = WorkoutService.insert(ProgrammeFactory.make(input: input), into: context)
+
+        // Do a real day-0 session so there's logged history to anchor the travel loads to.
+        guard let real = WorkoutService.session(for: programme, week: 1, dayIndex: 0, context: context) else {
+            return XCTFail("expected first session")
+        }
+        WorkoutService.start(real, context: context)
+        for log in real.sortedLogs where !log.isWarmup { log.actualReps = log.prescribedReps; log.completed = true }
+        WorkoutService.complete(real, programme: programme, context: context)
+
+        // Heaviest logged working load per exercise (the per-hand displayed number).
+        var logged: [String: Double] = [:]
+        for log in real.sortedLogs where !log.isWarmup && log.countsForProgression && log.completed {
+            logged[log.exerciseID] = max(logged[log.exerciseID] ?? 0, log.actualLoad)
+        }
+
+        guard WorkoutService.makeTravelSession(
+            programme: programme, week: 1, dayIndex: 0, equipment: input.equipment,
+            focus: .mirrorDay, minutes: 60, input: input, context: context) != nil else {
+            return XCTFail("expected a travel session")
+        }
+        let oneOffs = (programme.sortedDays.first { $0.dayIndex == 0 }?.sortedPrescriptions ?? []).filter(\.oneOff)
+        XCTAssertFalse(oneOffs.isEmpty)
+        var overlapChecked = false
+        for p in oneOffs {
+            guard let cap = logged[p.exerciseID], cap > 0 else { continue }
+            overlapChecked = true
+            XCTAssertGreaterThan(p.currentLoad, 0)
+            XCTAssertLessThanOrEqual(p.currentLoad, cap,
+                "travel \(p.exerciseID) at \(p.currentLoad) must not exceed logged \(cap)")
+        }
+        XCTAssertTrue(overlapChecked, "expected at least one travel lift to overlap the logged session")
+    }
+
+    /// Travel rest scales with each lift's role like the real programme — not a flat 60s for everything.
+    func testTravelRestIsRoleBasedNotFlatSixty() throws {
+        let context = try makeContext()
+        let programme = WorkoutService.insert(ProgrammeFactory.make(input: input), into: context)
+        guard WorkoutService.makeTravelSession(
+            programme: programme, week: 1, dayIndex: 0, equipment: input.equipment,
+            focus: .mirrorDay, minutes: 60, input: input, context: context) != nil else {
+            return XCTFail("expected a travel session")
+        }
+        let oneOffs = (programme.sortedDays.first { $0.dayIndex == 0 }?.sortedPrescriptions ?? []).filter(\.oneOff)
+        XCTAssertFalse(oneOffs.isEmpty)
+        for p in oneOffs {
+            let role = ExerciseRole(rawValue: p.roleRaw) ?? .accessory
+            XCTAssertEqual(p.restSeconds, VolumeLandmarks.restSeconds(role: role, goal: input.goal),
+                           "rest must come from the role table, not a flat 60")
+            XCTAssertNotEqual(p.restSeconds, 60, "60s flat across the board was the bug")
+        }
+    }
+
     /// Re-entry measures the gap from the last *real* session. A recent travel session keeps the
     /// streak but must not suppress the lighter return after a long trip.
     func testReentryIgnoresTravelSessions() throws {

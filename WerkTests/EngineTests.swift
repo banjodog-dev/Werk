@@ -268,6 +268,30 @@ final class ColdStartEstimatorTests: XCTestCase {
         let plank = def(id: "plank", pattern: .isolation, mode: .bodyweight, factor: 0.6, inc: 0)
         XCTAssertEqual(StrengthStandards.coldStartLoad(def: plank, repRange: (10, 20), input: input(.intermediate)), 0)
     }
+
+    /// A goblet squat is a SINGLE dumbbell held at the chest, not loaded like a back squat — its seed
+    /// must land far below the barbell squat's. Regression for the "54 ea / 108 kg total" travel goblet.
+    func testGobletSquatIsLightAndSingleImplement() throws {
+        let goblet = try XCTUnwrap(ExerciseCatalog.shared.exercise(id: "goblet_squat"))
+        let backSquat = try XCTUnwrap(ExerciseCatalog.shared.exercise(id: "back_squat"))
+        XCTAssertEqual(goblet.unitCount, 1, "a goblet squat is one dumbbell held in both hands")
+        let g = StrengthStandards.coldStartLoad(def: goblet, repRange: (12, 20), input: input(.intermediate))
+        let bs = StrengthStandards.coldStartLoad(def: backSquat, repRange: (12, 20), input: input(.intermediate))
+        XCTAssertGreaterThan(g, 0)
+        XCTAssertLessThan(g, bs * 0.6, "goblet seed must sit well below a back squat, got \(g) vs \(bs)")
+    }
+
+    /// A one-arm dumbbell row trains one side with one implement, so its per-hand seed must be well
+    /// below the two-arm barbell-row standard it maps to. Regression for the "68 kg one-arm row".
+    func testOneArmRowSeedWellBelowBarbellRow() throws {
+        let dbRow = try XCTUnwrap(ExerciseCatalog.shared.exercise(id: "db_row"))
+        let bbRow = try XCTUnwrap(ExerciseCatalog.shared.exercise(id: "bb_row"))
+        XCTAssertLessThanOrEqual(StrengthStandards.variantScale(for: dbRow), 0.5)
+        let one = StrengthStandards.coldStartLoad(def: dbRow, repRange: (12, 20), input: input(.intermediate))
+        let two = StrengthStandards.coldStartLoad(def: bbRow, repRange: (12, 20), input: input(.intermediate))
+        XCTAssertGreaterThan(one, 0)
+        XCTAssertLessThan(one, two, "one-arm row per hand must be lighter than a barbell row, got \(one) vs \(two)")
+    }
 }
 
 // MARK: - In-session edit cascade

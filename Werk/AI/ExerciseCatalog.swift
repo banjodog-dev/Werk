@@ -18,10 +18,15 @@ struct ExerciseDef: Codable, Identifiable, Hashable, Sendable {
     /// Share of bodyweight that counts as resistance for bodyweight-based movements (a dip moves
     /// ≈all of you; a split squat ≈half). Ignored for `.total` movements. Optional in JSON.
     let bodyweightFactor: Double
+    /// Explicit implement count from JSON, when the derived heuristic is wrong. A goblet squat is a
+    /// non-unilateral dumbbell movement but uses ONE implement held in both hands (so `1`, not `2`).
+    /// `nil` ⇒ fall back to the equipment/unilateral heuristic in `unitCount`.
+    let declaredUnitCount: Int?
 
     enum CodingKeys: String, CodingKey {
         case id, name, primaryMuscle, secondaryMuscles, equipment, pattern, unilateral, loadIncrementKg
         case loadMode, bodyweightFactor
+        case declaredUnitCount = "unitCount"
     }
 
     init(from decoder: Decoder) throws {
@@ -39,6 +44,7 @@ struct ExerciseDef: Codable, Identifiable, Hashable, Sendable {
             ?? Self.derivedLoadMode(equipment: equipment, loadIncrementKg: loadIncrementKg)
         bodyweightFactor = try c.decodeIfPresent(Double.self, forKey: .bodyweightFactor)
             ?? Self.defaultBodyweightFactor(pattern: pattern, mode: loadMode, unilateral: unilateral)
+        declaredUnitCount = try c.decodeIfPresent(Int.self, forKey: .declaredUnitCount)
     }
 
     /// Infer the load mode from gear + increment when not stated explicitly: bodyweight equipment
@@ -51,16 +57,18 @@ struct ExerciseDef: Codable, Identifiable, Hashable, Sendable {
 
     /// How many implements share the entered weight. A two-dumbbell movement is logged per-hand, so
     /// the real (combined) external load is `displayed × 2`. Unilateral work (one-arm row, split
-    /// squat) uses a single implement and is logged as that one weight, so the count is 1.
-    var unitCount: Int { (equipment.contains(.dumbbell) && !unilateral) ? 2 : 1 }
+    /// squat) uses a single implement and is logged as that one weight, so the count is 1. A JSON
+    /// `unitCount` overrides this for single-implement bilateral holds (goblet squat, KB swing).
+    var unitCount: Int { declaredUnitCount ?? ((equipment.contains(.dumbbell) && !unilateral) ? 2 : 1) }
 
     init(id: String, name: String, primaryMuscle: Muscle, secondaryMuscles: [Muscle],
          equipment: [Equipment], pattern: MovementPattern, unilateral: Bool, loadIncrementKg: Double,
-         loadMode: LoadMode, bodyweightFactor: Double) {
+         loadMode: LoadMode, bodyweightFactor: Double, declaredUnitCount: Int? = nil) {
         self.id = id; self.name = name; self.primaryMuscle = primaryMuscle
         self.secondaryMuscles = secondaryMuscles; self.equipment = equipment; self.pattern = pattern
         self.unilateral = unilateral; self.loadIncrementKg = loadIncrementKg
         self.loadMode = loadMode; self.bodyweightFactor = bodyweightFactor
+        self.declaredUnitCount = declaredUnitCount
     }
 
     /// Fallback share-of-bodyweight when the JSON doesn't specify one, by movement geometry.

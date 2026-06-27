@@ -397,10 +397,15 @@ enum WorkoutService {
         context.insert(session)
 
         let bw = currentBodyweight(context: context)
+        // Real working history (travel sets are excluded — they're `countsForProgression == false`) so
+        // a maintenance load can be anchored to what the athlete actually lifts, not a generic standard.
+        let history = (try? context.fetch(FetchDescriptor<WorkoutSession>(
+            predicate: #Predicate { $0.programmeID == id && $0.isComplete }))) ?? []
         var order = (day.sortedPrescriptions.map(\.order).max() ?? -1) + 1   // after the template
         var logs: [SetLog] = []
         for (def, role) in chosen {
-            let p = makeTravelPrescription(def: def, role: role, order: order, day: day, input: input, context: context)
+            let p = makeTravelPrescription(def: def, role: role, order: order, day: day, input: input,
+                                           history: history, context: context)
             logs.append(contentsOf: makeSets(spec(from: p), isDeload: false, includeWarmups: false,
                                              bodyweight: bw, session: session, context: context,
                                              forceNoProgression: true))
@@ -427,7 +432,7 @@ enum WorkoutService {
     @discardableResult
     private static func makeTravelPrescription(def: ExerciseDef, role: ExerciseRole, order: Int,
                                                day: TrainingDay, input: TrainingInput,
-                                               context: ModelContext) -> ExercisePrescription {
+                                               history: [WorkoutSession], context: ModelContext) -> ExercisePrescription {
         let bp = ProgrammeFactory.makePrescription(def: def, role: role, input: input)
         let p = ExercisePrescription()
         p.order = order
@@ -443,7 +448,9 @@ enum WorkoutService {
         p.repMin = 12
         p.repMax = 20
         p.targetRIR = 1
-        p.restSeconds = 60
+        // Rest scales with the lift's role (compounds need more than isolation), same as the real
+        // programme — not a flat 60s for everything.
+        p.restSeconds = VolumeLandmarks.restSeconds(role: role, goal: input.goal)
         p.specialSetRaw = SpecialSet.none.rawValue
         p.progressionRuleRaw = bp.progressionRule.rawValue
         p.loadIncrement = bp.loadIncrement
@@ -452,13 +459,29 @@ enum WorkoutService {
         p.loadEstimated = false
         p.unitCount = bp.unitCount
         p.unilateral = bp.unilateral
-        p.currentLoad = bp.initialLoad
+        let load = travelLoad(def: def, repRange: (p.repMin, p.repMax), input: input, history: history)
+        p.currentLoad = load
         p.currentRepTarget = 12
         p.currentRIR = 1
-        p.blockStartLoad = bp.initialLoad
+        p.blockStartLoad = load
         p.day = day
         context.insert(p)
         return p
+    }
+
+    /// Maintenance load for a travel substitute. A standards estimate computed AT THE TRAVEL REP RANGE
+    /// (12–20, not the role's heavier low-rep range), then — when the athlete has real history for this
+    /// exact lift — capped to never exceed what they actually work at, so a hotel session can never be
+    /// a PR. Substitutes with no history (e.g. a goblet squat standing in for a barbell squat) ride on
+    /// the corrected standards estimate alone.
+    private static func travelLoad(def: ExerciseDef, repRange: (min: Int, max: Int),
+                                   input: TrainingInput, history: [WorkoutSession]) -> Double {
+        let standard = StrengthStandards.coldStartLoad(def: def, repRange: repRange, input: input)
+        guard let logged = lastLoggedLoad(exerciseID: def.id, sessions: history), logged > 0 else {
+            return standard
+        }
+        // Lighter of {a sane 12–20-rep standard, their real working load}: never above reality.
+        return standard > 0 ? min(standard, logged) : logged
     }
 
     // MARK: - Gap-aware re-entry

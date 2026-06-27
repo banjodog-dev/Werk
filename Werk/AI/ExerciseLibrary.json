@@ -55,7 +55,7 @@
   { "id": "leg_press", "name": "Leg Press", "primaryMuscle": "quads", "secondaryMuscles": ["glutes", "hamstrings"], "equipment": ["machine"], "pattern": "squat", "unilateral": false, "loadIncrementKg": 5.0 },
   { "id": "hack_squat", "name": "Hack Squat", "primaryMuscle": "quads", "secondaryMuscles": ["glutes"], "equipment": ["machine"], "pattern": "squat", "unilateral": false, "loadIncrementKg": 5.0 },
   { "id": "bulgarian_split_squat", "name": "Bulgarian Split Squat", "primaryMuscle": "quads", "secondaryMuscles": ["glutes"], "equipment": ["dumbbell", "bodyweight"], "pattern": "lunge", "unilateral": true, "loadIncrementKg": 2.0 },
-  { "id": "goblet_squat", "name": "Goblet Squat", "primaryMuscle": "quads", "secondaryMuscles": ["glutes"], "equipment": ["dumbbell", "kettlebell"], "pattern": "squat", "unilateral": false, "loadIncrementKg": 2.0 },
+  { "id": "goblet_squat", "name": "Goblet Squat", "primaryMuscle": "quads", "secondaryMuscles": ["glutes"], "equipment": ["dumbbell", "kettlebell"], "pattern": "squat", "unilateral": false, "loadIncrementKg": 2.0, "unitCount": 1 },
   { "id": "walking_lunge", "name": "Walking Lunge", "primaryMuscle": "quads", "secondaryMuscles": ["glutes", "hamstrings"], "equipment": ["dumbbell", "bodyweight"], "pattern": "lunge", "unilateral": true, "loadIncrementKg": 2.0 },
   { "id": "leg_extension", "name": "Leg Extension", "primaryMuscle": "quads", "secondaryMuscles": [], "equipment": ["machine"], "pattern": "isolation", "unilateral": false, "loadIncrementKg": 2.5 },
 

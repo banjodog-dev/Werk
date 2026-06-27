@@ -120,6 +120,12 @@ enum StrengthStandards {
         if id.contains("romanian") || id.contains("rdl") || id == "back_extension" { return 0.80 }
         if id == "cgbp" || id.contains("close_grip") { return 0.90 }
         if id == "pendlay_row" { return 0.90 }
+        // A goblet squat is capped by what you can hold at the chest, not by leg strength — far below
+        // a back squat. Without this it inherits the full squat standard and prescribes absurd loads.
+        if id == "goblet_squat" { return 0.45 }
+        // A single-arm "total"-loaded lift (one-arm dumbbell row) trains one side with one implement,
+        // so the per-hand load is ~half the canonical two-limb barbell standard it maps to.
+        if def.unilateral && def.loadMode == .total { return 0.50 }
         // Equipment-based softening for non-barbell compounds (machines stabilise; dumbbells split load).
         if def.loadMode == .total {
             if def.equipment.contains(.dumbbell) { return 0.90 }
