@@ -26,7 +26,12 @@ struct RestLiveActivity: Widget {
                         .foregroundStyle(werkAccent).frame(maxWidth: 64)
                 }
                 DynamicIslandExpandedRegion(.center) {
-                    Text(context.attributes.exerciseName).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    VStack(spacing: 2) {
+                        Text(context.attributes.exerciseName).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        if let next = context.state.nextSet {
+                            Text("Next: \(next)").font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                        }
+                    }
                 }
                 DynamicIslandExpandedRegion(.bottom) {
                     controls
@@ -78,6 +83,12 @@ private struct RestLockScreenView: View {
                 Spacer()
                 countdown(state).font(.title.monospacedDigit().bold())
                     .foregroundStyle(werkAccent).frame(maxWidth: 96)
+            }
+            if let next = state.nextSet {
+                // Subtle "what's coming" line so the user can plan the next set without unlocking.
+                Text("Next: \(next)")
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
             ProgressView(timerInterval: range(state), countsDown: true) { EmptyView() } currentValueLabel: { EmptyView() }
                 .tint(werkAccent)

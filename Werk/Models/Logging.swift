@@ -61,6 +61,12 @@ final class SetLog {
     /// Whether this set drives auto-progression. Reduced drop-set sub-sets are real work (they count
     /// for volume) but must NOT feed the load decision, or the lighter weight would read as a miss.
     var countsForProgression: Bool = true
+    /// Stamped the moment the set is ticked when its e1RM beats everything on record for the
+    /// exercise (see `WorkoutService.isPersonalRecord`); cleared on untick. Deliberately NOT
+    /// re-evaluated when the load/reps are edited after completion — the stamp records the moment
+    /// the record was set, and re-deriving it on every edit would need the full history in scope.
+    /// Additive default-valued field, so it's a safe lightweight SwiftData/CloudKit migration.
+    var isPR: Bool = false
 
     var session: WorkoutSession?
 

@@ -113,7 +113,8 @@ struct ExerciseRecommender {
         let system = """
         Classify a strength-training exercise into structured attributes. Choose the single best \
         primaryMuscle and movement pattern, the equipment it typically uses, and a sensible weight \
-        increment in kg (1.25 for small isolation, 2.5 for most, 5 for big lower-body compounds).
+        increment in kg (2.5 for cable stacks and most barbell/machine lifts, 2 for dumbbells, \
+        5 for big lower-body compounds).
         """
         let user = """
         Exercise: "\(name)".

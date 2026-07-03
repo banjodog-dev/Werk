@@ -5,6 +5,10 @@ options:
     iOS: "26.0"
   createIntermediateGroups: true
   developmentLanguage: en   # base copy is UK English; en-US overrides live in Localizable.xcstrings
+  # en + en-GB must be EXPLICIT localizations: the catalog compiler emits no en.lproj for
+  # implicit source strings, and a bundle whose only table is en-US serves US copy to every
+  # device (the "Program on a UK phone" bug). Keep in sync with Localizable.xcstrings.
+  knownRegions: [en, en-GB, en-US]
 settings:
   base:
     SWIFT_VERSION: "6.0"

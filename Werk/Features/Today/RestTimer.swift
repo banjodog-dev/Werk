@@ -9,19 +9,30 @@ import UIKit
 /// Drives the between-sets rest countdown. Runs an in-app ticker for the foreground UI, mirrors the
 /// countdown to a lock-screen / Dynamic Island Live Activity, and schedules a local notification so
 /// the audible alert still fires if the phone is locked at the gym.
+///
+/// `@Observable` (not ObservableObject) on purpose: the whole workout screen reads `isActive`, but
+/// only the small rest bar reads `remaining`. Observation invalidates just the views that read the
+/// property that changed, so the 0.5 s tick — which fires in `.common` mode, i.e. *during* scroll
+/// tracking — repaints the bar alone instead of re-rendering every exercise card mid-scroll.
 @MainActor
-final class RestTimer: ObservableObject {
-    @Published private(set) var remaining: Int = 0
-    @Published private(set) var total: Int = 0
-    @Published private(set) var isActive = false
-    @Published private(set) var exerciseName = ""
+@Observable
+final class RestTimer {
+    private(set) var remaining: Int = 0
+    private(set) var total: Int = 0
+    private(set) var isActive = false
+    private(set) var exerciseName = ""
 
-    private var endDate: Date?
-    private var ticker: Timer?
+    @ObservationIgnored private var endDate: Date?
+    @ObservationIgnored private var ticker: Timer?
+    // Preformatted "what's next" preview for the Live Activity (e.g. "82.5 kg × 8"), held for the
+    // life of the rest so ±15s adjustments can re-send it unchanged. Not observed — only the Live
+    // Activity consumes it, never the in-app UI.
+    @ObservationIgnored private var nextSet: String?
 
-    func start(seconds: Int, exerciseName: String) {
+    func start(seconds: Int, exerciseName: String, nextSet: String? = nil) {
         guard seconds > 0 else { return }
         self.exerciseName = exerciseName
+        self.nextSet = nextSet
         total = seconds
         let end = Date().addingTimeInterval(TimeInterval(seconds))
         endDate = end
@@ -29,7 +40,7 @@ final class RestTimer: ObservableObject {
         tick()
         startTicker()
         NotificationManager.scheduleRestDone(after: seconds, exercise: exerciseName)
-        Task { await RestActivityController.start(endDate: end, total: seconds, exercise: exerciseName) }
+        Task { await RestActivityController.start(endDate: end, total: seconds, exercise: exerciseName, nextSet: nextSet) }
     }
 
     func add(_ delta: Int) {
@@ -40,7 +51,8 @@ final class RestTimer: ObservableObject {
         let secondsLeft = Int(ceil(newEnd.timeIntervalSinceNow))
         NotificationManager.scheduleRestDone(after: max(1, secondsLeft), exercise: exerciseName)
         let updatedTotal = total
-        Task { await RestActivityController.update(endDate: newEnd, total: updatedTotal) }
+        let preview = nextSet   // carry the upcoming-set preview through the adjustment unchanged
+        Task { await RestActivityController.update(endDate: newEnd, total: updatedTotal, nextSet: preview) }
         tick()
     }
 
@@ -62,6 +74,9 @@ final class RestTimer: ObservableObject {
         } else {
             endDate = state.endDate
             total = max(1, state.total)
+            // The Activity is the source of truth after a lock-screen adjustment — adopt the preview
+            // it carried through (the ±15s intent preserves it) so our copy stays in sync.
+            nextSet = state.nextSet
             tick()
         }
     }
@@ -83,7 +98,9 @@ final class RestTimer: ObservableObject {
         if r <= 0 {
             remaining = 0
             finish(playAlert: true)
-        } else {
+        } else if r != remaining {
+            // The half-second cadence keeps the countdown accurate, but the displayed value only
+            // changes once a second — skip the no-op writes so the bar isn't invalidated for them.
             remaining = r
         }
     }
@@ -91,6 +108,7 @@ final class RestTimer: ObservableObject {
     private func finish(playAlert: Bool) {
         ticker?.invalidate(); ticker = nil
         endDate = nil
+        nextSet = nil   // drop the preview so the next rest can't inherit a stale "what's next" line
         isActive = false
         // The scheduled notification only fires when backgrounded/locked; in the foreground we play
         // the cue directly the instant the countdown hits zero, so it's exactly on time.

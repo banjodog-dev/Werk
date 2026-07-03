@@ -5,7 +5,7 @@
   { "id": "db_incline_bench", "name": "Incline Dumbbell Press", "primaryMuscle": "chest", "secondaryMuscles": ["frontDelts", "triceps"], "equipment": ["dumbbell"], "pattern": "horizontalPush", "unilateral": false, "loadIncrementKg": 2.0 },
   { "id": "machine_chest_press", "name": "Machine Chest Press", "primaryMuscle": "chest", "secondaryMuscles": ["frontDelts", "triceps"], "equipment": ["machine"], "pattern": "horizontalPush", "unilateral": false, "loadIncrementKg": 2.5 },
   { "id": "pec_deck", "name": "Pec Deck Fly", "primaryMuscle": "chest", "secondaryMuscles": [], "equipment": ["machine"], "pattern": "isolation", "unilateral": false, "loadIncrementKg": 2.5 },
-  { "id": "cable_fly", "name": "Cable Fly", "primaryMuscle": "chest", "secondaryMuscles": [], "equipment": ["cable"], "pattern": "isolation", "unilateral": false, "loadIncrementKg": 1.25 },
+  { "id": "cable_fly", "name": "Cable Fly", "primaryMuscle": "chest", "secondaryMuscles": [], "equipment": ["cable"], "pattern": "isolation", "unilateral": false, "loadIncrementKg": 2.5 },
   { "id": "dips", "name": "Chest Dip", "primaryMuscle": "chest", "secondaryMuscles": ["triceps", "frontDelts"], "equipment": ["dipStation", "bodyweight"], "pattern": "horizontalPush", "unilateral": false, "loadIncrementKg": 2.5 },
   { "id": "pushup", "name": "Push-Up", "primaryMuscle": "chest", "secondaryMuscles": ["triceps", "frontDelts"], "equipment": ["bodyweight"], "pattern": "horizontalPush", "unilateral": false, "loadIncrementKg": 0, "loadMode": "bodyweight", "bodyweightFactor": 0.65 },
 
@@ -17,7 +17,7 @@
   { "id": "db_row", "name": "One-Arm Dumbbell Row", "primaryMuscle": "back", "secondaryMuscles": ["lats", "biceps"], "equipment": ["dumbbell"], "pattern": "horizontalPull", "unilateral": true, "loadIncrementKg": 2.0 },
   { "id": "cable_row", "name": "Seated Cable Row", "primaryMuscle": "back", "secondaryMuscles": ["lats", "biceps", "rearDelts"], "equipment": ["cable"], "pattern": "horizontalPull", "unilateral": false, "loadIncrementKg": 2.5 },
   { "id": "machine_row", "name": "Chest-Supported Machine Row", "primaryMuscle": "back", "secondaryMuscles": ["lats", "rearDelts"], "equipment": ["machine"], "pattern": "horizontalPull", "unilateral": false, "loadIncrementKg": 2.5 },
-  { "id": "straight_arm_pulldown", "name": "Straight-Arm Pulldown", "primaryMuscle": "lats", "secondaryMuscles": [], "equipment": ["cable"], "pattern": "isolation", "unilateral": false, "loadIncrementKg": 1.25 },
+  { "id": "straight_arm_pulldown", "name": "Straight-Arm Pulldown", "primaryMuscle": "lats", "secondaryMuscles": [], "equipment": ["cable"], "pattern": "isolation", "unilateral": false, "loadIncrementKg": 2.5 },
 
   { "id": "bb_shrug", "name": "Barbell Shrug", "primaryMuscle": "traps", "secondaryMuscles": ["forearms"], "equipment": ["barbell"], "pattern": "isolation", "unilateral": false, "loadIncrementKg": 2.5 },
   { "id": "db_shrug", "name": "Dumbbell Shrug", "primaryMuscle": "traps", "secondaryMuscles": ["forearms"], "equipment": ["dumbbell"], "pattern": "isolation", "unilateral": false, "loadIncrementKg": 2.0 },
@@ -27,27 +27,27 @@
   { "id": "machine_shoulder_press", "name": "Machine Shoulder Press", "primaryMuscle": "frontDelts", "secondaryMuscles": ["sideDelts", "triceps"], "equipment": ["machine"], "pattern": "verticalPush", "unilateral": false, "loadIncrementKg": 2.5 },
   { "id": "arnold_press", "name": "Arnold Press", "primaryMuscle": "frontDelts", "secondaryMuscles": ["sideDelts", "triceps"], "equipment": ["dumbbell"], "pattern": "verticalPush", "unilateral": false, "loadIncrementKg": 2.0 },
 
-  { "id": "db_lateral_raise", "name": "Dumbbell Lateral Raise", "primaryMuscle": "sideDelts", "secondaryMuscles": [], "equipment": ["dumbbell"], "pattern": "isolation", "unilateral": false, "loadIncrementKg": 1.25 },
-  { "id": "cable_lateral_raise", "name": "Cable Lateral Raise", "primaryMuscle": "sideDelts", "secondaryMuscles": [], "equipment": ["cable"], "pattern": "isolation", "unilateral": true, "loadIncrementKg": 1.25 },
+  { "id": "db_lateral_raise", "name": "Dumbbell Lateral Raise", "primaryMuscle": "sideDelts", "secondaryMuscles": [], "equipment": ["dumbbell"], "pattern": "isolation", "unilateral": false, "loadIncrementKg": 2.0 },
+  { "id": "cable_lateral_raise", "name": "Cable Lateral Raise", "primaryMuscle": "sideDelts", "secondaryMuscles": [], "equipment": ["cable"], "pattern": "isolation", "unilateral": true, "loadIncrementKg": 2.5 },
   { "id": "machine_lateral_raise", "name": "Machine Lateral Raise", "primaryMuscle": "sideDelts", "secondaryMuscles": [], "equipment": ["machine"], "pattern": "isolation", "unilateral": false, "loadIncrementKg": 2.5 },
 
   { "id": "reverse_pec_deck", "name": "Reverse Pec Deck", "primaryMuscle": "rearDelts", "secondaryMuscles": ["traps"], "equipment": ["machine"], "pattern": "isolation", "unilateral": false, "loadIncrementKg": 2.5 },
-  { "id": "face_pull", "name": "Face Pull", "primaryMuscle": "rearDelts", "secondaryMuscles": ["traps"], "equipment": ["cable"], "pattern": "isolation", "unilateral": false, "loadIncrementKg": 1.25 },
-  { "id": "db_reverse_fly", "name": "Bent-Over Reverse Fly", "primaryMuscle": "rearDelts", "secondaryMuscles": ["traps"], "equipment": ["dumbbell"], "pattern": "isolation", "unilateral": false, "loadIncrementKg": 1.25 },
+  { "id": "face_pull", "name": "Face Pull", "primaryMuscle": "rearDelts", "secondaryMuscles": ["traps"], "equipment": ["cable"], "pattern": "isolation", "unilateral": false, "loadIncrementKg": 2.5 },
+  { "id": "db_reverse_fly", "name": "Bent-Over Reverse Fly", "primaryMuscle": "rearDelts", "secondaryMuscles": ["traps"], "equipment": ["dumbbell"], "pattern": "isolation", "unilateral": false, "loadIncrementKg": 2.0 },
 
   { "id": "bb_curl", "name": "Barbell Curl", "primaryMuscle": "biceps", "secondaryMuscles": ["forearms"], "equipment": ["barbell"], "pattern": "isolation", "unilateral": false, "loadIncrementKg": 2.5 },
-  { "id": "db_curl", "name": "Dumbbell Curl", "primaryMuscle": "biceps", "secondaryMuscles": ["forearms"], "equipment": ["dumbbell"], "pattern": "isolation", "unilateral": false, "loadIncrementKg": 1.25 },
-  { "id": "incline_curl", "name": "Incline Dumbbell Curl", "primaryMuscle": "biceps", "secondaryMuscles": [], "equipment": ["dumbbell"], "pattern": "isolation", "unilateral": false, "loadIncrementKg": 1.25 },
-  { "id": "hammer_curl", "name": "Hammer Curl", "primaryMuscle": "biceps", "secondaryMuscles": ["forearms"], "equipment": ["dumbbell"], "pattern": "isolation", "unilateral": false, "loadIncrementKg": 1.25 },
-  { "id": "cable_curl", "name": "Cable Curl", "primaryMuscle": "biceps", "secondaryMuscles": [], "equipment": ["cable"], "pattern": "isolation", "unilateral": false, "loadIncrementKg": 1.25 },
+  { "id": "db_curl", "name": "Dumbbell Curl", "primaryMuscle": "biceps", "secondaryMuscles": ["forearms"], "equipment": ["dumbbell"], "pattern": "isolation", "unilateral": false, "loadIncrementKg": 2.0 },
+  { "id": "incline_curl", "name": "Incline Dumbbell Curl", "primaryMuscle": "biceps", "secondaryMuscles": [], "equipment": ["dumbbell"], "pattern": "isolation", "unilateral": false, "loadIncrementKg": 2.0 },
+  { "id": "hammer_curl", "name": "Hammer Curl", "primaryMuscle": "biceps", "secondaryMuscles": ["forearms"], "equipment": ["dumbbell"], "pattern": "isolation", "unilateral": false, "loadIncrementKg": 2.0 },
+  { "id": "cable_curl", "name": "Cable Curl", "primaryMuscle": "biceps", "secondaryMuscles": [], "equipment": ["cable"], "pattern": "isolation", "unilateral": false, "loadIncrementKg": 2.5 },
   { "id": "preacher_curl", "name": "Preacher Curl", "primaryMuscle": "biceps", "secondaryMuscles": [], "equipment": ["machine", "dumbbell"], "pattern": "isolation", "unilateral": false, "loadIncrementKg": 2.5 },
 
   { "id": "cgbp", "name": "Close-Grip Bench Press", "primaryMuscle": "triceps", "secondaryMuscles": ["chest", "frontDelts"], "equipment": ["barbell"], "pattern": "horizontalPush", "unilateral": false, "loadIncrementKg": 2.5 },
   { "id": "triceps_pushdown", "name": "Triceps Pushdown", "primaryMuscle": "triceps", "secondaryMuscles": [], "equipment": ["cable"], "pattern": "isolation", "unilateral": false, "loadIncrementKg": 2.5 },
-  { "id": "overhead_ext", "name": "Overhead Cable Extension", "primaryMuscle": "triceps", "secondaryMuscles": [], "equipment": ["cable"], "pattern": "isolation", "unilateral": false, "loadIncrementKg": 1.25 },
+  { "id": "overhead_ext", "name": "Overhead Cable Extension", "primaryMuscle": "triceps", "secondaryMuscles": [], "equipment": ["cable"], "pattern": "isolation", "unilateral": false, "loadIncrementKg": 2.5 },
   { "id": "skullcrusher", "name": "Skullcrusher", "primaryMuscle": "triceps", "secondaryMuscles": [], "equipment": ["barbell", "dumbbell"], "pattern": "isolation", "unilateral": false, "loadIncrementKg": 2.5 },
 
-  { "id": "wrist_curl", "name": "Wrist Curl", "primaryMuscle": "forearms", "secondaryMuscles": [], "equipment": ["dumbbell", "barbell"], "pattern": "isolation", "unilateral": false, "loadIncrementKg": 1.25 },
+  { "id": "wrist_curl", "name": "Wrist Curl", "primaryMuscle": "forearms", "secondaryMuscles": [], "equipment": ["dumbbell", "barbell"], "pattern": "isolation", "unilateral": false, "loadIncrementKg": 2.0 },
   { "id": "reverse_curl", "name": "Reverse Curl", "primaryMuscle": "forearms", "secondaryMuscles": ["biceps"], "equipment": ["barbell", "dumbbell"], "pattern": "isolation", "unilateral": false, "loadIncrementKg": 1.25 },
 
   { "id": "back_squat", "name": "Back Squat", "primaryMuscle": "quads", "secondaryMuscles": ["glutes", "hamstrings"], "equipment": ["barbell"], "pattern": "squat", "unilateral": false, "loadIncrementKg": 5.0 },
@@ -66,7 +66,7 @@
   { "id": "nordic_curl", "name": "Nordic Hamstring Curl", "primaryMuscle": "hamstrings", "secondaryMuscles": [], "equipment": ["bodyweight"], "pattern": "isolation", "unilateral": false, "loadIncrementKg": 0 },
 
   { "id": "hip_thrust", "name": "Barbell Hip Thrust", "primaryMuscle": "glutes", "secondaryMuscles": ["hamstrings"], "equipment": ["barbell"], "pattern": "hinge", "unilateral": false, "loadIncrementKg": 5.0 },
-  { "id": "glute_kickback", "name": "Cable Glute Kickback", "primaryMuscle": "glutes", "secondaryMuscles": [], "equipment": ["cable"], "pattern": "isolation", "unilateral": true, "loadIncrementKg": 1.25 },
+  { "id": "glute_kickback", "name": "Cable Glute Kickback", "primaryMuscle": "glutes", "secondaryMuscles": [], "equipment": ["cable"], "pattern": "isolation", "unilateral": true, "loadIncrementKg": 2.5 },
   { "id": "deadlift", "name": "Conventional Deadlift", "primaryMuscle": "back", "secondaryMuscles": ["glutes", "hamstrings", "lowerBack", "traps"], "equipment": ["barbell"], "pattern": "hinge", "unilateral": false, "loadIncrementKg": 5.0 },
 
   { "id": "standing_calf_raise", "name": "Standing Calf Raise", "primaryMuscle": "calves", "secondaryMuscles": [], "equipment": ["machine"], "pattern": "isolation", "unilateral": false, "loadIncrementKg": 2.5 },

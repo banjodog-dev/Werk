@@ -181,7 +181,7 @@ private struct SessionScroll: View {
     @Environment(\.scenePhase) private var scenePhase
     @Query private var profiles: [TrainingProfile]
     @AppStorage(displayUnitsDefaultsKey) private var displayOverrideRaw = DisplayUnitsPreference.follow.rawValue
-    @StateObject private var timer = RestTimer()
+    @State private var timer = RestTimer()
     @State private var swapTarget: ExercisePrescription?
     @State private var showAddExercise = false
     @State private var showCompleteConfirm = false
@@ -190,6 +190,25 @@ private struct SessionScroll: View {
     @State private var daysExpanded = false
     @State private var showCoach = false
     @State private var continuationCue: String?      // "drop set" / "myo-reps" / "rest-pause" cue to show now
+    /// Per-exercise "last time" sets + best-ever e1RM, loaded ONCE per session (see `.task` below)
+    /// and handed to each card — never fetched inside card/row bodies, which would wreck scrolling.
+    @State private var history: [String: WorkoutService.ExerciseHistory] = [:]
+
+    /// What the lifter moves to after this rest, formatted for the lock-screen Live Activity
+    /// ("82.5 kg × 8", prefixed with the exercise name when the rest crosses into a new movement).
+    /// Called at rest-start, when the just-ticked set is already marked complete — so the first
+    /// not-yet-completed working set in session order IS the next one up. Warm-ups are skipped:
+    /// the working target is the number worth previewing. Nil (nothing left) shows no preview.
+    private func nextSetPreview(afterExercise current: String) -> String? {
+        guard let next = session.sortedLogs.first(where: { !$0.isWarmup && !$0.completed }) else { return nil }
+        let reps = next.actualReps > 0 ? next.actualReps : next.prescribedReps
+        let load = next.prescribedLoad > 0
+            ? Format.load(next.actualLoad, units: programme.units, display: displayUnits,
+                          increment: prescriptionsByOrder[next.order]?.loadIncrement ?? 0, mode: next.loadMode)
+            : String(localized: "BW")
+        let core = "\(load) × \(reps)"
+        return next.exerciseName == current ? core : "\(next.exerciseName) · \(core)"
+    }
 
     /// Surface a "go straight into the next set" cue with an attention-grabbing haptic.
     private func showContinuationCue(_ cue: String) {
@@ -206,6 +225,10 @@ private struct SessionScroll: View {
     }
     private var pos: BlockPosition { Periodization.position(week: session.week, accumulationWeeks: programme.accumulationWeeks) }
     private var orders: [Int] { Array(Set(session.sortedLogs.map(\.order))).sorted() }
+    /// Working sets (warm-ups excluded) the lifter hasn't ticked — drives the "finish anyway?" warning.
+    private var unfinishedWorkingSets: Int {
+        session.sortedLogs.filter { !$0.isWarmup && !$0.completed }.count
+    }
     private var existingExercises: [(name: String, muscle: Muscle, role: ExerciseRole)] {
         orders.compactMap { prescriptionsByOrder[$0] }.map { ($0.exerciseName, $0.primaryMuscle, $0.role) }
     }
@@ -240,8 +263,13 @@ private struct SessionScroll: View {
 
                 ForEach(orders, id: \.self) { order in
                     if let p = prescriptionsByOrder[order] {
+                        // History is keyed by the exercise actually being performed — after a
+                        // this-session swap the logs' exerciseID differs from the prescription's.
+                        let logs = session.sortedLogs.filter { $0.order == order }
+                        let exerciseID = logs.first(where: { !$0.isWarmup })?.exerciseID ?? p.exerciseID
                         ExerciseCard(prescription: p,
-                                     logs: session.sortedLogs.filter { $0.order == order },
+                                     logs: logs,
+                                     history: history[exerciseID],
                                      units: programme.units,
                                      displayUnits: displayUnits,
                                      isActive: session.startedAt != nil,
@@ -252,7 +280,8 @@ private struct SessionScroll: View {
                                          // rest, so they don't kick off the full rest timer.
                                          if startsRest {
                                              continuationCue = nil   // a real rest replaces any cue
-                                             timer.start(seconds: p.restSeconds, exerciseName: p.exerciseName)
+                                             timer.start(seconds: p.restSeconds, exerciseName: p.exerciseName,
+                                                         nextSet: nextSetPreview(afterExercise: p.exerciseName))
                                          } else {
                                              timer.skip()
                                          }
@@ -288,11 +317,17 @@ private struct SessionScroll: View {
             .padding(.bottom, 30)
         }
         .scrollDismissesKeyboard(.immediately)   // swipe/scroll anywhere to dismiss the number pad
-        .confirmationDialog("Complete this workout?", isPresented: $showCompleteConfirm, titleVisibility: .visible) {
-            Button("Complete workout") { onComplete() }
+        .confirmationDialog(unfinishedWorkingSets > 0 ? "Finish with unfinished sets?" : "Complete this workout?",
+                            isPresented: $showCompleteConfirm, titleVisibility: .visible) {
+            Button(unfinishedWorkingSets > 0 ? "Complete anyway" : "Complete workout",
+                   role: unfinishedWorkingSets > 0 ? .destructive : nil) { onComplete() }
             Button("Keep going", role: .cancel) {}
         } message: {
-            Text("Your logged sets are saved and your lifts progress to next time. Unticked sets won't count.")
+            if unfinishedWorkingSets > 0 {
+                Text("You've still got \(unfinishedWorkingSets) unticked \(unfinishedWorkingSets == 1 ? "set" : "sets"). They won't be logged or count toward progression. Complete the workout anyway?")
+            } else {
+                Text("Your logged sets are saved and your lifts progress to next time.")
+            }
         }
         .safeAreaInset(edge: .bottom) {
             // Hide these while editing so they don't collide with the keyboard's Done bar.
@@ -315,6 +350,13 @@ private struct SessionScroll: View {
         #endif
         // Re-sync the timer when returning to the app — the user may have hit ±15s/Skip on the lock screen.
         .onChange(of: scenePhase) { _, phase in if phase == .active { timer.resync() } }
+        // One history fetch per session. Keyed to the session's identity so switching day, spinning
+        // up a travel session, or completing (which loads the next session) all refresh it — while
+        // set-ticking and scrolling never re-fetch. Only completed sessions feed it, so it can't go
+        // stale mid-workout.
+        .task(id: session.persistentModelID) {
+            history = WorkoutService.exerciseHistories(for: programme, context: context)
+        }
         #if DEBUG
         .onAppear {
             let day = programme.sortedDays.first { $0.dayIndex == session.dayIndex }
@@ -552,6 +594,9 @@ private struct WorkoutTimerRow: View {
 private struct ExerciseCard: View {
     let prescription: ExercisePrescription
     let logs: [SetLog]
+    /// Past performance for this exercise (nil when it's never been done) — pre-fetched once by
+    /// SessionScroll, so rendering the card touches no storage.
+    let history: WorkoutService.ExerciseHistory?
     let units: Units
     let displayUnits: Units
     let isActive: Bool
@@ -562,8 +607,91 @@ private struct ExerciseCard: View {
     /// (a weight-strip drop, myo-reps or rest-pause) — passes a short label for the cue.
     var onContinuationNext: (String) -> Void = { _ in }
 
+    @State private var showNotes = false
+
     private var displayName: String {
         logs.first(where: { !$0.isWarmup })?.exerciseName ?? prescription.exerciseName
+    }
+
+    /// One-line recap of the previous performance, e.g. "Last: 80 kg × 8, 8, 8 · RIR 2 · 3 days ago".
+    /// Compact grammar: a single shared load is shown once with the rep list after it; mixed loads
+    /// fall back to load×reps pairs. Capped at 4 sets ("…" marks the rest). Loads run through the
+    /// same `Format.load` display-unit/plate-rounding path as the rows below, so a kg programme
+    /// viewed in lb reads consistently (and per-hand dumbbell numbers stay per-hand).
+    private var lastLine: String? {
+        guard let history, !history.lastSets.isEmpty else { return nil }
+        func fmt(_ load: Double) -> String {
+            Format.load(load, units: units, display: displayUnits,
+                        increment: prescription.loadIncrement, mode: prescription.loadMode)
+        }
+        let shown = history.lastSets.prefix(4)
+        let more = history.lastSets.count > shown.count ? "…" : ""
+        let sameLoad = Set(history.lastSets.map(\.load)).count == 1
+        let sets = sameLoad
+            ? "\(fmt(history.lastSets[0].load)) × " + shown.map { "\($0.reps)" }.joined(separator: ", ") + more
+            : shown.map { "\(fmt($0.load))×\($0.reps)" }.joined(separator: ", ") + more
+        // Drop ladders are summarised, not spelled out — "+2 drops" instead of a line-busting
+        // list of every descending load.
+        let drops = history.lastDrops > 0
+            ? " · +\(history.lastDrops) drop\(history.lastDrops == 1 ? "" : "s")" : ""
+        let rir = history.lastSets.last.map { " · \(Format.rir($0.rir))" } ?? ""
+        return "Last: \(sets)\(drops)\(rir) · \(SessionScroll.relativeDay(history.lastDate))"
+    }
+
+    /// Per-exercise controls, anchored on the exercise NAME itself — the card's biggest, most
+    /// natural tap target (and the same tap-the-title-with-a-chevron pattern the session card's
+    /// day picker uses). No extra icon: a per-card "…" read as a small twin of the toolbar's.
+    /// Glanceable context (last time, notes) stays on the card face; this menu holds the actions
+    /// that CHANGE things: swap, notes editing, rest length.
+    private var cardMenu: some View {
+        Menu {
+            Button(action: onSwap) {
+                Label("Swap exercise", systemImage: "arrow.left.arrow.right")
+            }
+            Button { showNotes = true } label: {
+                Label(prescription.setupNotes.isEmpty ? "Add exercise notes" : "Edit exercise notes",
+                      systemImage: "note.text")
+            }
+            Menu {
+                Picker("Rest between sets", selection: restBinding) {
+                    ForEach(restChoices, id: \.self) { Text("\($0) s").tag($0) }
+                }
+            } label: {
+                Label("Rest: \(prescription.restSeconds) s", systemImage: "timer")
+            }
+        } label: {
+            // Centre-aligned (not baseline): a caption-sized icon on a 24pt serif baseline sat
+            // visually low — centring puts the chevron at the title's optical middle.
+            HStack(alignment: .center, spacing: 7) {
+                Text(displayName).font(.serif(24, .regular)).foregroundStyle(.white)
+                    .multilineTextAlignment(.leading)
+                Image(systemName: "chevron.right")
+                    .font(.subheadline.weight(.semibold)).foregroundStyle(Theme.accentGradient)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .sheet(isPresented: $showNotes) { ExerciseNotesSheet(prescription: prescription) }
+    }
+
+    /// Writes straight onto the prescription (the reusable template), so an adjusted rest carries
+    /// into every future session of this lift — the timer reads `restSeconds` at each set tick.
+    private var restBinding: Binding<Int> {
+        Binding(get: { prescription.restSeconds }, set: { prescription.restSeconds = $0 })
+    }
+
+    /// Common gym rest lengths, plus the current value when the designer picked something odd —
+    /// the Picker needs the selection present or it shows nothing checked.
+    private var restChoices: [Int] {
+        Array(Set([45, 60, 90, 120, 150, 180, 240] + [prescription.restSeconds])).sorted()
+    }
+
+    /// Stamp (or clear) the PR flag the moment a set is ticked, comparing against the pre-fetched
+    /// best-ever e1RM and the other sets already completed on this card. Evaluated ONLY at tick
+    /// time — editing the numbers after completion deliberately doesn't re-run it (see SetLog.isPR).
+    private func stampPR(_ log: SetLog) {
+        log.isPR = WorkoutService.isPersonalRecord(log, among: logs,
+                                                   bestHistoricalE1RM: history?.bestE1RM ?? 0)
     }
 
     /// If the working set right after `log` is a no-rest continuation the lifter should move
@@ -585,19 +713,29 @@ private struct ExerciseCard: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(displayName).font(.serif(24, .regular)).foregroundStyle(.white)
+                    cardMenu
                     Text("\(prescription.sets)×\(Format.reps(min: prescription.repMin, max: prescription.repMax))\(prescription.unilateral ? "/side" : "") · \(prescription.specialSet.display) · \(prescription.restSeconds)s rest")
                         .font(.caption).foregroundStyle(Theme.secondaryText)
+                    // What they actually did last time — the #1 mid-set question, and it shows the
+                    // prescribed numbers aren't arbitrary. Omitted entirely when there's no history.
+                    if let lastLine {
+                        Text(lastLine)
+                            .font(.caption2).foregroundStyle(Theme.secondaryText)
+                            .lineLimit(1)
+                    }
                     if prescription.unitCount > 1 {
                         Text("Dumbbells · weight per hand")
                             .font(.caption2).foregroundStyle(Theme.accent)
                     }
+                    // The lifter's own setup memo (seat height, grip…) — the whole point is seeing
+                    // it at the machine, so it lives on the card, not buried in the menu.
+                    if !prescription.setupNotes.isEmpty {
+                        Label(prescription.setupNotes, systemImage: "note.text")
+                            .font(.caption2).foregroundStyle(Theme.rir)
+                            .lineLimit(2)
+                    }
                 }
                 Spacer()
-                Button(action: onSwap) {
-                    Image(systemName: "arrow.left.arrow.right").font(.headline).foregroundStyle(Theme.accentGradient)
-                }
-                .buttonStyle(.plain)
             }
 
             VStack(spacing: 0) {
@@ -608,6 +746,7 @@ private struct ExerciseCard: View {
                     SetRow(log: log, units: units, displayUnits: displayUnits,
                            loadIncrement: prescription.loadIncrement, isActive: isActive,
                            onCompletedWorkingSet: { startsRest in
+                               stampPR(log)   // before the row's haptic fires — PR replaces it
                                onSetCompleted(startsRest)
                                if let cue = continuationAfter(log) { onContinuationNext(cue) }
                            },
@@ -629,6 +768,40 @@ private struct ExerciseCard: View {
     }
     private func propagateReps(from edited: SetLog) {
         WorkoutService.cascadeReps(in: logs, from: edited)
+    }
+}
+
+/// Editor for the per-exercise setup memo — the "seat height 4, narrow grip" machine-settings
+/// note that's otherwise re-discovered by trial and error every session.
+private struct ExerciseNotesSheet: View {
+    @Bindable var prescription: ExercisePrescription
+    @Environment(\.dismiss) private var dismiss
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 10) {
+                TextField("e.g. seat height 4, narrow grip", text: $prescription.setupNotes, axis: .vertical)
+                    .lineLimit(3...8)
+                    .focused($focused)
+                    .padding(12)
+                    .background(Theme.card, in: RoundedRectangle(cornerRadius: 12))
+                    .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.cardStroke))
+                Text("Shown on the exercise card — machine settings, grip, anything you'd otherwise forget.")
+                    .font(.caption).foregroundStyle(Theme.secondaryText)
+                Spacer()
+            }
+            .padding(20)
+            .background(Theme.background)
+            .navigationTitle(prescription.exerciseName)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) { Button("Done") { dismiss() }.bold() }
+            }
+        }
+        .presentationDetents([.height(280)])
+        .preferredColorScheme(.dark)
+        .onAppear { focused = true }
     }
 }
 
@@ -685,6 +858,12 @@ private struct SetRow: View {
     var onLoadEdited: () -> Void = {}
     var onRepsEdited: () -> Void = {}
 
+    // Completion micro-animation state — all local to the row, so celebrating one set never
+    // re-renders its siblings (each row already observes only its own log).
+    @State private var completionPulse = 0    // bumped ONLY on tick, so untick stays silent
+    @State private var iconPop = false        // brief scale-up of the checkmark
+    @State private var rowFlash = false       // one-shot accent wash over the row
+
     private var conv: UnitConvert { UnitConvert(stored: units, display: displayUnits) }
 
     /// The editable weight, shown in the display unit (plate-rounded) but stored in the programme's
@@ -694,19 +873,56 @@ private struct SetRow: View {
                 set: { log.actualLoad = conv.storeLoad($0, increment: loadIncrement) })
     }
 
+    /// The editable weight number. A `UITextField` bridge that selects its whole contents on focus,
+    /// so tapping the weight and typing replaces it outright. Falls back to a plain SwiftUI field on
+    /// any platform without UIKit.
+    @ViewBuilder private var weightEntry: some View {
+        #if canImport(UIKit)
+        SelectAllNumberField(value: loadField).frame(width: 52)
+        #else
+        TextField("", value: loadField, format: .number)
+            .keyboardType(.decimalPad).multilineTextAlignment(.trailing)
+            .font(.title3.weight(.medium)).foregroundStyle(.white).frame(width: 52)
+        #endif
+    }
+
+    private var repsField: Binding<Double> {
+        Binding(get: { Double(log.actualReps) }, set: { log.actualReps = Int($0.rounded()) })
+    }
+
+    /// The editable reps number — same select-all-on-focus bridge as the weight. Solid accent (the
+    /// colour pulled from the middle of `accentGradient`) rather than the gradient, since UITextField
+    /// text can't take a SwiftUI gradient fill.
+    @ViewBuilder private var repsEntry: some View {
+        #if canImport(UIKit)
+        SelectAllNumberField(value: repsField, decimal: false, alignment: .left,
+                             textColor: UIColor(Theme.accent)).frame(width: 34)
+        #else
+        TextField("", value: $log.actualReps, format: .number)
+            .keyboardType(.numberPad).multilineTextAlignment(.leading)
+            .font(.title3.weight(.medium)).foregroundStyle(Theme.accentGradient).frame(width: 34)
+        #endif
+    }
+
     var body: some View {
         HStack(spacing: 8) {
             HStack(spacing: 10) {
                 Button { toggle() } label: {
                     Image(systemName: log.completed ? "checkmark.circle.fill" : "circle")
                         .font(.title3).foregroundStyle(log.completed ? AnyShapeStyle(Theme.accentGradient) : AnyShapeStyle(Theme.secondaryText))
+                        .symbolEffect(.bounce, value: completionPulse)
+                        .scaleEffect(iconPop ? 1.25 : 1)
                 }
                 .buttonStyle(.plain)
                 .disabled(!isActive)
                 Text(label).font(.subheadline)
                     .foregroundStyle(log.isWarmup ? Theme.secondaryText : .white)
+                if log.isPR {
+                    PRBadge().transition(.scale.combined(with: .opacity))
+                }
             }
             .frame(width: SetColumns.setW, alignment: .leading)
+            .animation(.spring(response: 0.35, dampingFraction: 0.6), value: log.isPR)
 
             Spacer(minLength: 0)
 
@@ -717,9 +933,7 @@ private struct SetRow: View {
                         if let sign = loadSign {
                             Text(sign).font(.title3.weight(.medium)).foregroundStyle(Theme.secondaryText)
                         }
-                        TextField("", value: loadField, format: .number)
-                            .keyboardType(.decimalPad).multilineTextAlignment(.trailing)
-                            .font(.title3.weight(.medium)).foregroundStyle(.white).frame(width: 52)
+                        weightEntry
                         Text(log.unitCount > 1 ? "ea" : displayUnits.display.lowercased())
                             .font(.caption).foregroundStyle(Theme.secondaryText)
                     } else {
@@ -736,9 +950,7 @@ private struct SetRow: View {
             // REPS
             HStack(spacing: 3) {
                 Text("×").foregroundStyle(Theme.secondaryText)
-                TextField("", value: $log.actualReps, format: .number)
-                    .keyboardType(.numberPad).multilineTextAlignment(.leading)
-                    .font(.title3.weight(.medium)).foregroundStyle(Theme.accentGradient).frame(width: 34)
+                repsEntry
             }
             .frame(width: SetColumns.repsW, alignment: .center)
 
@@ -761,6 +973,7 @@ private struct SetRow: View {
             }
         }
         .padding(.vertical, 10)
+        .background(Theme.accent.opacity(rowFlash ? 0.13 : 0), in: RoundedRectangle(cornerRadius: 6))
         .onChange(of: log.actualLoad) { _, _ in onLoadEdited() }
         .onChange(of: log.actualReps) { _, _ in onRepsEdited() }
     }
@@ -768,8 +981,36 @@ private struct SetRow: View {
     private func toggle() {
         guard isActive else { return }   // can't log sets until the workout is started
         log.completed.toggle()
-        guard !log.isWarmup else { return }
-        if log.completed { onCompletedWorkingSet(startsRest) } else { onUncompleted() }   // untick stops the rest timer
+        guard log.completed else {
+            // Untick: nothing celebratory — revoke any PR stamp and stop the rest timer.
+            log.isPR = false
+            if !log.isWarmup { onUncompleted() }
+            return
+        }
+        if !log.isWarmup { onCompletedWorkingSet(startsRest) }   // ExerciseCard stamps isPR in here
+        celebrate()
+    }
+
+    /// The set-completion moment: checkmark bounce + spring pop, a fading accent wash over the row,
+    /// and a haptic — notification-success for a PR, light impact otherwise (the PR haptic REPLACES
+    /// the normal one; they never stack). Pop/flash are switched on un-animated so they render with
+    /// the very tick, then eased back a runloop later — doing both writes in one update would let
+    /// SwiftUI coalesce them into no visible change at all.
+    private func celebrate() {
+        completionPulse += 1
+        #if canImport(UIKit)
+        if log.isPR {
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+        } else {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        }
+        #endif
+        iconPop = true
+        rowFlash = true
+        Task { @MainActor in
+            withAnimation(.spring(response: 0.3, dampingFraction: 0.55)) { iconPop = false }
+            withAnimation(.easeOut(duration: 0.5)) { rowFlash = false }
+        }
     }
 
     /// Drop / myo-rep / rest-pause sets are high-density techniques performed with little or no
@@ -808,9 +1049,22 @@ private struct SetRow: View {
     }
 }
 
+/// The little "PR" capsule — shown on a record-setting set row the moment it's ticked, and again
+/// next to flagged lifts in the completion recap. Deliberately small: the rest-timer bar slides in
+/// at the same moment mid-workout, so anything louder would fight it.
+private struct PRBadge: View {
+    var body: some View {
+        Text("PR")
+            .font(.caption2.bold())
+            .foregroundStyle(Theme.background)
+            .padding(.horizontal, 6).padding(.vertical, 2)
+            .background(Theme.accentGradient, in: Capsule())
+    }
+}
+
 /// Bottom rest-timer bar with progress, ±15s and skip.
 private struct RestTimerBar: View {
-    @ObservedObject var timer: RestTimer
+    let timer: RestTimer
 
     var body: some View {
         VStack(spacing: 8) {
@@ -884,6 +1138,7 @@ private struct SessionSummaryView: View {
     let summary: WorkoutService.SessionSummary
     @AppStorage(displayUnitsDefaultsKey) private var displayOverrideRaw = DisplayUnitsPreference.follow.rawValue
     @Environment(\.dismiss) private var dismiss
+    @State private var celebrate = false
 
     private var displayUnits: Units { resolvedDisplayUnits(summary.units, override: displayOverrideRaw) }
 
@@ -898,11 +1153,22 @@ private struct SessionSummaryView: View {
                     }
                     .padding(.top, 6)
 
+                    if summary.prCount > 0 {
+                        Label(summary.prCount == 1 ? "1 personal record"
+                                                   : "\(summary.prCount) personal records",
+                              systemImage: "trophy.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Theme.accentGradient)
+                    }
+
                     VStack(alignment: .leading, spacing: 12) {
                         Text("Per exercise").font(.caption).tracking(1.5).foregroundStyle(Theme.secondaryText)
                         ForEach(summary.lifts) { lift in
                             VStack(alignment: .leading, spacing: 4) {
-                                Text(lift.name).font(.subheadline.weight(.medium)).foregroundStyle(.white)
+                                HStack(spacing: 6) {
+                                    Text(lift.name).font(.subheadline.weight(.medium)).foregroundStyle(.white)
+                                    if lift.isPR { PRBadge() }
+                                }
                                 HStack(spacing: 8) {
                                     // What you actually logged this session.
                                     Text("You: \(lift.bestReps > 0 ? "\(Format.load(lift.bestLoad, units: summary.units, display: displayUnits, mode: lift.loadMode)) × \(lift.bestReps)" : "—")")
@@ -935,7 +1201,17 @@ private struct SessionSummaryView: View {
                 ToolbarItem(placement: .topBarTrailing) { Button("Done") { dismiss() }.bold() }
             }
         }
+        .overlay { if celebrate { ConfettiView() } }
         .preferredColorScheme(.dark)
+        .task {
+            #if canImport(UIKit)
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            #endif
+            celebrate = true
+            // Let the burst play, then tear it down so no invisible pieces linger over the recap.
+            try? await Task.sleep(for: .seconds(3))
+            celebrate = false
+        }
     }
 
     private var volumeText: String {
@@ -951,3 +1227,131 @@ private struct SessionSummaryView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
+
+// MARK: - Confetti
+
+/// A one-shot confetti burst for the completion screen — a spray of coloured pieces that fall, spin
+/// and fade. Purely decorative and non-interactive. Each piece's attributes are randomised once at
+/// init so redraws don't reshuffle them; flipping `falling` on appear drives every piece down the
+/// screen with its own delay/duration for a staggered cascade.
+private struct ConfettiView: View {
+    private struct Piece: Identifiable {
+        let id: Int
+        let x: CGFloat          // horizontal start, as a fraction of width
+        let color: Color
+        let width: CGFloat
+        let height: CGFloat
+        let delay: Double
+        let drift: CGFloat      // sideways travel across the fall
+        let spin: Double        // total rotation in degrees
+        let duration: Double
+    }
+
+    private let pieces: [Piece]
+    @State private var falling = false
+
+    init(count: Int = 80) {
+        let palette: [Color] = [Theme.accent, .orange, .pink, .yellow, .mint, .purple, .cyan, .green]
+        pieces = (0..<count).map { i in
+            Piece(id: i,
+                  x: .random(in: 0.02...0.98),
+                  color: palette.randomElement() ?? Theme.accent,
+                  width: .random(in: 6...10),
+                  height: .random(in: 9...15),
+                  delay: .random(in: 0...0.4),
+                  drift: .random(in: -50...50),
+                  spin: .random(in: -720...720),
+                  duration: .random(in: 1.8...2.8))
+        }
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            ZStack(alignment: .top) {
+                ForEach(pieces) { p in
+                    RoundedRectangle(cornerRadius: 2)
+                        .fill(p.color)
+                        .frame(width: p.width, height: p.height)
+                        .position(x: p.x * geo.size.width + (falling ? p.drift : 0),
+                                  y: falling ? geo.size.height + 60 : -60)
+                        .rotationEffect(.degrees(falling ? p.spin : 0))
+                        .opacity(falling ? 0 : 1)
+                        .animation(.easeIn(duration: p.duration).delay(p.delay), value: falling)
+                }
+            }
+        }
+        .ignoresSafeArea()
+        .allowsHitTesting(false)
+        .onAppear { falling = true }
+    }
+}
+
+// MARK: - Select-all numeric field
+
+#if canImport(UIKit)
+/// A `UITextField`-backed numeric entry that selects its entire contents the instant it gains focus,
+/// so a single tap and typing replaces the whole value — no fiddling a caret into the middle of a
+/// number. SwiftUI's `TextField` exposes no select-all-on-focus hook, which is why this drops to
+/// UIKit. Styled (title3 medium) to match the set-row weight/reps fields; `decimal` picks the pad
+/// and whether fractions are allowed.
+struct SelectAllNumberField: UIViewRepresentable {
+    @Binding var value: Double
+    var decimal: Bool = true
+    var alignment: NSTextAlignment = .right
+    var textColor: UIColor = .white
+
+    func makeUIView(context: Context) -> UITextField {
+        let field = UITextField()
+        field.delegate = context.coordinator
+        field.keyboardType = decimal ? .decimalPad : .numberPad
+        field.textAlignment = alignment
+        field.textColor = textColor
+        field.tintColor = UIColor(Theme.accent)
+        field.adjustsFontForContentSizeCategory = true
+        let base = UIFont.preferredFont(forTextStyle: .title3)
+        field.font = UIFont.systemFont(ofSize: base.pointSize, weight: .medium)
+        field.setContentHuggingPriority(.required, for: .vertical)
+        field.addTarget(context.coordinator, action: #selector(Coordinator.editingChanged(_:)), for: .editingChanged)
+        field.text = context.coordinator.string(from: value)
+        return field
+    }
+
+    func updateUIView(_ field: UITextField, context: Context) {
+        context.coordinator.value = $value
+        // Never overwrite what the user is mid-way through typing — only resync when unfocused, so
+        // the value can't jump under the caret (and the plate-rounded display lands on commit).
+        if !field.isFirstResponder {
+            field.text = context.coordinator.string(from: value)
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(value: $value, fractionDigits: decimal ? 2 : 0) }
+
+    final class Coordinator: NSObject, UITextFieldDelegate {
+        var value: Binding<Double>
+        private let formatter: NumberFormatter
+
+        init(value: Binding<Double>, fractionDigits: Int) {
+            self.value = value
+            let f = NumberFormatter()
+            f.numberStyle = .decimal
+            f.usesGroupingSeparator = false
+            f.minimumFractionDigits = 0
+            f.maximumFractionDigits = fractionDigits
+            formatter = f
+            super.init()
+        }
+
+        func string(from v: Double) -> String { formatter.string(from: v as NSNumber) ?? "" }
+
+        func textFieldDidBeginEditing(_ field: UITextField) {
+            // Defer to the next runloop so selection sticks after the field finishes focusing.
+            DispatchQueue.main.async { field.selectAll(nil) }
+        }
+
+        @objc func editingChanged(_ field: UITextField) {
+            value.wrappedValue = formatter.number(from: field.text ?? "")?.doubleValue ?? 0
+        }
+    }
+}
+#endif

@@ -248,7 +248,7 @@ enum ProgrammeFactory {
         return experience == .beginner ? max(2, base - 1) : base
     }
 
-    private static func loadIncrement(def: ExerciseDef, units: Units) -> Double {
+    static func loadIncrement(def: ExerciseDef, units: Units) -> Double {
         if def.loadIncrementKg == 0 { return 0 }
         switch units {
         case .kg: return def.loadIncrementKg

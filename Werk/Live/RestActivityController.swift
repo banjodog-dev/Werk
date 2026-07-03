@@ -5,17 +5,17 @@ import ActivityKit
 /// when Live Activities are disabled by the user. App target only. Methods are `async` and awaited
 /// sequentially (no detached Tasks) to stay clear of Swift 6 Sendable-capture issues.
 enum RestActivityController {
-    static func start(endDate: Date, total: Int, exercise: String) async {
+    static func start(endDate: Date, total: Int, exercise: String, nextSet: String? = nil) async {
         guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
         await end()   // clear any stale activity before starting a fresh one
-        let state = RestActivityAttributes.ContentState(endDate: endDate, total: total)
+        let state = RestActivityAttributes.ContentState(endDate: endDate, total: total, nextSet: nextSet)
         let content = ActivityContent(state: state, staleDate: endDate)
         _ = try? Activity.request(attributes: RestActivityAttributes(exerciseName: exercise), content: content)
     }
 
-    static func update(endDate: Date, total: Int) async {
+    static func update(endDate: Date, total: Int, nextSet: String? = nil) async {
         guard let activity = Activity<RestActivityAttributes>.activities.first else { return }
-        let state = RestActivityAttributes.ContentState(endDate: endDate, total: total)
+        let state = RestActivityAttributes.ContentState(endDate: endDate, total: total, nextSet: nextSet)
         await activity.update(ActivityContent(state: state, staleDate: endDate))
     }
 

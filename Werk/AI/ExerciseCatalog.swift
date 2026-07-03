@@ -38,13 +38,26 @@ struct ExerciseDef: Codable, Identifiable, Hashable, Sendable {
         equipment = try c.decode([Equipment].self, forKey: .equipment)
         pattern = try c.decode(MovementPattern.self, forKey: .pattern)
         unilateral = try c.decode(Bool.self, forKey: .unilateral)
-        loadIncrementKg = try c.decode(Double.self, forKey: .loadIncrementKg)
+        loadIncrementKg = Self.standardIncrementKg(try c.decode(Double.self, forKey: .loadIncrementKg),
+                                                   equipment: equipment)
 
         loadMode = try c.decodeIfPresent(LoadMode.self, forKey: .loadMode)
             ?? Self.derivedLoadMode(equipment: equipment, loadIncrementKg: loadIncrementKg)
         bodyweightFactor = try c.decodeIfPresent(Double.self, forKey: .bodyweightFactor)
             ?? Self.defaultBodyweightFactor(pattern: pattern, mode: loadMode, unilateral: unilateral)
         declaredUnitCount = try c.decodeIfPresent(Int.self, forKey: .declaredUnitCount)
+    }
+
+    /// Gym hardware moves in fixed steps regardless of what the data (or an AI classification)
+    /// says: cable stacks pin in 2.5 kg plates, and dumbbell racks run in 2 kg pairs (even numbers
+    /// per hand). Both inits route through this, so no cable/dumbbell movement can carry a
+    /// micro-step. 0 (bodyweight / reps-only) passes through; the first-listed equipment is the
+    /// movement's primary implement.
+    static func standardIncrementKg(_ inc: Double, equipment: [Equipment]) -> Double {
+        guard inc > 0 else { return inc }
+        if equipment.contains(.cable) { return 2.5 }
+        if equipment.first == .dumbbell { return 2.0 }
+        return inc
     }
 
     /// Infer the load mode from gear + increment when not stated explicitly: bodyweight equipment
@@ -66,7 +79,8 @@ struct ExerciseDef: Codable, Identifiable, Hashable, Sendable {
          loadMode: LoadMode, bodyweightFactor: Double, declaredUnitCount: Int? = nil) {
         self.id = id; self.name = name; self.primaryMuscle = primaryMuscle
         self.secondaryMuscles = secondaryMuscles; self.equipment = equipment; self.pattern = pattern
-        self.unilateral = unilateral; self.loadIncrementKg = loadIncrementKg
+        self.unilateral = unilateral
+        self.loadIncrementKg = Self.standardIncrementKg(loadIncrementKg, equipment: equipment)
         self.loadMode = loadMode; self.bodyweightFactor = bodyweightFactor
         self.declaredUnitCount = declaredUnitCount
     }

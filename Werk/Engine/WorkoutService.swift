@@ -258,6 +258,43 @@ enum WorkoutService {
         try? context.save()
     }
 
+    /// Snap every prescription to its hardware's real weight step — cable stacks move in 2.5 kg
+    /// pins and dumbbell racks in 2 kg pairs, but catalog data predating that rule left several
+    /// cable/dumbbell movements on 1.25 kg micro-steps, and programmes copied those in at creation.
+    /// Re-rounds working loads (and any in-flight session's set loads) to the corrected step.
+    /// Cheap and idempotent, so it runs on every launch and also repairs future data drift.
+    static func normalizeIncrements(_ programme: Programme, context: ModelContext,
+                                    catalog: ExerciseCatalog = .shared) {
+        var changed = false
+        for day in programme.sortedDays {
+            for p in day.sortedPrescriptions {
+                guard let def = catalog.exercise(id: p.exerciseID), def.loadIncrementKg > 0 else { continue }
+                let inc = ProgrammeFactory.loadIncrement(def: def, units: programme.units)
+                guard p.loadIncrement != inc else { continue }
+                p.loadIncrement = inc
+                p.currentLoad = Estimators.round(p.currentLoad, to: inc)
+                p.blockStartLoad = Estimators.round(p.blockStartLoad, to: inc)
+                changed = true
+            }
+        }
+        guard changed else { return }
+
+        // A pending session's set loads were seeded from the old increments — re-snap them too so
+        // today's sheet shows weights the machines can actually load. History stays untouched.
+        let id = programme.uuid
+        let pending = (try? context.fetch(FetchDescriptor<WorkoutSession>(
+            predicate: #Predicate { $0.programmeID == id && !$0.isComplete }))) ?? []
+        for s in pending {
+            for log in (s.setLogs ?? []) {
+                guard let def = catalog.exercise(id: log.exerciseID), def.loadIncrementKg > 0 else { continue }
+                let inc = ProgrammeFactory.loadIncrement(def: def, units: programme.units)
+                log.prescribedLoad = Estimators.round(log.prescribedLoad, to: inc)
+                log.actualLoad = Estimators.round(log.actualLoad, to: inc)
+            }
+        }
+        try? context.save()
+    }
+
     /// Most recent completed session's representative working load for an exercise, or nil.
     private static func lastLoggedLoad(exerciseID: String, sessions: [WorkoutSession]) -> Double? {
         for s in sessions.sorted(by: { $0.date > $1.date }) {
@@ -794,6 +831,86 @@ enum WorkoutService {
                      bodyweight: currentBodyweight(context: context), session: session, context: context)
     }
 
+    // MARK: - Exercise history ("last time" + PR baseline)
+
+    /// One exercise's past-performance snapshot: what the athlete actually did the previous time
+    /// they performed it (drives the "Last:" caption on the exercise card) plus their best-ever
+    /// e1RM (the baseline a new set must beat to count as a personal record).
+    struct ExerciseHistory: Sendable {
+        /// A completed working set from the most recent session featuring the exercise. Loads are
+        /// the DISPLAYED numbers as logged (per-hand for dumbbells, +kg for weighted bodyweight
+        /// moves) so the card can render them exactly like its own rows.
+        struct PastSet: Sendable {
+            let load: Double
+            let reps: Int
+            let rir: Double
+        }
+        let lastSets: [PastSet]   // counting sets only, in performed order — drop sub-sets would
+                                  // spell out a whole descending ladder and blow the one-line budget
+        let lastDrops: Int        // completed drop sub-sets that session, summarised as "+N drops"
+        let lastDate: Date        // when that session happened
+        let bestE1RM: Double      // best e1RM across ALL completed history; 0 ⇒ no usable history
+    }
+
+    /// Build the per-exercise history map for a programme in ONE fetch of its completed sessions.
+    /// The Today screen loads this once per session (never inside a card/row body — a workout can
+    /// have 100+ set rows and fetching per row would wreck scrolling) and hands each card its entry.
+    /// The in-progress session is never `isComplete`, so it excludes itself; travel sessions are
+    /// real work and count. "Last time" is the most recent completed session containing completed
+    /// working sets for the exercise.
+    static func exerciseHistories(for programme: Programme, context: ModelContext) -> [String: ExerciseHistory] {
+        let id = programme.uuid
+        let sessions = (try? context.fetch(FetchDescriptor<WorkoutSession>(
+            predicate: #Predicate { $0.programmeID == id && $0.isComplete }))) ?? []
+
+        var latest: [String: (date: Date, sets: [ExerciseHistory.PastSet], drops: Int)] = [:]
+        var best: [String: Double] = [:]
+        for s in sessions {
+            var byExercise: [String: [SetLog]] = [:]
+            for log in s.sortedLogs where !log.isWarmup && log.completed {
+                byExercise[log.exerciseID, default: []].append(log)
+                // The PR baseline is *everything* ever done — including drop sub-sets and travel
+                // work. A new set only earns the badge by beating every set on record.
+                best[log.exerciseID] = max(best[log.exerciseID] ?? 0, log.e1RM)
+            }
+            for (exID, sets) in byExercise {
+                // "Last time" lists the counting sets; drop sub-sets are only tallied. A session
+                // with nothing but drops completed doesn't displace an older, fuller one. Travel
+                // sets are force-non-progressing but are the session's real work — same carve-out
+                // as the PR rule.
+                let counting = sets.filter { $0.countsForProgression || s.isTravel }
+                guard !counting.isEmpty else { continue }
+                if let current = latest[exID], current.date >= s.date { continue }
+                latest[exID] = (s.date,
+                                counting.map { .init(load: $0.actualLoad, reps: $0.actualReps, rir: $0.rir) },
+                                sets.count - counting.count)
+            }
+        }
+        return latest.reduce(into: [:]) { out, entry in
+            out[entry.key] = ExerciseHistory(lastSets: entry.value.sets, lastDrops: entry.value.drops,
+                                             lastDate: entry.value.date, bestE1RM: best[entry.key] ?? 0)
+        }
+    }
+
+    /// Whether a just-completed set is a personal record: its e1RM strictly beats BOTH the best
+    /// historical e1RM for the exercise AND every set already completed for it this session.
+    /// `bestHistoricalE1RM == 0` (no history) never flags — a first-ever session would otherwise
+    /// read as wall-to-wall PRs. Reduced drop-set sub-sets never qualify (their `countsForProgression`
+    /// is false), but travel sets — also non-progressing — DO: out-lifting your best in a hotel gym
+    /// is still a personal record, it just doesn't move the programme.
+    static func isPersonalRecord(_ log: SetLog, among exerciseSets: [SetLog],
+                                 bestHistoricalE1RM: Double) -> Bool {
+        guard !log.isWarmup, log.completed, log.actualReps > 0 else { return false }
+        guard log.countsForProgression || log.session?.isTravel == true else { return false }
+        guard bestHistoricalE1RM > 0 else { return false }
+        let e = log.e1RM
+        guard e > 0, e > bestHistoricalE1RM else { return false }
+        let sessionBest = exerciseSets
+            .filter { $0 !== log && !$0.isWarmup && $0.completed && $0.exerciseID == log.exerciseID }
+            .map(\.e1RM).max() ?? 0
+        return e > sessionBest
+    }
+
     // MARK: - Completion + auto-progression
 
     /// What happened in a finished session — drives the post-workout summary screen.
@@ -808,6 +925,7 @@ enum WorkoutService {
             let nextLoad: Double          // displayed load prescribed for next time
             let nextRepTarget: Int
             let progressed: Bool          // next prescription is heavier or higher-rep
+            let isPR: Bool                // a set of this lift was flagged a personal record
         }
         let dayName: String
         let week: Int
@@ -817,6 +935,7 @@ enum WorkoutService {
         let totalVolume: Double           // Σ effective-load × reps over completed working sets
         let units: Units
         let lifts: [Lift]
+        let prCount: Int                  // personal-record sets across the whole session
     }
 
     /// Whether a session is in a state where "complete" is meaningful: it was started and has at
@@ -881,7 +1000,8 @@ enum WorkoutService {
                     p.currentRepTarget = p.repMin
                     p.currentRIR = Periodization.targetRIR(at: nextWeek)
                     p.sets = p.baseSets
-                    lifts.append(liftSummary(p, best: best, oldLoad: oldLoad, oldRep: oldRep))
+                    lifts.append(liftSummary(p, best: best, oldLoad: oldLoad, oldRep: oldRep,
+                                             isPR: done.contains(where: \.isPR)))
                     continue
                 }
             }
@@ -906,7 +1026,8 @@ enum WorkoutService {
             p.currentRIR = update.newTargetRIR
             p.sets = update.newSets
             if update.action == .newBlock { p.blockStartLoad = update.newLoad }
-            lifts.append(liftSummary(p, best: best, oldLoad: oldLoad, oldRep: oldRep))
+            lifts.append(liftSummary(p, best: best, oldLoad: oldLoad, oldRep: oldRep,
+                                     isPR: done.contains(where: \.isPR)))
         }
 
         // One-off add-ons are logged into history but don't persist or progress.
@@ -915,10 +1036,14 @@ enum WorkoutService {
         session.isComplete = true
         try? context.save()
 
+        // Count PR sets session-wide (one-off add-ons included — a record is a record even on a
+        // lift that isn't part of the standing programme).
+        let prCount = session.sortedLogs.filter { !$0.isWarmup && $0.completed && $0.isPR }.count
+
         return SessionSummary(dayName: session.dayName, week: session.week,
                               durationSeconds: session.durationSeconds, setsCompleted: setsCompleted,
                               totalSets: totalSets, totalVolume: totalVolume, units: programme.units,
-                              lifts: lifts)
+                              lifts: lifts, prCount: prCount)
     }
 
     /// Complete a travel/maintenance session: record time + volume for credit (history, Health,
@@ -937,19 +1062,22 @@ enum WorkoutService {
         session.isComplete = true
         try? context.save()
 
+        // Travel PRs are real lifts (heavier hotel dumbbells still count) — surface them even
+        // though a travel session never lists per-lift progressions.
         return SessionSummary(dayName: session.dayName, week: session.week,
                               durationSeconds: session.durationSeconds, setsCompleted: done.count,
                               totalSets: working.count, totalVolume: totalVolume, units: programme.units,
-                              lifts: [])
+                              lifts: [], prCount: done.filter(\.isPR).count)
     }
 
     private static func liftSummary(_ p: ExercisePrescription, best: SetLog?,
-                                    oldLoad: Double, oldRep: Int) -> SessionSummary.Lift {
+                                    oldLoad: Double, oldRep: Int, isPR: Bool) -> SessionSummary.Lift {
         SessionSummary.Lift(
             name: p.exerciseName, loadMode: p.loadMode,
             bestLoad: best?.actualLoad ?? 0, bestReps: best?.actualReps ?? 0,
             nextLoad: p.currentLoad, nextRepTarget: p.currentRepTarget,
-            progressed: p.currentLoad > oldLoad || p.currentRepTarget > oldRep)
+            progressed: p.currentLoad > oldLoad || p.currentRepTarget > oldRep,
+            isPR: isPR)
     }
 
     /// The load the athlete actually worked at across a set of working sets — the heaviest completed

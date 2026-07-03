@@ -20,6 +20,7 @@ struct RootView: View {
             // One-time backfill for programmes created before the load-model rework.
             if let programme = activePrograms.first {
                 WorkoutService.migrateLoadModel(programme, context: context)
+                WorkoutService.normalizeIncrements(programme, context: context)
             }
         }
         #if DEBUG

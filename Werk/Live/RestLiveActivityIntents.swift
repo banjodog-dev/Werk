@@ -21,7 +21,10 @@ struct AdjustRestIntent: LiveActivityIntent {
         let newEnd = max(Date().addingTimeInterval(1),
                          activity.content.state.endDate.addingTimeInterval(TimeInterval(seconds)))
         let newTotal = max(1, activity.content.state.total + seconds)
-        let state = RestActivityAttributes.ContentState(endDate: newEnd, total: newTotal)
+        // ±15s only shifts the clock — the upcoming set is unchanged, so carry the existing preview
+        // through instead of dropping it (a rebuilt ContentState would otherwise blank the "Next:" line).
+        let state = RestActivityAttributes.ContentState(endDate: newEnd, total: newTotal,
+                                                        nextSet: activity.content.state.nextSet)
         await activity.update(ActivityContent(state: state, staleDate: newEnd))
         NotificationManager.scheduleRestDone(after: max(1, Int(newEnd.timeIntervalSinceNow)),
                                              exercise: activity.attributes.exerciseName)

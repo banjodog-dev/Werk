@@ -127,6 +127,10 @@ final class ExercisePrescription {
     var unitCount: Int = 1                // implements sharing the entered weight (2 = per-hand dumbbells)
     var unilateral: Bool = false          // trained one side at a time (reps are per-side)
 
+    /// The lifter's own setup memo ("seat height 4, narrow grip"), shown on the exercise card and
+    /// edited from its "…" menu. Additive default-valued field = safe lightweight migration.
+    var setupNotes: String = ""
+
     // Live working state, advanced weekly by the engine.
     var currentLoad: Double = 0           // DISPLAYED number (e.g. +kg for a weighted dip), not total
     var currentRepTarget: Int = 8
