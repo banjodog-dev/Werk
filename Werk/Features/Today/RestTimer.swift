@@ -28,7 +28,9 @@ final class RestTimer {
     // life of the rest so ±15s adjustments can re-send it unchanged. Not observed — only the Live
     // Activity consumes it, never the in-app UI.
     @ObservationIgnored private var nextSet: String?
-    @ObservationIgnored private var intentObservers: [NSObjectProtocol] = []
+    // nonisolated(unsafe): deinit (which is nonisolated) must remove these observer tokens, and
+    // NSObjectProtocol isn't Sendable. Safe here — written once in init, read only in deinit.
+    @ObservationIgnored nonisolated(unsafe) private var intentObservers: [NSObjectProtocol] = []
 
     init() {
         // Lock-screen intents run in this process, and while a rest is under way the background
