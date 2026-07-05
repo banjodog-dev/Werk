@@ -1,14 +1,14 @@
 import Foundation
 import SwiftUI
 import UserNotifications
-import AudioToolbox
 #if canImport(UIKit)
 import UIKit
 #endif
 
 /// Drives the between-sets rest countdown. Runs an in-app ticker for the foreground UI, mirrors the
-/// countdown to a lock-screen / Dynamic Island Live Activity, and schedules a local notification so
-/// the audible alert still fires if the phone is locked at the gym.
+/// countdown to a lock-screen / Dynamic Island Live Activity, arms `RestChime`'s background audio
+/// session so the done-chime sounds on time through AirPods even locked-and-silenced, and schedules
+/// a local notification as the lock-screen banner and audible fallback.
 ///
 /// `@Observable` (not ObservableObject) on purpose: the whole workout screen reads `isActive`, but
 /// only the small rest bar reads `remaining`. Observation invalidates just the views that read the
@@ -28,6 +28,37 @@ final class RestTimer {
     // life of the rest so ±15s adjustments can re-send it unchanged. Not observed — only the Live
     // Activity consumes it, never the in-app UI.
     @ObservationIgnored private var nextSet: String?
+    @ObservationIgnored private var intentObservers: [NSObjectProtocol] = []
+
+    init() {
+        // Lock-screen intents run in this process, and while a rest is under way the background
+        // audio session keeps the app executing — so mirror ±15s/Skip into the live timer the
+        // moment they happen instead of waiting for the next foreground resync. Without this the
+        // chime would still fire at the old end time (or fire at all after a lock-screen skip).
+        intentObservers.append(NotificationCenter.default.addObserver(
+            forName: .werkRestAdjustedFromActivity, object: nil, queue: .main) { [weak self] note in
+                let end = note.userInfo?[RestIntentKey.endDate] as? Date
+                let newTotal = note.userInfo?[RestIntentKey.total] as? Int
+                MainActor.assumeIsolated {
+                    guard let self, self.isActive, let end else { return }
+                    self.endDate = end
+                    if let newTotal { self.total = max(1, newTotal) }
+                    RestChime.schedule(endDate: end)
+                    self.tick()
+                }
+            })
+        intentObservers.append(NotificationCenter.default.addObserver(
+            forName: .werkRestSkippedFromActivity, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self, self.isActive else { return }
+                    self.finish(playAlert: false)
+                }
+            })
+    }
+
+    deinit {
+        intentObservers.forEach { NotificationCenter.default.removeObserver($0) }
+    }
 
     func start(seconds: Int, exerciseName: String, nextSet: String? = nil) {
         guard seconds > 0 else { return }
@@ -40,6 +71,7 @@ final class RestTimer {
         tick()
         startTicker()
         NotificationManager.scheduleRestDone(after: seconds, exercise: exerciseName)
+        RestChime.begin(endDate: end)
         Task { await RestActivityController.start(endDate: end, total: seconds, exercise: exerciseName, nextSet: nextSet) }
     }
 
@@ -50,6 +82,7 @@ final class RestTimer {
         total = max(1, total + delta)
         let secondsLeft = Int(ceil(newEnd.timeIntervalSinceNow))
         NotificationManager.scheduleRestDone(after: max(1, secondsLeft), exercise: exerciseName)
+        RestChime.schedule(endDate: newEnd)
         let updatedTotal = total
         let preview = nextSet   // carry the upcoming-set preview through the adjustment unchanged
         Task { await RestActivityController.update(endDate: newEnd, total: updatedTotal, nextSet: preview) }
@@ -77,6 +110,9 @@ final class RestTimer {
             // The Activity is the source of truth after a lock-screen adjustment — adopt the preview
             // it carried through (the ±15s intent preserves it) so our copy stays in sync.
             nextSet = state.nextSet
+            // Re-arm the chime too: if iOS suspended us mid-rest (audio session torn down by an
+            // interruption), begin revives the session; if we ran throughout, it's a cheap re-sync.
+            RestChime.begin(endDate: state.endDate)
             tick()
         }
     }
@@ -110,15 +146,27 @@ final class RestTimer {
         endDate = nil
         nextSet = nil   // drop the preview so the next rest can't inherit a stale "what's next" line
         isActive = false
-        // The scheduled notification only fires when backgrounded/locked; in the foreground we play
-        // the cue directly the instant the countdown hits zero, so it's exactly on time.
-        NotificationManager.cancel()
         Task { await RestActivityController.end() }
         if playAlert {
-            AudioServicesPlaySystemSound(1322)   // short "complete" chime
+            // The chime rides RestChime's playback session, so it sounds through AirPods on time
+            // even locked-and-silenced (system sounds and notification sounds both obey the silent
+            // switch, which is why the old path was mute at the gym).
+            RestChime.finish()
             #if canImport(UIKit)
-            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            let inForeground = UIApplication.shared.applicationState == .active
+            if inForeground { UINotificationFeedbackGenerator().notificationOccurred(.success) }
+            #else
+            let inForeground = true
             #endif
+            // Foreground: the banner would be redundant next to the live UI — cancel it. Locked or
+            // backgrounded: leave the scheduled notification to land as the lock-screen banner (and
+            // as the audible fallback if the audio session died). Cancelling unconditionally here
+            // was the old race: the app kept executing for a moment after the screen locked, hit
+            // zero, cancelled the notification, and the "chime" it played instead was muted.
+            if inForeground { NotificationManager.cancel() }
+        } else {
+            NotificationManager.cancel()
+            RestChime.cancel()
         }
     }
 

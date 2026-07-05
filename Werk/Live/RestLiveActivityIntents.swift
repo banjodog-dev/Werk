@@ -28,6 +28,10 @@ struct AdjustRestIntent: LiveActivityIntent {
         await activity.update(ActivityContent(state: state, staleDate: newEnd))
         NotificationManager.scheduleRestDone(after: max(1, Int(newEnd.timeIntervalSinceNow)),
                                              exercise: activity.attributes.exerciseName)
+        // Tell the in-process RestTimer so it re-arms the audible chime for the new end time.
+        NotificationCenter.default.post(name: .werkRestAdjustedFromActivity, object: nil,
+                                        userInfo: [RestIntentKey.endDate: newEnd,
+                                                   RestIntentKey.total: newTotal])
         return .result()
     }
 }
@@ -42,6 +46,8 @@ struct SkipRestIntent: LiveActivityIntent {
             await activity.end(nil, dismissalPolicy: .immediate)
         }
         NotificationManager.cancel()
+        // Tell the in-process RestTimer so it stops the countdown and silences the armed chime.
+        NotificationCenter.default.post(name: .werkRestSkippedFromActivity, object: nil)
         return .result()
     }
 }

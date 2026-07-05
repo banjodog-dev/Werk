@@ -42,6 +42,7 @@ targets:
         INFOPLIST_KEY_CFBundleDisplayName: Werk
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         INFOPLIST_KEY_NSSupportsLiveActivities: YES   # lock-screen / Dynamic Island rest timer
+        INFOPLIST_KEY_UIBackgroundModes: audio   # rest chime rides a playback session so it sounds while locked/silenced
         INFOPLIST_KEY_UIUserInterfaceStyle: Dark
         INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait   # portrait only — no landscape
         INFOPLIST_KEY_LSApplicationCategoryType: "public.app-category.healthcare-fitness"
