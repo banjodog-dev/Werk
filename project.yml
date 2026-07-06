@@ -12,8 +12,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "6.0"
-    MARKETING_VERSION: "0.3.0"
-    CURRENT_PROJECT_VERSION: "28"   # build number — bump before each TestFlight upload (must exceed the last uploaded; 27 is on ASC)
+    MARKETING_VERSION: "0.3.1"
+    CURRENT_PROJECT_VERSION: "29"   # build number — bump before each TestFlight upload (must exceed the last uploaded; 28 is on ASC)
     GENERATE_INFOPLIST_FILE: YES
     DEVELOPMENT_TEAM: BFVFN4P4M2   # "Ryan Hartigan" team — set here so it survives regeneration
     CODE_SIGN_STYLE: Automatic
@@ -32,6 +32,14 @@ targets:
         com.apple.developer.icloud-container-identifiers: ["iCloud.com.banjodog.werk"]
         com.apple.developer.icloud-services: ["CloudKit"]
         com.apple.developer.usernotifications.time-sensitive: true   # rest-done alert breaks through Focus
+    # Explicit (generated) Info.plist just for UIBackgroundModes — there is no INFOPLIST_KEY_ build
+    # setting that reliably emits it, and without this key iOS suspends the app the moment the
+    # screen locks, killing the rest chime's audio session. Xcode merges the INFOPLIST_KEY_* values
+    # below into this file (GENERATE_INFOPLIST_FILE stays YES).
+    info:
+      path: Werk/Info.plist
+      properties:
+        UIBackgroundModes: [audio]   # rest chime: playback session keeps the app alive while locked
     dependencies:
       - target: WerkWidgets   # embeds the widget extension (rest-timer Live Activity)
     settings:
@@ -42,6 +50,7 @@ targets:
         INFOPLIST_KEY_CFBundleDisplayName: Werk
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         INFOPLIST_KEY_NSSupportsLiveActivities: YES   # lock-screen / Dynamic Island rest timer
+        INFOPLIST_KEY_UIBackgroundModes: audio   # rest chime rides a playback session so it sounds while locked/silenced
         INFOPLIST_KEY_UIUserInterfaceStyle: Dark
         INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait   # portrait only — no landscape
         INFOPLIST_KEY_LSApplicationCategoryType: "public.app-category.healthcare-fitness"

@@ -29,3 +29,19 @@ enum NotificationManager {
         UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [id])
     }
 }
+
+/// In-process signals from the lock-screen Live Activity intents to the running `RestTimer`.
+/// `LiveActivityIntent`s perform in the app's process, and during a rest the background audio
+/// session keeps that process executing — so the timer can react immediately (re-arm or silence
+/// the chime) rather than at the next foreground resync. Carried over NotificationCenter because
+/// the intent types are also compiled into the widget target, which can't reference the app-only
+/// timer directly.
+extension Notification.Name {
+    static let werkRestAdjustedFromActivity = Notification.Name("werk.rest.adjustedFromActivity")
+    static let werkRestSkippedFromActivity = Notification.Name("werk.rest.skippedFromActivity")
+}
+
+enum RestIntentKey {
+    static let endDate = "endDate"
+    static let total = "total"
+}

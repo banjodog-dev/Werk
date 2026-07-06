@@ -37,6 +37,21 @@ Required on the first external submission — fill these in ASC:
 
 ## 4. "What to Test" (per-build notes — optional but recommended)
 
+**Build 29 (0.3.1) — audible rest timer:**
+
+> The rest timer now chimes through a live audio session, so it's audible even with the ring
+> switch on silent — and it lands at the exact end of the rest.
+>
+> - Silent switch on, AirPods in, screen locked: the chime should sound in your ears the moment
+>   the rest hits zero, with the "Rest complete" banner on the lock screen.
+> - Music or a podcast playing: it should keep playing through the rest, with the chime on top.
+> - Lock screen ±15s: the chime follows the adjusted end time. Skip: no chime at all.
+> - Coming back into the app after a rest already ended should be silent — no late or repeated
+>   chimes when switching apps or unlocking.
+> - In the app at zero: chime plus haptic, no duplicate notification banner.
+
+**General:**
+
 > - Onboarding: generate a programme and confirm it reflects your equipment and goal.
 > - Today: log a workout, edit weights/reps, complete it, and check next week's numbers progressed.
 > - Travel sessions: from the day picker tap "Travel / limited gym", pick your equipment, and
