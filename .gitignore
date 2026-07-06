@@ -9,6 +9,7 @@ xcuserdata/
 Werk.xcodeproj/
 Werk/Werk.entitlements
 WerkWidgets/Info.plist
+Werk/Info.plist
 
 # Swift Package Manager
 .build/

@@ -32,6 +32,14 @@ targets:
         com.apple.developer.icloud-container-identifiers: ["iCloud.com.banjodog.werk"]
         com.apple.developer.icloud-services: ["CloudKit"]
         com.apple.developer.usernotifications.time-sensitive: true   # rest-done alert breaks through Focus
+    # Explicit (generated) Info.plist just for UIBackgroundModes — there is no INFOPLIST_KEY_ build
+    # setting that reliably emits it, and without this key iOS suspends the app the moment the
+    # screen locks, killing the rest chime's audio session. Xcode merges the INFOPLIST_KEY_* values
+    # below into this file (GENERATE_INFOPLIST_FILE stays YES).
+    info:
+      path: Werk/Info.plist
+      properties:
+        UIBackgroundModes: [audio]   # rest chime: playback session keeps the app alive while locked
     dependencies:
       - target: WerkWidgets   # embeds the widget extension (rest-timer Live Activity)
     settings:

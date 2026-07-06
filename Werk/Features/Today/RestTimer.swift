@@ -45,8 +45,7 @@ final class RestTimer {
                     guard let self, self.isActive, let end else { return }
                     self.endDate = end
                     if let newTotal { self.total = max(1, newTotal) }
-                    RestChime.schedule(endDate: end)
-                    self.tick()
+                    self.tick()   // the ticker follows endDate, so the chime lands at the new zero
                 }
             })
         intentObservers.append(NotificationCenter.default.addObserver(
@@ -73,7 +72,7 @@ final class RestTimer {
         tick()
         startTicker()
         NotificationManager.scheduleRestDone(after: seconds, exercise: exerciseName)
-        RestChime.begin(endDate: end)
+        RestChime.begin()
         Task { await RestActivityController.start(endDate: end, total: seconds, exercise: exerciseName, nextSet: nextSet) }
     }
 
@@ -84,7 +83,6 @@ final class RestTimer {
         total = max(1, total + delta)
         let secondsLeft = Int(ceil(newEnd.timeIntervalSinceNow))
         NotificationManager.scheduleRestDone(after: max(1, secondsLeft), exercise: exerciseName)
-        RestChime.schedule(endDate: newEnd)
         let updatedTotal = total
         let preview = nextSet   // carry the upcoming-set preview through the adjustment unchanged
         Task { await RestActivityController.update(endDate: newEnd, total: updatedTotal, nextSet: preview) }
@@ -112,9 +110,9 @@ final class RestTimer {
             // The Activity is the source of truth after a lock-screen adjustment — adopt the preview
             // it carried through (the ±15s intent preserves it) so our copy stays in sync.
             nextSet = state.nextSet
-            // Re-arm the chime too: if iOS suspended us mid-rest (audio session torn down by an
-            // interruption), begin revives the session; if we ran throughout, it's a cheap re-sync.
-            RestChime.begin(endDate: state.endDate)
+            // Re-arm the audio too: if iOS suspended us mid-rest (session torn down while we were
+            // frozen), begin revives it for the remainder; if we ran throughout, it's a cheap no-op.
+            RestChime.begin()
             tick()
         }
     }
@@ -135,7 +133,11 @@ final class RestTimer {
         let r = Int(ceil(end.timeIntervalSinceNow))
         if r <= 0 {
             remaining = 0
-            finish(playAlert: true)
+            // Lateness guard: if zero passed while we weren't running (iOS suspended us mid-rest —
+            // the background audio didn't hold), the notification already alerted at the right
+            // moment, so waking up must NOT re-chime. A live ticker lands within its 0.5 s cadence,
+            // so anything beyond a couple of seconds means we're resuming, not counting down.
+            finish(playAlert: end.timeIntervalSinceNow > -2)
         } else if r != remaining {
             // The half-second cadence keeps the countdown accurate, but the displayed value only
             // changes once a second — skip the no-op writes so the bar isn't invalidated for them.
