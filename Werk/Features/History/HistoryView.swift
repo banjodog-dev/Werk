@@ -229,12 +229,19 @@ struct HistoryView: View {
 
 // MARK: - Muscle heat map
 
-/// Per-muscle working-set volume over the rolling last 7 days, pre-resolved to fill colours so the
-/// Canvas figures only do dictionary lookups per region.
+/// Per-muscle *recovery-adjusted* working-set volume over the rolling last 7 days, pre-resolved to
+/// fill colours so the Canvas figures only do dictionary lookups per region.
 ///
 /// Crediting: a set counts 1.0 toward its exercise's primary muscle and 0.5 toward each secondary.
 /// The landmarks count *direct* sets, so the half-credit is a deliberate approximation of the
 /// indirect volume compound lifts deliver (a row is roughly half a curl for the biceps).
+///
+/// Decay: each credit is then weighted by 2^(−age/halfLife) for its muscle group, so the map cools
+/// as muscles recover — a leg day burns red the evening it happens, fades through amber the next
+/// day or two, and is back to on-target/low by day 3–4 (mirroring the SRA curve) instead of
+/// glowing "over" at full strength until it falls off a 7-day cliff. The landmark bands are scaled
+/// by the matching steady-state factor (see `heatColor`) so "on target" still means "training this
+/// muscle at target weekly volume".
 private struct WeeklyMuscleHeat {
     /// True when at least one working set landed inside the window (drives the empty state).
     let hasData: Bool
@@ -265,12 +272,16 @@ private struct WeeklyMuscleHeat {
 
         var sets: [Muscle: Double] = [:]
         for session in sessions where session.isComplete && session.date >= windowStart {
+            let ageHours = max(0, now.timeIntervalSince(session.startedAt ?? session.date) / 3600)
+            func credit(_ muscle: Muscle, _ amount: Double) {
+                sets[muscle, default: 0] += amount * exp2(-ageHours / Self.recoveryHalfLifeHours(muscle.group))
+            }
             for log in session.setLogs ?? [] where log.completed && !log.isWarmup {
                 if let def = ExerciseCatalog.shared.exercise(id: log.exerciseID) {
-                    sets[def.primaryMuscle, default: 0] += 1
-                    for m in def.secondaryMuscles { sets[m, default: 0] += 0.5 }
+                    credit(def.primaryMuscle, 1)
+                    for m in def.secondaryMuscles { credit(m, 0.5) }
                 } else if let m = prescribedMuscle[log.exerciseID] {
-                    sets[m, default: 0] += 1
+                    credit(m, 1)
                 }
             }
         }
@@ -283,14 +294,14 @@ private struct WeeklyMuscleHeat {
         fill = fills
     }
 
-    /// Fill colour for a muscle at a weekly set count. The group landmark is apportioned to the
-    /// muscle by `share` so every muscle gets its own MEV/MAV/MRV band, then:
+    /// Fill colour for a muscle at a decay-weighted set count. The group landmark is apportioned to
+    /// the muscle by `share` so every muscle gets its own MEV/MAV/MRV band, then:
     /// 0 → dim neutral · below MEV → slowly brightening neutral · MEV→MAV → accent-green ramp ·
     /// MAV→MRV → amber ramp · at/above MRV → red. The band jumps are intentional — crossing a
     /// landmark should be readable at a glance, not smoothed away.
     private static func heatColor(sets: Double, muscle: Muscle, experience: Experience) -> Color {
         let lm = VolumeLandmarks.weekly(for: muscle.group, experience: experience)
-        let s = share(muscle)
+        let s = share(muscle) * steadyStateScale(muscle.group)
         let mev = Double(lm.mev) * s
         let mav = Double(lm.mav) * s
         let mrv = Double(lm.mrv) * s
@@ -307,6 +318,31 @@ private struct WeeklyMuscleHeat {
             return lerp((0.98, 0.73, 0.22), (0.99, 0.52, 0.16), f)   // amber → orange
         }
         return over
+    }
+
+    /// How fast a group's trained volume "cools" on the map, as the half-life (hours) of the decay
+    /// weight. Roughly half the classic 48–72 h SRA recovery window — big groups carry fatigue
+    /// longer than arms/core. Display tuning, not physiology gospel: retune here if the map feels
+    /// too hot or too forgetful.
+    private static func recoveryHalfLifeHours(_ group: MuscleGroup) -> Double {
+        switch group {
+        case .legs: return 26
+        case .back: return 24
+        case .chest: return 22
+        case .shoulders: return 18
+        case .arms: return 16
+        case .core: return 14
+        }
+    }
+
+    /// What fraction of a weekly set count survives the decay at steady state, i.e. the expected
+    /// decayed sum when that volume is spread evenly over the trailing week: (τ/T)(1 − e^(−T/τ))
+    /// with τ = halfLife/ln2 and T = one week. Scaling the MEV/MAV/MRV bands by this keeps their
+    /// meaning — an athlete training a muscle at MAV all week still reads "on target".
+    private static func steadyStateScale(_ group: MuscleGroup) -> Double {
+        let tau = recoveryHalfLifeHours(group) / log(2.0)
+        let week = 7.0 * 24.0
+        return (tau / week) * (1 - exp(-week / tau))
     }
 
     /// A muscle's typical share of its group's weekly direct volume in a balanced split — used to
@@ -520,8 +556,9 @@ private struct BodyHeatFigure: View {
     }
 }
 
-/// The signature Progress visual: front/back segmented silhouettes tinted by how much volume each
-/// muscle received this week relative to its share of the group's MEV/MAV/MRV landmarks.
+/// The signature Progress visual: front/back segmented silhouettes tinted by each muscle's
+/// recovery-adjusted recent volume relative to its share of the group's MEV/MAV/MRV landmarks —
+/// hot right after training, cooling back toward neutral as the muscle recovers.
 private struct MuscleHeatCard: View {
     private let heat: WeeklyMuscleHeat
 
@@ -546,9 +583,9 @@ private struct MuscleHeatCard: View {
                         legendItem(WeeklyMuscleHeat.low, "Low")
                         legendItem(WeeklyMuscleHeat.onTarget, "On target")
                         legendItem(WeeklyMuscleHeat.high, "High")
-                        legendItem(WeeklyMuscleHeat.over, "Over")
+                        legendItem(WeeklyMuscleHeat.over, "Fatigued")
                     }
-                    Text("Last 7 days · working sets")
+                    Text("Last 7 days · cools as muscles recover")
                         .font(.caption).foregroundStyle(Theme.secondaryText)
                 }
             } else {

@@ -15,9 +15,32 @@ struct TodayView: View {
     @State private var showSkipConfirm = false
     @State private var showCancelConfirm = false
     @State private var generatingTravel = false
-    @State private var summary: WorkoutService.SessionSummary?
+    @State private var completion: CompletionResult?
 
     private var plan: WorkoutService.WeekPlan? { WorkoutService.weekPlan(for: programme, context: context) }
+
+    /// Assemble the post-session coach-review seed: only when notes exist and the AI is configured.
+    /// Everything crossing to the async reflector is a Sendable string; the apply closure runs on
+    /// @MainActor with the live environment.
+    private func makeReflectionContext(for session: WorkoutSession) -> ReflectionContext? {
+        guard Features.coachLiveEdits,     // held until the coach's live-edit loop is device-tested
+              APIKeyProvider.endpoint != nil,
+              !session.exerciseNotes.isEmpty || !session.sessionNotes.isEmpty else { return nil }
+        let grounding = CoachContext.describe(programme: programme, profile: profiles.first, currentSession: session)
+            + "\n\n" + CoachContext.liveState(session, units: programme.units)
+        let exclude = Set(session.sortedLogs.map(\.exerciseID))
+        let menu = CoachContext.swapMenu(input: trainingInput, exclude: exclude)
+        var names: [Int: String] = [:]
+        for order in Set(session.sortedLogs.map(\.order)) {
+            names[order] = session.sortedLogs.first { $0.order == order && !$0.isWarmup }?.exerciseName
+        }
+        let dayIndex = session.dayIndex
+        return ReflectionContext(grounding: grounding, swapMenu: menu, namesByOrder: names,
+                                 units: programme.units) { action in
+            CoachActionDispatch.applyProgramme(action, dayIndex: dayIndex, programme: programme,
+                                               profile: profiles.first, input: trainingInput, context: context)
+        }
+    }
 
     var body: some View {
         NavigationStack {
@@ -49,9 +72,12 @@ struct TodayView: View {
                             let finished = session
                             let result = WorkoutService.complete(finished, programme: programme, context: context)
                             Task { await HealthKitManager.shared.save(session: finished) }
+                            // Build the reflection seed BEFORE clearing the session (complete() keeps
+                            // the logs, so the notes are still readable here).
+                            let reflection = makeReflectionContext(for: finished)
                             self.session = nil
                             self.selectedDayIndex = nil       // snap back to the new recommendation
-                            summary = result
+                            if let result { completion = CompletionResult(summary: result, reflection: reflection) }
                             reloadToken += 1
                         }, onTravel: { focus, equipment, minutes in
                             let idx = selectedDayIndex ?? plan.recommendedDayIndex
@@ -127,7 +153,7 @@ struct TodayView: View {
                  ? "Discards this travel session and drops you back to your programmed workout. Nothing is logged or progressed."
                  : "Discards the sets you've logged and resets the timer. This workout stays next in line and starts fresh — nothing is skipped or progressed.")
         }
-        .sheet(item: $summary) { SessionSummaryView(summary: $0) }
+        .sheet(item: $completion) { SessionSummaryView(summary: $0.summary, reflection: $0.reflection) }
         .task(id: reloadToken) { resolveSession() }
     }
 
@@ -266,9 +292,12 @@ private struct SessionScroll: View {
                         // History is keyed by the exercise actually being performed — after a
                         // this-session swap the logs' exerciseID differs from the prescription's.
                         let logs = session.sortedLogs.filter { $0.order == order }
-                        let exerciseID = logs.first(where: { !$0.isWarmup })?.exerciseID ?? p.exerciseID
+                        let noteLog = logs.first(where: { !$0.isWarmup })
+                        let exerciseID = noteLog?.exerciseID ?? p.exerciseID
                         ExerciseCard(prescription: p,
                                      logs: logs,
+                                     sessionNote: Binding(get: { noteLog?.note ?? "" },
+                                                          set: { noteLog?.note = $0 }),
                                      history: history[exerciseID],
                                      units: programme.units,
                                      displayUnits: displayUnits,
@@ -386,7 +415,11 @@ private struct SessionScroll: View {
         }
         .overlay(alignment: .bottomTrailing) { coachButton }
         .sheet(isPresented: $showCoach) {
-            CoachChatView(programme: programme, profile: profiles.first, session: session)
+            CoachChatView(programme: programme, profile: profiles.first, session: session,
+                          input: trainingInput) { action in
+                CoachActionDispatch.applyLive(action, session: session, programme: programme,
+                                              profile: profiles.first, input: trainingInput, context: context)
+            }
         }
     }
 
@@ -594,6 +627,8 @@ private struct WorkoutTimerRow: View {
 private struct ExerciseCard: View {
     let prescription: ExercisePrescription
     let logs: [SetLog]
+    /// Per-exercise "how did it go" note for this session (bound to the slot's canonical row).
+    let sessionNote: Binding<String>
     /// Past performance for this exercise (nil when it's never been done) — pre-fetched once by
     /// SessionScroll, so rendering the card touches no storage.
     let history: WorkoutService.ExerciseHistory?
@@ -608,6 +643,7 @@ private struct ExerciseCard: View {
     var onContinuationNext: (String) -> Void = { _ in }
 
     @State private var showNotes = false
+    @State private var showSessionNote = false
 
     private var displayName: String {
         logs.first(where: { !$0.isWarmup })?.exerciseName ?? prescription.exerciseName
@@ -652,6 +688,10 @@ private struct ExerciseCard: View {
                 Label(prescription.setupNotes.isEmpty ? "Add exercise notes" : "Edit exercise notes",
                       systemImage: "note.text")
             }
+            Button { showSessionNote = true } label: {
+                Label(sessionNote.wrappedValue.isEmpty ? "How did it go?" : "Edit session note",
+                      systemImage: "text.bubble")
+            }
             Menu {
                 Picker("Rest between sets", selection: restBinding) {
                     ForEach(restChoices, id: \.self) { Text("\($0) s").tag($0) }
@@ -672,6 +712,7 @@ private struct ExerciseCard: View {
         }
         .buttonStyle(.plain)
         .sheet(isPresented: $showNotes) { ExerciseNotesSheet(prescription: prescription) }
+        .sheet(isPresented: $showSessionNote) { SessionNoteSheet(exerciseName: displayName, note: sessionNote) }
     }
 
     /// Writes straight onto the prescription (the reusable template), so an adjusted rest carries
@@ -734,6 +775,13 @@ private struct ExerciseCard: View {
                             .font(.caption2).foregroundStyle(Theme.rir)
                             .lineLimit(2)
                     }
+                    // The session "how did it go" memo — distinct icon/colour from the blue setup
+                    // note; fed to the post-workout coach review.
+                    if !sessionNote.wrappedValue.isEmpty {
+                        Label(sessionNote.wrappedValue, systemImage: "text.bubble")
+                            .font(.caption2).foregroundStyle(Theme.secondaryText)
+                            .lineLimit(2)
+                    }
                 }
                 Spacer()
             }
@@ -794,6 +842,41 @@ private struct ExerciseNotesSheet: View {
             .padding(20)
             .background(Theme.background)
             .navigationTitle(prescription.exerciseName)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) { Button("Done") { dismiss() }.bold() }
+            }
+        }
+        .presentationDetents([.height(280)])
+        .preferredColorScheme(.dark)
+        .onAppear { focused = true }
+    }
+}
+
+/// Editor for the per-exercise SESSION note — a "how did it go" memo (e.g. "elbow twinged on the
+/// last 2 sets") that the post-workout coach review reads back.
+private struct SessionNoteSheet: View {
+    let exerciseName: String
+    @Binding var note: String
+    @Environment(\.dismiss) private var dismiss
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 10) {
+                TextField("e.g. elbow twinged on the last 2 sets", text: $note, axis: .vertical)
+                    .lineLimit(3...8)
+                    .focused($focused)
+                    .padding(12)
+                    .background(Theme.card, in: RoundedRectangle(cornerRadius: 12))
+                    .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.cardStroke))
+                Text("Shared with your coach for the post-workout review.")
+                    .font(.caption).foregroundStyle(Theme.secondaryText)
+                Spacer()
+            }
+            .padding(20)
+            .background(Theme.background)
+            .navigationTitle(exerciseName)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) { Button("Done") { dismiss() }.bold() }
@@ -980,6 +1063,12 @@ private struct SetRow: View {
 
     private func toggle() {
         guard isActive else { return }   // can't log sets until the workout is started
+        #if canImport(UIKit)
+        // Ticking a set means you're done typing its numbers — drop the number pad so it stops
+        // covering the rest-timer/drop-set bar that slides in underneath. The weight/reps fields are
+        // UIKit-backed (no @FocusState to clear), so resign the first responder app-wide.
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        #endif
         log.completed.toggle()
         guard log.completed else {
             // Untick: nothing celebratory — revoke any PR stamp and stop the rest timer.
@@ -1057,8 +1146,9 @@ private struct PRBadge: View {
         Text("PR")
             .font(.caption2.bold())
             .foregroundStyle(Theme.background)
+            .fixedSize()   // never let a tight row wrap it into a vertical P-over-R
             .padding(.horizontal, 6).padding(.vertical, 2)
-            .background(Theme.accentGradient, in: Capsule())
+            .background(Theme.prGradient, in: Capsule())
     }
 }
 
@@ -1134,8 +1224,27 @@ private struct ContinuationCueBar: View {
 // MARK: - Completion summary
 
 /// Post-workout recap: what you logged, and what each lift will do next time.
+/// Wraps the completion recap with an optional coach-review seed, so the `.sheet(item:)` presents
+/// both in lockstep (never the summary before the reflection is ready).
+private struct CompletionResult: Identifiable {
+    let id = UUID()
+    let summary: WorkoutService.SessionSummary
+    let reflection: ReflectionContext?
+}
+
+/// The Sendable-string seed + @MainActor apply closure for the post-session reflection. Built on the
+/// main actor at completion; the strings cross to the async reflector, the closure applies changes.
+struct ReflectionContext {
+    let grounding: String
+    let swapMenu: String
+    let namesByOrder: [Int: String]
+    let units: Units
+    let apply: @MainActor (ProposedAction) -> String
+}
+
 private struct SessionSummaryView: View {
     let summary: WorkoutService.SessionSummary
+    var reflection: ReflectionContext? = nil
     @AppStorage(displayUnitsDefaultsKey) private var displayOverrideRaw = DisplayUnitsPreference.follow.rawValue
     @Environment(\.dismiss) private var dismiss
     @State private var celebrate = false
@@ -1190,6 +1299,10 @@ private struct SessionSummaryView: View {
                     }
                     .padding(16)
                     .werkCard()
+
+                    if let reflection {
+                        PostSessionReflectionCard(reflection: reflection)
+                    }
                 }
                 .padding(.horizontal, 20)
                 .padding(.bottom, 30)
@@ -1225,6 +1338,45 @@ private struct SessionSummaryView: View {
             Text(label).font(.caption).foregroundStyle(Theme.secondaryText)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// The post-workout coach review, shown in the completion recap when the athlete left notes. Runs the
+/// reflection once on appear and renders any proposed programme/injury changes as the shared confirm
+/// cards.
+private struct PostSessionReflectionCard: View {
+    @StateObject private var reflector: PostSessionReflector
+
+    init(reflection: ReflectionContext) {
+        _reflector = StateObject(wrappedValue: PostSessionReflector(
+            grounding: reflection.grounding, swapMenu: reflection.swapMenu,
+            namesByOrder: reflection.namesByOrder, units: reflection.units, apply: reflection.apply))
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label("Coach review", systemImage: "sparkles")
+                .font(.subheadline.weight(.semibold)).foregroundStyle(Theme.accentGradient)
+            if reflector.thinking {
+                HStack(spacing: 8) {
+                    ProgressView().tint(Theme.accent)
+                    Text("Reflecting on your notes…").font(.caption).foregroundStyle(Theme.secondaryText)
+                }
+            }
+            if let text = reflector.reflectionText {
+                MarkdownText(markdown: text).font(.callout)
+            }
+            ForEach(reflector.proposals) { action in
+                ProposedActionCard(action: action,
+                                   state: reflector.actionStates[action.id] ?? .pending,
+                                   onApply: { reflector.apply(action) },
+                                   onDismiss: { reflector.dismiss(action) })
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .werkCard()
+        .task { await reflector.reflect() }
     }
 }
 

@@ -59,9 +59,20 @@ struct WerkApp: App {
                 // Clear any rest Live Activity whose countdown already elapsed — covers a finish that
                 // happened while backgrounded/locked, or one orphaned by a force-quit. Runs on launch
                 // and whenever the app returns to the foreground, so it can never stay stuck.
-                .task { await RestActivityController.endIfFinished() }
+                // Same cadence for the Health duplicate sweep: the watch workout usually syncs to the
+                // phone after we've already saved ours, so launch/foreground is the earliest we can
+                // spot the pair and drop our sensor-less copy.
+                .task {
+                    await RestActivityController.endIfFinished()
+                    await HealthKitManager.shared.removeWorkoutsDuplicatedByOtherSources()
+                }
                 .onChange(of: scenePhase) { _, phase in
-                    if phase == .active { Task { await RestActivityController.endIfFinished() } }
+                    if phase == .active {
+                        Task {
+                            await RestActivityController.endIfFinished()
+                            await HealthKitManager.shared.removeWorkoutsDuplicatedByOtherSources()
+                        }
+                    }
                 }
         }
         .modelContainer(container)

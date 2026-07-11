@@ -12,12 +12,24 @@ final class HealthKitManager: ObservableObject {
 
     private var shareTypes: Set<HKSampleType> { [HKObjectType.workoutType()] }
     private var readTypes: Set<HKObjectType> {
-        HKObjectType.quantityType(forIdentifier: .bodyMass).map { [$0] } ?? []
+        // Workout read access lets us see watch-recorded workouts, so we can skip/remove our own
+        // duplicate. Reading is silently unauthorised for older grants until the user re-runs the
+        // permission sheet (Settings → Review Health access).
+        var types: Set<HKObjectType> = [HKObjectType.workoutType()]
+        if let mass = HKObjectType.quantityType(forIdentifier: .bodyMass) { types.insert(mass) }
+        return types
     }
 
     /// True once the user has allowed us to write workouts.
     var canShareWorkouts: Bool {
         isAvailable && store.authorizationStatus(for: HKObjectType.workoutType()) == .sharingAuthorized
+    }
+
+    /// User preference: mirror completed sessions into Health at all. Defaults on; the Settings
+    /// toggle exists for athletes whose watch always records the workout anyway.
+    static let savesWorkoutsKey = "healthSavesWorkouts"
+    var savesWorkouts: Bool {
+        UserDefaults.standard.object(forKey: Self.savesWorkoutsKey) as? Bool ?? true
     }
 
     @discardableResult
@@ -32,10 +44,15 @@ final class HealthKitManager: ObservableObject {
     }
 
     /// Save a completed session as a strength-training workout (duration only — we don't estimate
-    /// energy). No-op unless the workout timer was used and sharing is authorized.
+    /// energy). No-op unless the workout timer was used and sharing is authorized. Skipped when the
+    /// user disabled it, or when another source (their watch) already recorded the same window —
+    /// the watch version wins, it has real heart-rate/energy data.
     func save(session: WorkoutSession) async {
-        guard canShareWorkouts, let start = session.startedAt, session.durationSeconds > 0 else { return }
+        guard savesWorkouts, canShareWorkouts,
+              let start = session.startedAt, session.durationSeconds > 0 else { return }
         let end = start.addingTimeInterval(TimeInterval(session.durationSeconds))
+        let overlapping = await strengthWorkouts(overlapping: start, end)
+        guard !overlapping.contains(where: { !$0.isFromThisApp }) else { return }
         let config = HKWorkoutConfiguration()
         config.activityType = .traditionalStrengthTraining
         let builder = HKWorkoutBuilder(healthStore: store, configuration: config, device: .local())
@@ -45,6 +62,39 @@ final class HealthKitManager: ObservableObject {
             _ = try await builder.finishWorkout()
         } catch {
             // best-effort
+        }
+    }
+
+    /// Delete Werk-written workouts that duplicate one from another source (usually the watch).
+    /// The watch workout typically syncs to the phone only AFTER we've saved ours — it's often
+    /// still running when the athlete taps Finish here — so the save-time check above can't catch
+    /// it. Run on app activation; best-effort like everything else in this file.
+    func removeWorkoutsDuplicatedByOtherSources() async {
+        guard canShareWorkouts else { return }
+        let now = Date()
+        let all = await strengthWorkouts(overlapping: now.addingTimeInterval(-7 * 24 * 3600), now)
+        let others = all.filter { !$0.isFromThisApp }
+        guard !others.isEmpty else { return }
+        for mine in all where mine.isFromThisApp {
+            if others.contains(where: { $0.startDate < mine.endDate && $0.endDate > mine.startDate }) {
+                try? await store.delete(mine)
+            }
+        }
+    }
+
+    /// Strength workouts whose time range overlaps [start, end]. Without workout read access this
+    /// only ever returns our own writes (HealthKit hides the rest, no error) — the duplicate logic
+    /// degrades to doing nothing rather than misfiring.
+    private func strengthWorkouts(overlapping start: Date, _ end: Date) async -> [HKWorkout] {
+        await withCheckedContinuation { continuation in
+            let predicate = HKQuery.predicateForSamples(withStart: start, end: end, options: [])
+            let query = HKSampleQuery(sampleType: .workoutType(), predicate: predicate,
+                                      limit: HKObjectQueryNoLimit, sortDescriptors: nil) { _, samples, _ in
+                let strength: Set<HKWorkoutActivityType> = [.traditionalStrengthTraining, .functionalStrengthTraining]
+                let workouts = (samples as? [HKWorkout])?.filter { strength.contains($0.workoutActivityType) } ?? []
+                continuation.resume(returning: workouts)
+            }
+            store.execute(query)
         }
     }
 
@@ -59,5 +109,11 @@ final class HealthKitManager: ObservableObject {
             }
             store.execute(query)
         }
+    }
+}
+
+private extension HKWorkout {
+    var isFromThisApp: Bool {
+        sourceRevision.source.bundleIdentifier == Bundle.main.bundleIdentifier
     }
 }

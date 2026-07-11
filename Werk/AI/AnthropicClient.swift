@@ -94,6 +94,49 @@ struct AnthropicClient {
         return text
     }
 
+    /// Call the API for a reply that MAY include tool calls (`tool_choice` left at the default
+    /// `auto`, so the model can answer in plain text, propose a tool call, or both in one turn).
+    /// Returns the joined assistant text plus any `tool_use` blocks as `ToolCall` values. Used by the
+    /// in-workout coach: the tool calls are surfaced to the athlete as confirm cards, never executed
+    /// automatically, so there is no multi-turn `tool_result` round-trip here — one assistant turn.
+    func converse(system: String, messages: [ChatTurn], tools: [ToolSpec],
+                  maxTokens: Int = 1024) async throws -> (text: String, toolCalls: [ToolCall]) {
+        let body: [String: Any] = [
+            "model": model,
+            "max_tokens": maxTokens,
+            "system": system,
+            "tools": tools.map(\.json),
+            "messages": messages.map { ["role": $0.role, "content": $0.content] }
+        ]
+        let request = try makeRequest(body: body)
+
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse else {
+            throw ClientError.decoding("No HTTP response")
+        }
+        guard (200..<300).contains(http.statusCode) else {
+            throw ClientError.http(http.statusCode, String(data: data, encoding: .utf8) ?? "")
+        }
+        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let content = root["content"] as? [[String: Any]] else {
+            throw ClientError.decoding("Malformed response envelope")
+        }
+        let text = content
+            .filter { $0["type"] as? String == "text" }
+            .compactMap { $0["text"] as? String }
+            .joined()
+        var calls: [ToolCall] = []
+        for block in content where block["type"] as? String == "tool_use" {
+            guard let id = block["id"] as? String, let name = block["name"] as? String,
+                  let input = block["input"] else { continue }
+            let inputData = (try? JSONSerialization.data(withJSONObject: input)) ?? Data("{}".utf8)
+            calls.append(ToolCall(id: id, name: name, inputJSON: inputData))
+        }
+        // A text-only answer is valid (the athlete just asked a question), and so is a tool-only turn
+        // (the card carries the message) — so, unlike `reply`, don't throw on empty text.
+        return (text, calls)
+    }
+
     /// Build the tool-forcing request (single-shot structured output).
     private func makeRequest(system: String, userPrompt: String, tool: ToolSpec) throws -> URLRequest {
         try makeRequest(body: [
@@ -135,6 +178,17 @@ struct AnthropicClient {
 struct ChatTurn: Equatable {
     let role: String
     let content: String
+}
+
+/// One `tool_use` block from a `converse` reply. Sendable value types only (`Data`, not
+/// `[String: Any]`), so it can cross the actor boundary back from the async client call.
+struct ToolCall: Sendable {
+    let id: String
+    let name: String
+    let inputJSON: Data
+    func decoded<T: Decodable>(_ type: T.Type) throws -> T {
+        try JSONDecoder().decode(T.self, from: inputJSON)
+    }
 }
 
 /// A JSON-schema tool definition for forcing structured output.

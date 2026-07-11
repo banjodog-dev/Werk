@@ -18,6 +18,17 @@ enum Theme {
             startPoint: .top, endPoint: .bottom
         )
     }
+    /// Electric-blue gradient for the PR badge — deliberately outside the green family so a record
+    /// reads as its own event, not just another accent fill.
+    static var prGradient: LinearGradient {
+        LinearGradient(
+            colors: [
+                Color(red: 0.45, green: 0.85, blue: 1.0),
+                Color(red: 0.13, green: 0.45, blue: 1.0),
+            ],
+            startPoint: .top, endPoint: .bottom
+        )
+    }
     /// Near-black app background.
     static let background = Color(red: 0.035, green: 0.045, blue: 0.05)
     /// Subtle elevated card fill + hairline stroke.

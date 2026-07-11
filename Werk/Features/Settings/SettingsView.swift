@@ -14,6 +14,7 @@ struct SettingsView: View {
     @State private var isRegenerating = false
     @State private var regenNote: String?
     @State private var healthConnected = HealthKitManager.shared.canShareWorkouts
+    @AppStorage(HealthKitManager.savesWorkoutsKey) private var healthSavesWorkouts = true
 
     @State private var showExporter = false
     @State private var showImporter = false
@@ -133,7 +134,18 @@ struct SettingsView: View {
             if !HealthKitManager.shared.isAvailable {
                 Text("Not available on this device.").foregroundStyle(Theme.secondaryText)
             } else if healthConnected {
-                Label("Completed workouts sync to Apple Health", systemImage: "heart.fill").foregroundStyle(.pink)
+                Toggle(isOn: $healthSavesWorkouts) {
+                    Label("Save workouts to Health", systemImage: "heart.fill").foregroundStyle(.pink)
+                }
+                .tint(Theme.accent)
+                Text("Werk skips (and cleans up) its own Health entry whenever your Apple Watch recorded the same workout — the watch version has real heart-rate data. Turn this off to never write workouts at all.")
+                    .font(.footnote).foregroundStyle(Theme.secondaryText)
+                Button("Review Health access") {
+                    // Re-runs the permission sheet for any newly added types (e.g. workout read
+                    // access, needed to spot watch duplicates). No-op if everything's granted.
+                    Task { await HealthKitManager.shared.requestAuthorization() }
+                }
+                .font(.footnote)
             } else {
                 Button("Connect Apple Health") {
                     Task {

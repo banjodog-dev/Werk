@@ -1,0 +1,225 @@
+import XCTest
+import SwiftData
+@testable import Werk
+
+/// Coverage for the coach's live-session mutations (removeExercise / setSetCount / adjustLoad) and
+/// the profile note append. The invariants under test: completed sets are never touched, `order`
+/// (the join key to the prescription) is never renumbered, the template is left alone by live edits,
+/// and drop clusters stay intact.
+@MainActor
+final class CoachMutationTests: XCTestCase {
+
+    private func makeContext() throws -> ModelContext {
+        let schema = Schema([
+            TrainingProfile.self, Programme.self, TrainingDay.self,
+            ExercisePrescription.self, WorkoutSession.self, SetLog.self
+        ])
+        let config = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)
+        let container = try ModelContainer(for: schema, configurations: [config])
+        return ModelContext(container)
+    }
+
+    private let input = TrainingInput(
+        goal: .hypertrophy, experience: .intermediate, daysPerWeek: 4, sessionMinutes: 60,
+        units: .kg, bodyweight: 80, equipment: [.barbell, .dumbbell, .machine, .cable, .pullupBar],
+        injuries: "", likes: "", dislikes: ""
+    )
+
+    private func startedSession(_ context: ModelContext) throws -> (Programme, WorkoutSession) {
+        let programme = WorkoutService.insert(ProgrammeFactory.make(input: input), into: context)
+        let session = try XCTUnwrap(WorkoutService.session(for: programme, week: 1, dayIndex: 0, context: context))
+        WorkoutService.start(session, context: context)
+        return (programme, session)
+    }
+
+    /// First slot whose working sets are plain straight sets at a real load — the clean case for
+    /// set-count / load edits (no drop cluster or top-set technique to reason about).
+    private func firstPlainLoadedOrder(_ session: WorkoutSession) -> Int? {
+        let orders = Set(session.sortedLogs.map(\.order)).sorted()
+        return orders.first { order in
+            let working = session.workingSets(forOrder: order)
+            return !working.isEmpty && working.allSatisfy { $0.specialSet == .none && $0.actualLoad > 0 }
+        }
+    }
+
+    // MARK: removeExercise
+
+    func testRemoveExerciseDropsIncompleteRowsButKeepsPrescriptionAndOtherSlots() throws {
+        let context = try makeContext()
+        let (programme, session) = try startedSession(context)
+        let orders = Set(session.sortedLogs.map(\.order)).sorted()
+        let target = try XCTUnwrap(orders.first)
+        let other = try XCTUnwrap(orders.dropFirst().first)
+        let otherBefore = session.sortedLogs.filter { $0.order == other }.map { $0.setIndex }
+
+        WorkoutService.removeExercise(order: target, from: session, context: context)
+
+        XCTAssertTrue(session.sortedLogs.filter { $0.order == target }.isEmpty,
+                      "all (incomplete) rows for the skipped slot are gone")
+        // The prescription for that slot survives (future weeks keep it).
+        XCTAssertNotNil(WorkoutService.prescription(forOrder: target, dayIndex: session.dayIndex, in: programme))
+        // Other slots are byte-for-byte undisturbed — order is never renumbered.
+        XCTAssertEqual(session.sortedLogs.filter { $0.order == other }.map { $0.setIndex }, otherBefore)
+    }
+
+    func testRemoveExerciseKeepsCompletedRows() throws {
+        let context = try makeContext()
+        let (_, session) = try startedSession(context)
+        let target = try XCTUnwrap(firstPlainLoadedOrder(session))
+        let working = session.workingSets(forOrder: target)
+        let keep = try XCTUnwrap(working.first)
+        keep.actualReps = keep.prescribedReps
+        keep.completed = true
+
+        WorkoutService.removeExercise(order: target, from: session, context: context)
+
+        let remaining = session.sortedLogs.filter { $0.order == target }
+        XCTAssertEqual(remaining.count, 1, "only the completed set survives")
+        XCTAssertTrue(remaining.first?.completed == true)
+    }
+
+    // MARK: setSetCount
+
+    func testSetSetCountGrowAppendsPlainWorkingRows() throws {
+        let context = try makeContext()
+        let (programme, session) = try startedSession(context)
+        let target = try XCTUnwrap(firstPlainLoadedOrder(session))
+        let before = session.workingSets(forOrder: target).count
+
+        WorkoutService.setSetCount(order: target, to: before + 2, in: session, programme: programme, context: context)
+
+        let after = session.workingSets(forOrder: target)
+        XCTAssertEqual(after.count, before + 2)
+        XCTAssertTrue(after.allSatisfy { !$0.isWarmup })
+        // New rows carry the working load, count for progression, and aren't pre-completed.
+        let load = after.first!.actualLoad
+        XCTAssertTrue(after.allSatisfy { $0.actualLoad == load && $0.countsForProgression })
+        XCTAssertTrue(after.contains { !$0.completed })
+        // setIndex stays contiguous within the slot.
+        XCTAssertEqual(Set(session.sortedLogs.filter { $0.order == target }.map(\.setIndex)).count,
+                       session.sortedLogs.filter { $0.order == target }.count)
+    }
+
+    func testSetSetCountShrinkRemovesTrailingIncompleteAndClampsToCompleted() throws {
+        let context = try makeContext()
+        let (programme, session) = try startedSession(context)
+        let target = try XCTUnwrap(firstPlainLoadedOrder(session))
+        var working = session.workingSets(forOrder: target)
+        // Ensure at least 4 working sets to exercise the clamp.
+        if working.count < 4 {
+            WorkoutService.setSetCount(order: target, to: 4, in: session, programme: programme, context: context)
+            working = session.workingSets(forOrder: target)
+        }
+        // Complete the first two.
+        for row in working.prefix(2) { row.actualReps = row.prescribedReps; row.completed = true }
+
+        WorkoutService.setSetCount(order: target, to: 3, in: session, programme: programme, context: context)
+        XCTAssertEqual(session.workingSets(forOrder: target).count, 3)
+        XCTAssertEqual(session.workingSets(forOrder: target).filter(\.completed).count, 2,
+                       "completed sets are never removed")
+
+        // Ask for 1 — must clamp to the 2 already logged.
+        WorkoutService.setSetCount(order: target, to: 1, in: session, programme: programme, context: context)
+        XCTAssertGreaterThanOrEqual(session.workingSets(forOrder: target).count, 2)
+    }
+
+    // MARK: adjustLoad
+
+    func testAdjustLoadFillsIncompleteWorkingSetsOnlyAndLeavesTemplateAlone() throws {
+        let context = try makeContext()
+        let (programme, session) = try startedSession(context)
+        let target = try XCTUnwrap(firstPlainLoadedOrder(session))
+        let p = try XCTUnwrap(WorkoutService.prescription(forOrder: target, dayIndex: session.dayIndex, in: programme))
+        let templateLoad = p.currentLoad
+        let working = session.workingSets(forOrder: target)
+        let done = try XCTUnwrap(working.first)
+        let originalLoad = done.actualLoad
+        done.actualReps = done.prescribedReps
+        done.completed = true
+
+        let newLoad = originalLoad + 5
+        WorkoutService.adjustLoad(order: target, to: newLoad, in: session, programme: programme, context: context)
+
+        XCTAssertEqual(done.actualLoad, originalLoad, "completed set is untouched")
+        let rounded = Estimators.round(newLoad, to: p.loadIncrement)
+        for row in session.workingSets(forOrder: target) where !row.completed {
+            XCTAssertEqual(row.actualLoad, rounded, accuracy: 0.001)
+        }
+        XCTAssertEqual(p.currentLoad, templateLoad, "the template is not touched by a live load edit")
+    }
+
+    // MARK: noteInjury
+
+    func testNoteInjuryAppendsWithoutOverwriting() throws {
+        let context = try makeContext()
+        let profile = TrainingProfile()
+        profile.injuries = "left knee"
+        context.insert(profile)
+
+        WorkoutService.noteInjury("right elbow tendinitis", profile: profile, context: context)
+        XCTAssertTrue(profile.injuries.contains("left knee"))
+        XCTAssertTrue(profile.injuries.contains("right elbow tendinitis"))
+
+        // Dedup: adding the same note again is a no-op.
+        let before = profile.injuries
+        WorkoutService.noteInjury("right elbow tendinitis", profile: profile, context: context)
+        XCTAssertEqual(profile.injuries, before)
+    }
+
+    func testNoteInjuryOnEmptyProfileHasNoLeadingSeparator() throws {
+        let context = try makeContext()
+        let profile = TrainingProfile()
+        context.insert(profile)
+        WorkoutService.noteInjury("left elbow", profile: profile, context: context)
+        XCTAssertEqual(profile.injuries, "left elbow")
+    }
+
+    // MARK: top-set / backoff scheme (the strength-primary case the reviewer flagged)
+
+    private func startedStrengthSession(_ context: ModelContext) throws -> (Programme, WorkoutSession) {
+        let strength = TrainingInput(
+            goal: .strength, experience: .intermediate, daysPerWeek: 4, sessionMinutes: 60,
+            units: .kg, bodyweight: 80, equipment: [.barbell, .dumbbell, .machine, .cable, .pullupBar],
+            injuries: "", likes: "", dislikes: "")
+        let programme = WorkoutService.insert(ProgrammeFactory.make(input: strength), into: context)
+        let session = try XCTUnwrap(WorkoutService.session(for: programme, week: 1, dayIndex: 0, context: context))
+        WorkoutService.start(session, context: context)
+        return (programme, session)
+    }
+
+    private func firstTopSetOrder(_ session: WorkoutSession) -> Int? {
+        Set(session.sortedLogs.map(\.order)).sorted().first { order in
+            session.workingSets(forOrder: order).contains { $0.specialSet == .topSetBackoff }
+        }
+    }
+
+    func testSetSetCountGrowsTopSetBackoffSchemeAndKeepsTheTopSet() throws {
+        let context = try makeContext()
+        let (programme, session) = try startedStrengthSession(context)
+        let target = try XCTUnwrap(firstTopSetOrder(session), "strength programme should have a top-set primary")
+        let before = session.workingSets(forOrder: target).count
+
+        let result = WorkoutService.setSetCount(order: target, to: before + 1, in: session, programme: programme, context: context)
+
+        XCTAssertEqual(result, before + 1, "a top-set/backoff slot grows by adding a backoff set")
+        XCTAssertEqual(session.workingSets(forOrder: target).count, before + 1)
+        XCTAssertEqual(session.workingSets(forOrder: target).filter { $0.specialSet == .topSetBackoff }.count, 1,
+                       "the single top set is preserved")
+    }
+
+    func testAdjustLoadKeepsBackoffLighterThanTopSet() throws {
+        let context = try makeContext()
+        let (programme, session) = try startedStrengthSession(context)
+        let target = try XCTUnwrap(firstTopSetOrder(session))
+
+        WorkoutService.adjustLoad(order: target, to: 120, in: session, programme: programme, context: context)
+
+        let working = session.workingSets(forOrder: target)
+        let top = try XCTUnwrap(working.first { $0.specialSet == .topSetBackoff })
+        let backoffs = working.filter { $0.specialSet == .backoff }
+        XCTAssertFalse(backoffs.isEmpty)
+        for b in backoffs {
+            XCTAssertLessThan(b.actualLoad, top.actualLoad, "backoff sets stay lighter than the top set")
+        }
+    }
+}

@@ -1,4 +1,13 @@
 import Foundation
+import SwiftData
+
+/// Build-time feature gates.
+enum Features {
+    /// When off, the in-workout coach still answers questions (the shipped chat), but does NOT propose
+    /// or apply live changes (skip/swap/adjust) and the post-session reflection is suppressed — i.e.
+    /// the coach never mutates workout data. Flip to `true` once the live-edit loop is device-tested.
+    static let coachLiveEdits = false
+}
 
 /// Builds the grounding text that both the programme-summary screen and the in-workout coach feed
 /// to Claude: the full designed programme plus the inputs that shaped it. Kept in one place so the
@@ -59,6 +68,43 @@ enum CoachContext {
         }
         return names
     }
+
+    /// Live per-set state for the coach's tools: one line per exercise keyed by its SLOT number (==
+    /// SetLog.order == prescription.order — the stable handle the tools address), how many working
+    /// sets are done, the completed sets' actual reps/RIR (so the coach can reason "you've done 2 of
+    /// 3"), and any per-exercise note. Loads are in the athlete's units.
+    static func liveState(_ session: WorkoutSession, units: Units, notesByOrder: [Int: String] = [:]) -> String {
+        var lines = ["LIVE SESSION STATE (address exercises by their slot number; loads in \(units.display)):"]
+        var seen = Set<Int>()
+        for order in session.sortedLogs.map(\.order) where seen.insert(order).inserted {
+            let working = session.workingSets(forOrder: order)
+                .filter { !($0.specialSet == .dropSet && !$0.countsForProgression) }
+            guard let first = working.first ?? session.sortedLogs.first(where: { $0.order == order }) else { continue }
+            let done = working.filter(\.completed)
+            let detail = done.isEmpty ? "" : " (" + done.map {
+                "\(Format.load($0.actualLoad, units: units, mode: $0.loadMode))×\($0.actualReps) @\(Format.rir($0.rir))"
+            }.joined(separator: "; ") + ")"
+            var line = "  [slot \(order)] \(first.exerciseName) — \(done.count) of \(working.count) working sets done\(detail)"
+            let note = notesByOrder[order] ?? session.exerciseNote(forOrder: order)
+            if !note.isEmpty { line += " · note: \"\(note)\"" }
+            lines.append(line)
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    /// Catalog movements the athlete can do with their equipment (excluding ones already in the
+    /// session), so the coach can only pick a valid `toExerciseID` for a swap. Capped for prompt size.
+    static func swapMenu(input: TrainingInput, exclude: Set<String>,
+                         catalog: ExerciseCatalog = .shared) -> String {
+        let options = catalog.available(with: input.equipment)
+            .filter { !exclude.contains($0.id) }
+            .prefix(60)
+        var lines = ["SWAP MENU (pick toExerciseID EXACTLY from this list):"]
+        for def in options {
+            lines.append("  \(def.id): \(def.name) [\(def.primaryMuscle.rawValue), \(def.pattern)]")
+        }
+        return lines.joined(separator: "\n")
+    }
 }
 
 /// Produces the user-facing "how this programme was developed" summary. Prefers a Claude-written
@@ -117,6 +163,168 @@ enum ProgrammeExplainer {
     }
 }
 
+/// A change the coach PROPOSES to the athlete — rendered as a confirm card and only dispatched to a
+/// `WorkoutService` mutation when the athlete taps Apply. A Sendable value type: it crosses back from
+/// the async client call and is applied on the main actor. Carries both the human-readable card copy
+/// (`title`/`detail`/`applyLabel`) and the opaque payload the dispatcher needs.
+struct ProposedAction: Identifiable, Equatable, Sendable {
+    enum Kind: String, Sendable { case skip, swap, adjust, noteInjury }
+    let id = UUID()
+    let kind: Kind
+    let title: String
+    let detail: String
+    let applyLabel: String
+    // Payload
+    let order: Int
+    let toExerciseID: String?
+    let newSets: Int?
+    let newLoad: Double?
+    let injuryText: String?
+    let scope: WorkoutService.SwapScope
+
+    var iconName: String {
+        switch kind {
+        case .skip: return "forward.end"
+        case .swap: return "arrow.left.arrow.right"
+        case .adjust: return "slider.horizontal.3"
+        case .noteInjury: return "cross.case"
+        }
+    }
+}
+
+// Decoded tool inputs. File-private so both WorkoutCoach and PostSessionReflector can reuse them.
+private struct SkipArgs: Decodable { let order: Int; let exerciseName: String; let reason: String }
+private struct SwapArgs: Decodable { let order: Int; let exerciseName: String; let toExerciseID: String; let reason: String }
+private struct AdjustArgs: Decodable { let order: Int; let exerciseName: String; let sets: Int?; let load: Double?; let reason: String }
+private struct InjuryArgs: Decodable { let text: String; let reason: String }
+
+/// The coach's tool definitions. Exercises are addressed by `order` (the slot number, validated
+/// against the live session) plus `exerciseName` (a self-confirming label).
+enum CoachTools {
+    static func live() -> [ToolSpec] { [skip, swap, adjust, noteInjury] }
+    static func reflect() -> [ToolSpec] { [swap, adjust, noteInjury] }   // no skip — the session is over
+
+    private static var skip: ToolSpec {
+        ToolSpec(name: "skip_exercise",
+                 description: "Propose dropping the remaining sets of one exercise from today's session (e.g. the athlete has pain or is short on time).",
+                 inputSchema: obj(["order": int("Slot number from LIVE SESSION STATE."),
+                                   "exerciseName": str("The exercise being skipped."),
+                                   "reason": str("Short reason for the athlete, e.g. 'elbow pain'.")],
+                                  required: ["order", "exerciseName", "reason"]))
+    }
+    private static var swap: ToolSpec {
+        ToolSpec(name: "swap_exercise",
+                 description: "Propose replacing one exercise with a different movement.",
+                 inputSchema: obj(["order": int("Slot number from LIVE SESSION STATE."),
+                                   "exerciseName": str("The movement being replaced."),
+                                   "toExerciseID": str("EXACT id from the SWAP MENU."),
+                                   "reason": str("Short reason for the athlete.")],
+                                  required: ["order", "exerciseName", "toExerciseID", "reason"]))
+    }
+    private static var adjust: ToolSpec {
+        ToolSpec(name: "adjust_exercise",
+                 description: "Propose changing the number of working sets and/or the load on the remaining sets of one exercise. Provide at least one of sets or load.",
+                 inputSchema: obj(["order": int("Slot number from LIVE SESSION STATE."),
+                                   "exerciseName": str("The exercise being adjusted."),
+                                   "sets": int("New TOTAL working-set count. Omit to leave unchanged."),
+                                   "load": num("New displayed load (athlete's units) for the remaining sets. Omit to leave unchanged."),
+                                   "reason": str("Short reason for the athlete.")],
+                                  required: ["order", "exerciseName", "reason"]))
+    }
+    private static var noteInjury: ToolSpec {
+        ToolSpec(name: "note_injury",
+                 description: "Record a limitation on the athlete's profile so future programme design steers around it.",
+                 inputSchema: obj(["text": str("Concise limitation, e.g. 'left elbow — tennis elbow; avoid heavy direct biceps'."),
+                                   "reason": str("Short reason for the athlete.")],
+                                  required: ["text", "reason"]))
+    }
+
+    private static func obj(_ props: [String: Any], required: [String]) -> [String: Any] {
+        ["type": "object", "properties": props, "required": required]
+    }
+    private static func str(_ d: String) -> [String: Any] { ["type": "string", "description": d] }
+    private static func int(_ d: String) -> [String: Any] { ["type": "integer", "description": d] }
+    private static func num(_ d: String) -> [String: Any] { ["type": "number", "description": d] }
+}
+
+/// Applies a confirmed `ProposedAction` on the main actor and returns a short receipt line for the
+/// chat/summary transcript. Split by scope: live changes mutate today's session; programme changes
+/// (from the post-session reflection) edit the template for future weeks.
+enum CoachActionDispatch {
+    @MainActor
+    static func applyLive(_ a: ProposedAction, session: WorkoutSession, programme: Programme,
+                          profile: TrainingProfile?, input: TrainingInput, context: ModelContext) -> String {
+        let name = liveName(a.order, session) ?? "that exercise"
+        switch a.kind {
+        case .skip:
+            WorkoutService.removeExercise(order: a.order, from: session, context: context)
+            return "Done — dropped the remaining sets of \(name) from today."
+        case .swap:
+            guard let toID = a.toExerciseID, let def = ExerciseCatalog.shared.exercise(id: toID),
+                  let p = WorkoutService.prescription(forOrder: a.order, dayIndex: session.dayIndex, in: programme) else {
+                return "Couldn't find that exercise to swap in."
+            }
+            WorkoutService.swap(prescription: p, to: def, scope: .thisSession,
+                                input: input, session: session, programme: programme, context: context)
+            return "Done — swapped in \(def.name) for today."
+        case .adjust:
+            var parts: [String] = []
+            if let sets = a.newSets {
+                let actual = WorkoutService.setSetCount(order: a.order, to: sets, in: session, programme: programme, context: context)
+                parts.append("\(actual) working sets")
+            }
+            if let load = a.newLoad {
+                WorkoutService.adjustLoad(order: a.order, to: load, in: session, programme: programme, context: context)
+                parts.append("\(Format.load(load, units: programme.units)) on the remaining sets")
+            }
+            return parts.isEmpty ? "Nothing to change." : "Done — \(name) now \(parts.joined(separator: " and "))."
+        case .noteInjury:
+            WorkoutService.noteInjury(a.injuryText ?? "", profile: profile, context: context)
+            return "Noted — added it to your profile so future sessions steer around it."
+        }
+    }
+
+    @MainActor
+    static func applyProgramme(_ a: ProposedAction, dayIndex: Int, programme: Programme,
+                               profile: TrainingProfile?, input: TrainingInput, context: ModelContext) -> String {
+        switch a.kind {
+        case .noteInjury:
+            WorkoutService.noteInjury(a.injuryText ?? "", profile: profile, context: context)
+            return "Noted — added it to your profile."
+        case .swap:
+            guard let toID = a.toExerciseID, let def = ExerciseCatalog.shared.exercise(id: toID),
+                  let p = WorkoutService.prescription(forOrder: a.order, dayIndex: dayIndex, in: programme) else {
+                return "Couldn't find that exercise to swap in."
+            }
+            // session: nil ⇒ rewrites the template only; the completed session's rows are left intact.
+            WorkoutService.swap(prescription: p, to: def, scope: .futureWeeks,
+                                input: input, session: nil, programme: programme, context: context)
+            return "Done — \(def.name) will replace it from next week."
+        case .adjust:
+            guard let p = WorkoutService.prescription(forOrder: a.order, dayIndex: dayIndex, in: programme) else {
+                return "Couldn't find that exercise."
+            }
+            var parts: [String] = []
+            if let sets = a.newSets { p.sets = sets; p.baseSets = sets; parts.append("\(sets) sets") }
+            if let load = a.newLoad {
+                p.currentLoad = Estimators.round(load, to: p.loadIncrement)
+                p.blockStartLoad = p.currentLoad
+                parts.append("\(Format.load(p.currentLoad, units: programme.units)) to start")
+            }
+            try? context.save()
+            return parts.isEmpty ? "Nothing to change." : "Done — updated to \(parts.joined(separator: " and ")) going forward."
+        case .skip:
+            return "Skipping only applies during a session."
+        }
+    }
+
+    @MainActor
+    private static func liveName(_ order: Int, _ session: WorkoutSession) -> String? {
+        session.sortedLogs.first { $0.order == order && !$0.isWarmup }?.exerciseName
+            ?? session.sortedLogs.first { $0.order == order }?.exerciseName
+    }
+}
+
 /// In-workout chat assistant. Holds the conversation for the current session (in memory only) and
 /// is seeded with full knowledge of the programme and the athlete's inputs.
 @MainActor
@@ -125,19 +333,39 @@ final class WorkoutCoach: ObservableObject {
         let id = UUID()
         let role: String          // "user" | "assistant"
         let text: String
+        var actions: [ProposedAction] = []   // change proposals attached to an assistant turn
     }
+
+    /// Resolution state of a proposed action, keyed by `action.id` (absent ⇒ pending).
+    enum ActionState: Equatable, Sendable { case pending, applied(String), dismissed }
 
     @Published private(set) var messages: [Message] = []
     @Published private(set) var thinking = false
+    @Published private(set) var actionStates: [UUID: ActionState] = [:]
 
     /// Example prompts shown before the first message — tailored to today's actual exercises.
     let starters: [String]
 
     private let system: String
+    private let programme: Programme
+    private let profile: TrainingProfile?
+    private let session: WorkoutSession?
+    private let input: TrainingInput
+    private let catalog: ExerciseCatalog
+    /// Injected by the view so the SwiftData mutation runs on @MainActor with the live environment.
+    private let applyHandler: @MainActor (ProposedAction) -> String
 
-    init(programme: Programme, profile: TrainingProfile?, session: WorkoutSession? = nil) {
+    init(programme: Programme, profile: TrainingProfile?, session: WorkoutSession?,
+         input: TrainingInput, catalog: ExerciseCatalog = .shared,
+         apply: @escaping @MainActor (ProposedAction) -> String) {
+        self.programme = programme
+        self.profile = profile
+        self.session = session
+        self.input = input
+        self.catalog = catalog
+        self.applyHandler = apply
         self.starters = Self.starters(for: session, programme: programme)
-        self.system = """
+        var sys = """
         You are the athlete's personal strength & hypertrophy coach, available during their workout. \
         Answer their questions clearly and concisely (a few sentences unless they ask for more). You \
         have full knowledge of their programme and the inputs behind it, shown below — use it to give \
@@ -152,7 +380,24 @@ final class WorkoutCoach: ObservableObject {
 
         \(CoachContext.describe(programme: programme, profile: profile, currentSession: session))
         """
+        if let session {
+            let exclude = Set(session.sortedLogs.map(\.exerciseID))
+            sys += "\n\n" + CoachContext.liveState(session, units: programme.units)
+            sys += "\n\n" + CoachContext.swapMenu(input: input, exclude: exclude, catalog: catalog)
+            sys += "\n\n" + Self.toolGuidance
+        }
+        self.system = sys
     }
+
+    private static let toolGuidance = """
+    MAKING CHANGES: When the athlete asks to skip, swap, lighten/increase the load, or change the \
+    number of sets of an exercise — or reports pain that clearly warrants one of those — PROPOSE the \
+    change by calling the matching tool (skip_exercise, swap_exercise, adjust_exercise, note_injury). \
+    Address exercises by their slot number from LIVE SESSION STATE; pick swap targets ONLY by an exact \
+    id from the SWAP MENU. You may also reply in text in the same turn. NEVER claim a change is done — \
+    every proposal is shown to the athlete to confirm first. If they're just asking a question, answer \
+    in text with no tool.
+    """
 
     /// Build example questions from today's session so they reference real exercises on screen.
     private static func starters(for session: WorkoutSession?, programme: Programme) -> [String] {
@@ -179,16 +424,189 @@ final class WorkoutCoach: ObservableObject {
             return
         }
         thinking = true
+        // Transcript stays PURE text turns — tool_use blocks aren't echoed back, so there's no
+        // tool_result obligation; the post-apply receipt keeps continuity.
         let history = messages.map { ChatTurn(role: $0.role, content: $0.text) }
+        let hasSession = session != nil
         Task {
+            var client = AnthropicClient(endpoint: endpoint)
+            client.model = "claude-sonnet-5"   // fast/cheap for the interactive loop; design stays Opus
             do {
-                let reply = try await AnthropicClient(endpoint: endpoint)
-                    .reply(system: system, messages: history, maxTokens: 700)
-                messages.append(Message(role: "assistant", text: reply))
+                if hasSession && Features.coachLiveEdits {
+                    let (reply, calls) = try await client.converse(
+                        system: system, messages: history, tools: CoachTools.live(), maxTokens: 700)
+                    receive(text: reply, calls: calls)
+                } else {
+                    // Chat-only (shipped behaviour): the coach answers but proposes no live changes.
+                    let reply = try await client.reply(system: system, messages: history, maxTokens: 700)
+                    messages.append(Message(role: "assistant", text: reply))
+                }
             } catch {
                 messages.append(Message(role: "assistant", text: "Sorry — I couldn't reach the coach just now. (\(error.localizedDescription))"))
             }
             thinking = false
+        }
+    }
+
+    /// Fold a `converse` reply into the transcript: attach the first actionable proposal to the
+    /// assistant bubble, and synthesise text from the proposal if the model returned only a tool call.
+    private func receive(text: String, calls: [ToolCall]) {
+        let action = calls.lazy.compactMap { self.proposedAction(from: $0) }.first
+        let body = text.isEmpty ? (action?.detail ?? "Okay.") : text
+        messages.append(Message(role: "assistant", text: body, actions: action.map { [$0] } ?? []))
+        if let action { actionStates[action.id] = .pending }
+    }
+
+    /// Apply a confirmed proposal via the injected handler; idempotent against double-taps.
+    func apply(_ action: ProposedAction) {
+        guard actionStates[action.id] == nil || actionStates[action.id] == .pending else { return }
+        let receipt = applyHandler(action)
+        actionStates[action.id] = .applied(receipt)
+        messages.append(Message(role: "assistant", text: receipt))
+    }
+
+    func dismiss(_ action: ProposedAction) { actionStates[action.id] = .dismissed }
+
+    private func liveName(_ order: Int) -> String? {
+        session?.sortedLogs.first { $0.order == order && !$0.isWarmup }?.exerciseName
+            ?? session?.sortedLogs.first { $0.order == order }?.exerciseName
+    }
+
+    /// Validate a decoded tool call against the live session and build a display-ready proposal.
+    /// Returns nil (silently ignored) when the slot/target is unresolvable or the adjust is empty.
+    private func proposedAction(from call: ToolCall) -> ProposedAction? {
+        switch call.name {
+        case "skip_exercise":
+            guard let a = try? call.decoded(SkipArgs.self), let name = liveName(a.order) else { return nil }
+            return ProposedAction(kind: .skip, title: "Skip \(name)",
+                                  detail: "Drops the remaining sets of \(name) from today’s session. \(a.reason)",
+                                  applyLabel: "Skip it", order: a.order, toExerciseID: nil,
+                                  newSets: nil, newLoad: nil, injuryText: nil, scope: .thisSession)
+        case "swap_exercise":
+            guard let a = try? call.decoded(SwapArgs.self), let name = liveName(a.order),
+                  let def = catalog.exercise(id: a.toExerciseID) else { return nil }
+            return ProposedAction(kind: .swap, title: "Swap \(name)",
+                                  detail: "Replaces \(name) with \(def.name) for today. \(a.reason)",
+                                  applyLabel: "Swap", order: a.order, toExerciseID: def.id,
+                                  newSets: nil, newLoad: nil, injuryText: nil, scope: .thisSession)
+        case "adjust_exercise":
+            guard let a = try? call.decoded(AdjustArgs.self), let name = liveName(a.order),
+                  a.sets != nil || a.load != nil else { return nil }
+            var bits: [String] = []
+            if let s = a.sets { bits.append("\(s) working sets") }
+            if let l = a.load { bits.append("\(Format.load(l, units: programme.units)) on the remaining sets") }
+            return ProposedAction(kind: .adjust, title: "Adjust \(name)",
+                                  detail: "\(name): \(bits.joined(separator: ", ")). \(a.reason)",
+                                  applyLabel: "Apply", order: a.order, toExerciseID: nil,
+                                  newSets: a.sets, newLoad: a.load, injuryText: nil, scope: .thisSession)
+        case "note_injury":
+            guard let a = try? call.decoded(InjuryArgs.self) else { return nil }
+            return ProposedAction(kind: .noteInjury, title: "Note in your profile",
+                                  detail: "Records: “\(a.text)”. \(a.reason)",
+                                  applyLabel: "Save", order: -1, toExerciseID: nil,
+                                  newSets: nil, newLoad: nil, injuryText: a.text, scope: .thisSession)
+        default:
+            return nil
+        }
+    }
+}
+
+/// Post-session reflection: on completing a workout, if the athlete left per-exercise notes, review
+/// them and propose PROGRAMME/injury changes (never touching the finished session). Shares the tool
+/// core with the live coach; every proposal is still gated by a confirm card.
+@MainActor
+final class PostSessionReflector: ObservableObject {
+    @Published private(set) var thinking = false
+    @Published private(set) var reflectionText: String?
+    @Published private(set) var proposals: [ProposedAction] = []
+    @Published private(set) var actionStates: [UUID: WorkoutCoach.ActionState] = [:]
+
+    private let grounding: String
+    private let swapMenu: String
+    private let namesByOrder: [Int: String]
+    private let units: Units
+    private let applyHandler: @MainActor (ProposedAction) -> String
+    private var didRun = false
+
+    init(grounding: String, swapMenu: String, namesByOrder: [Int: String], units: Units,
+         apply: @escaping @MainActor (ProposedAction) -> String) {
+        self.grounding = grounding
+        self.swapMenu = swapMenu
+        self.namesByOrder = namesByOrder
+        self.units = units
+        self.applyHandler = apply
+    }
+
+    func reflect() async {
+        guard !didRun else { return }
+        didRun = true
+        guard let endpoint = APIKeyProvider.endpoint else { return }
+        thinking = true
+        let system = """
+        You are the athlete's strength coach reviewing a workout they just COMPLETED. Below are the \
+        programme, the session (with which sets were done vs prescribed), and any per-exercise notes \
+        the athlete left. Give a short, encouraging reflection (2–4 sentences). If a note reveals \
+        something worth carrying forward — a nagging injury, a movement to swap out, or a set count to \
+        change for future weeks — PROPOSE it with a tool (swap_exercise, adjust_exercise, note_injury). \
+        Be conservative: only propose when the note clearly warrants it. Address exercises by their slot \
+        number; swap targets must come from the SWAP MENU by exact id. Do NOT propose skipping — the \
+        session is already done.
+
+        \(grounding)
+
+        \(swapMenu)
+        """
+        do {
+            let client = AnthropicClient(endpoint: endpoint, model: "claude-sonnet-5")
+            let (text, calls) = try await client.converse(
+                system: system,
+                messages: [ChatTurn(role: "user", content: "Reflect on my session and the notes I left.")],
+                tools: CoachTools.reflect(), maxTokens: 700)
+            reflectionText = text.isEmpty ? nil : text
+            let actions = calls.compactMap { proposedAction(from: $0) }
+            proposals = actions
+            for a in actions { actionStates[a.id] = .pending }
+        } catch {
+            reflectionText = nil
+        }
+        thinking = false
+    }
+
+    func apply(_ action: ProposedAction) {
+        guard actionStates[action.id] == nil || actionStates[action.id] == .pending else { return }
+        let receipt = applyHandler(action)
+        actionStates[action.id] = .applied(receipt)
+    }
+
+    func dismiss(_ action: ProposedAction) { actionStates[action.id] = .dismissed }
+
+    private func proposedAction(from call: ToolCall) -> ProposedAction? {
+        switch call.name {
+        case "swap_exercise":
+            guard let a = try? call.decoded(SwapArgs.self), let name = namesByOrder[a.order],
+                  let def = ExerciseCatalog.shared.exercise(id: a.toExerciseID) else { return nil }
+            return ProposedAction(kind: .swap, title: "Swap \(name) going forward",
+                                  detail: "Replaces \(name) with \(def.name) in future weeks. \(a.reason)",
+                                  applyLabel: "Swap", order: a.order, toExerciseID: def.id,
+                                  newSets: nil, newLoad: nil, injuryText: nil, scope: .futureWeeks)
+        case "adjust_exercise":
+            guard let a = try? call.decoded(AdjustArgs.self), let name = namesByOrder[a.order],
+                  a.sets != nil || a.load != nil else { return nil }
+            var bits: [String] = []
+            if let s = a.sets { bits.append("\(s) sets") }
+            if let l = a.load { bits.append("\(Format.load(l, units: units)) to start") }
+            return ProposedAction(kind: .adjust, title: "Adjust \(name) going forward",
+                                  detail: "\(name): \(bits.joined(separator: ", ")) in future weeks. \(a.reason)",
+                                  applyLabel: "Apply", order: a.order, toExerciseID: nil,
+                                  newSets: a.sets, newLoad: a.load, injuryText: nil, scope: .futureWeeks)
+        case "note_injury":
+            guard let a = try? call.decoded(InjuryArgs.self) else { return nil }
+            return ProposedAction(kind: .noteInjury, title: "Note in your profile",
+                                  detail: "Records: “\(a.text)”. \(a.reason)",
+                                  applyLabel: "Save", order: -1, toExerciseID: nil,
+                                  newSets: nil, newLoad: nil, injuryText: a.text, scope: .futureWeeks)
+        default:
+            return nil
         }
     }
 }

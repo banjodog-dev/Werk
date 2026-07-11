@@ -9,8 +9,10 @@ struct CoachChatView: View {
     @State private var draft = ""
     @FocusState private var inputFocused: Bool
 
-    init(programme: Programme, profile: TrainingProfile?, session: WorkoutSession?) {
-        _coach = StateObject(wrappedValue: WorkoutCoach(programme: programme, profile: profile, session: session))
+    init(programme: Programme, profile: TrainingProfile?, session: WorkoutSession?,
+         input: TrainingInput, apply: @escaping @MainActor (ProposedAction) -> String) {
+        _coach = StateObject(wrappedValue: WorkoutCoach(programme: programme, profile: profile,
+                                                        session: session, input: input, apply: apply))
     }
 
     var body: some View {
@@ -76,21 +78,32 @@ struct CoachChatView: View {
 
     private func bubble(_ m: WorkoutCoach.Message) -> some View {
         let isUser = m.role == "user"
-        return HStack {
-            if isUser { Spacer(minLength: 40) }
-            Group {
-                if isUser {
-                    Text(m.text).foregroundStyle(Theme.background)
-                } else {
-                    MarkdownText(markdown: m.text)
+        return VStack(alignment: isUser ? .trailing : .leading, spacing: 8) {
+            HStack {
+                if isUser { Spacer(minLength: 40) }
+                Group {
+                    if isUser {
+                        Text(m.text).foregroundStyle(Theme.background)
+                    } else {
+                        MarkdownText(markdown: m.text)
+                    }
                 }
+                .font(.callout)
+                .padding(.horizontal, 14).padding(.vertical, 10)
+                .background(isUser ? AnyShapeStyle(Theme.accentGradient) : AnyShapeStyle(Color.white.opacity(0.06)),
+                            in: RoundedRectangle(cornerRadius: 16))
+                .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(isUser ? .clear : Theme.cardStroke))
+                if !isUser { Spacer(minLength: 40) }
             }
-            .font(.callout)
-            .padding(.horizontal, 14).padding(.vertical, 10)
-            .background(isUser ? AnyShapeStyle(Theme.accentGradient) : AnyShapeStyle(Color.white.opacity(0.06)),
-                        in: RoundedRectangle(cornerRadius: 16))
-            .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(isUser ? .clear : Theme.cardStroke))
-            if !isUser { Spacer(minLength: 40) }
+            // A record-setting change proposal rides under the assistant bubble as an inline confirm
+            // card — each resolves independently, so the athlete can accept the load drop and reject
+            // the skip.
+            ForEach(m.actions) { action in
+                ProposedActionCard(action: action,
+                                   state: coach.actionStates[action.id] ?? .pending,
+                                   onApply: { coach.apply(action) },
+                                   onDismiss: { coach.dismiss(action) })
+            }
         }
         .frame(maxWidth: .infinity, alignment: isUser ? .trailing : .leading)
     }
@@ -124,5 +137,53 @@ struct CoachChatView: View {
         coach.send(text)
         draft = ""
         inputFocused = false
+    }
+}
+
+/// The inline confirm card for a coach change proposal. Shared by the live chat and the post-session
+/// reflection — one component for the whole "AI proposes, you confirm" flow.
+struct ProposedActionCard: View {
+    let action: ProposedAction
+    let state: WorkoutCoach.ActionState
+    let onApply: () -> Void
+    let onDismiss: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Image(systemName: action.iconName).foregroundStyle(Theme.accentGradient)
+                Text(action.title).font(.subheadline.weight(.semibold)).foregroundStyle(.white)
+            }
+            Text(action.detail).font(.caption).foregroundStyle(Theme.secondaryText)
+            switch state {
+            case .pending:
+                HStack(spacing: 10) {
+                    Button(action: onApply) {
+                        Text(action.applyLabel).font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity).padding(.vertical, 10)
+                            .background(Theme.accentGradient, in: RoundedRectangle(cornerRadius: 11))
+                            .foregroundStyle(Theme.background)
+                    }
+                    .buttonStyle(.plain)
+                    Button(action: onDismiss) {
+                        Text("Dismiss").font(.subheadline)
+                            .frame(maxWidth: .infinity).padding(.vertical, 10)
+                            .foregroundStyle(Theme.secondaryText)
+                            .overlay(RoundedRectangle(cornerRadius: 11).strokeBorder(Theme.cardStroke))
+                    }
+                    .buttonStyle(.plain)
+                }
+            case .applied:
+                Label("Applied", systemImage: "checkmark.circle.fill")
+                    .font(.caption.weight(.semibold)).foregroundStyle(Theme.accent)
+            case .dismissed:
+                Label("Dismissed", systemImage: "xmark.circle")
+                    .font(.caption).foregroundStyle(Theme.secondaryText)
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .werkCard()
+        .opacity(state == .dismissed ? 0.5 : 1)
     }
 }

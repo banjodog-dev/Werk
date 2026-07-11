@@ -34,6 +34,39 @@ final class WorkoutSession {
     func workingSets(forOrder order: Int) -> [SetLog] {
         sortedLogs.filter { $0.order == order && !$0.isWarmup }
     }
+
+    /// The row that carries an exercise's session note — its first working set (falling back to any
+    /// row for the slot). Notes live on one canonical row per exercise so a single free-text memo
+    /// attaches to the whole movement.
+    private func noteAnchor(forOrder order: Int) -> SetLog? {
+        sortedLogs.first { $0.order == order && !$0.isWarmup } ?? sortedLogs.first { $0.order == order }
+    }
+
+    /// A free-text "how did it go" note for one exercise this session (empty when none).
+    func exerciseNote(forOrder order: Int) -> String { noteAnchor(forOrder: order)?.note ?? "" }
+
+    /// Store a per-exercise session note on the slot's canonical row. No-op if the slot has no rows.
+    func setExerciseNote(_ text: String, forOrder order: Int) { noteAnchor(forOrder: order)?.note = text }
+
+    /// A Sendable snapshot of one exercise's note — safe to hand to the async coach client.
+    struct ExerciseNote: Sendable {
+        let order: Int
+        let exerciseID: String
+        let exerciseName: String
+        let note: String
+    }
+
+    /// One entry per exercise that has a non-empty session note, in session order — the payload the
+    /// post-session reflection reasons over.
+    var exerciseNotes: [ExerciseNote] {
+        var seen = Set<Int>()
+        var out: [ExerciseNote] = []
+        for log in sortedLogs where !log.isWarmup && !log.note.isEmpty && seen.insert(log.order).inserted {
+            out.append(ExerciseNote(order: log.order, exerciseID: log.exerciseID,
+                                    exerciseName: log.exerciseName, note: log.note))
+        }
+        return out
+    }
 }
 
 /// A single logged set.
@@ -67,6 +100,10 @@ final class SetLog {
     /// the record was set, and re-deriving it on every edit would need the full history in scope.
     /// Additive default-valued field, so it's a safe lightweight SwiftData/CloudKit migration.
     var isPR: Bool = false
+    /// Per-exercise "how did it go" note, held on the exercise's canonical row (see
+    /// `WorkoutSession.exerciseNote`). Fed to the post-session coach reflection. Additive
+    /// default-valued field — a safe lightweight SwiftData/CloudKit migration.
+    var note: String = ""
 
     var session: WorkoutSession?
 

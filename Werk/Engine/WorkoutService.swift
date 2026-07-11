@@ -870,6 +870,156 @@ enum WorkoutService {
         try? context.save()
     }
 
+    // MARK: - Coach live-session mutations (skip / set count / load)
+
+    /// The prescription driving a slot, if any (used to resolve the load increment and future-weeks
+    /// edits). Matched by the session's own `dayIndex`.
+    static func prescription(forOrder order: Int, dayIndex: Int, in programme: Programme) -> ExercisePrescription? {
+        programme.sortedDays.first { $0.dayIndex == dayIndex }?
+            .sortedPrescriptions.first { $0.order == order }
+    }
+
+    /// The plate/step size for a slot — the prescription's own increment, falling back to the
+    /// programme's small increment so rounding is never a no-op.
+    private static func loadIncrement(forOrder order: Int, in session: WorkoutSession,
+                                      programme: Programme) -> Double {
+        let inc = prescription(forOrder: order, dayIndex: session.dayIndex, in: programme)?.loadIncrement ?? 0
+        return inc > 0 ? inc : programme.units.smallIncrement
+    }
+
+    /// The sets an athlete counts as "sets": non-warmup, non-reduced-drop rows (straight sets, a top
+    /// set, backoff sets, and a drop-cluster top — but not the lighter drop sub-sets).
+    private static func primaryWorkingSets(forOrder order: Int, in session: WorkoutSession) -> [SetLog] {
+        session.sortedLogs.filter { $0.order == order && !$0.isWarmup && !isReducedDrop($0) }
+    }
+
+    /// Reassign contiguous `setIndex` (0,1,2,…) over one slot's rows in their current sorted order.
+    /// `setIndex` is slot-local and safe to renumber; `order` is the join key to the prescription and
+    /// must NEVER be renumbered.
+    private static func renumberSetIndices(forOrder order: Int, in session: WorkoutSession) {
+        for (i, row) in session.sortedLogs.filter({ $0.order == order }).enumerated() where row.setIndex != i {
+            row.setIndex = i
+        }
+    }
+
+    private static func cloneStraightSet(from template: SetLog, session: WorkoutSession,
+                                         context: ModelContext) -> SetLog {
+        let log = SetLog()
+        log.order = template.order
+        log.exerciseID = template.exerciseID
+        log.exerciseName = template.exerciseName
+        log.isWarmup = false
+        // Clone the template's technique so a backoff set clones as a backoff set (not a plain set at
+        // the top-set load), and a plain set clones as plain.
+        log.specialSetRaw = template.specialSetRaw
+        log.prescribedReps = template.prescribedReps
+        log.prescribedLoad = template.prescribedLoad
+        log.actualReps = template.actualReps
+        log.actualLoad = template.actualLoad
+        log.rir = template.rir
+        log.completed = false
+        // Snapshots must be copied from a sibling ROW, not the prescription: after a this-session swap
+        // the prescription still describes the old movement.
+        log.loadModeRaw = template.loadModeRaw
+        log.bodyweightAtTime = template.bodyweightAtTime
+        log.bodyweightFactor = template.bodyweightFactor
+        log.unitCount = template.unitCount
+        log.countsForProgression = template.countsForProgression
+        log.session = session
+        context.insert(log)
+        return log
+    }
+
+    /// Drop the NOT-yet-completed rows (warm-ups + working) of one slot from today's session. Any
+    /// already-completed set stays (real logged work is never discarded); the prescription is left
+    /// untouched. If nothing was completed, the slot has no working sets left, so `complete()`'s
+    /// empty-guard simply skips it — the lift doesn't progress this week, exactly the "skip it today"
+    /// behaviour. `order` is never renumbered.
+    static func removeExercise(order: Int, from session: WorkoutSession, context: ModelContext) {
+        for log in (session.setLogs ?? []) where log.order == order && !log.completed {
+            context.delete(log)
+        }
+        renumberSetIndices(forOrder: order, in: session)
+        try? context.save()
+    }
+
+    /// Change the number of working sets for one slot this session, clamped so completed sets are
+    /// never removed. Returns the resulting primary-set count (so the coach receipt reports what
+    /// actually happened, not just what was asked). The *adjustable* pool is the repeatable working
+    /// sets — plain straight sets and top-set-scheme backoff sets — added or trimmed while any terminal
+    /// singleton technique (a top set, a drop-cluster top, an AMRAP/myo/rest-pause finisher) and the
+    /// reduced drops are preserved intact.
+    @discardableResult
+    static func setSetCount(order: Int, to count: Int, in session: WorkoutSession,
+                            programme: Programme, context: ModelContext) -> Int {
+        let rows = session.sortedLogs.filter { $0.order == order }
+        let working = rows.filter { !$0.isWarmup && !isReducedDrop($0) }
+        let adjustable = working
+            .filter { $0.specialSet == .none || $0.specialSet == .backoff }
+            .sorted { $0.setIndex < $1.setIndex }
+        let terminalCount = working.count - adjustable.count      // top set / drop top / finisher
+        let completedPrimary = working.filter(\.completed).count
+
+        let n = max(count, completedPrimary)                      // never below already-logged work
+        let desiredAdjustable = max(0, n - terminalCount)
+        let completedAdjustable = adjustable.filter(\.completed).count
+        let target = max(desiredAdjustable, completedAdjustable)
+        guard target != adjustable.count else { return working.count }
+
+        if target > adjustable.count {
+            // Grow: clone the last incomplete adjustable set (else the last one) and splice the new
+            // rows in right after it, bumping any trailing terminal set up so it stays last.
+            guard let template = adjustable.last(where: { !$0.completed }) ?? adjustable.last else { return working.count }
+            let extra = target - adjustable.count
+            let insertAfter = template.setIndex
+            for row in rows where row.setIndex > insertAfter { row.setIndex += extra }
+            for k in 0..<extra { cloneStraightSet(from: template, session: session, context: context).setIndex = insertAfter + 1 + k }
+        } else {
+            // Shrink: delete trailing INCOMPLETE adjustable sets, highest setIndex first.
+            var removable = adjustable.filter { !$0.completed }.sorted { $0.setIndex > $1.setIndex }
+            var toRemove = adjustable.count - target
+            while toRemove > 0, let row = removable.first {
+                context.delete(row); removable.removeFirst(); toRemove -= 1
+            }
+        }
+        renumberSetIndices(forOrder: order, in: session)
+        try? context.save()
+        return primaryWorkingSets(forOrder: order, in: session).count
+    }
+
+    /// Re-prescribe the load on a slot's REMAINING (incomplete) working sets to an absolute displayed
+    /// value, plate-rounded, then re-derive any drop ladder. Completed sets, warm-ups, and reduced
+    /// drops are left alone; bodyweight movements are a no-op (their displayed load is inert). The
+    /// template prescription is NOT touched — `complete()` re-syncs `currentLoad` from the heaviest
+    /// completed set, so a change carries into future weeks only if the athlete actually completes it.
+    static func adjustLoad(order: Int, to load: Double, in session: WorkoutSession,
+                           programme: Programme, context: ModelContext) {
+        let inc = loadIncrement(forOrder: order, in: session, programme: programme)
+        let slot = session.sortedLogs.filter { $0.order == order }
+        let newLoad = Estimators.round(load, to: inc)
+        // In a top-set/backoff scheme the new load is the TOP-set load; backoff sets keep their
+        // lighter ratio (mirrors makeSets' 0.9×) rather than being flattened up to the top weight.
+        let hasTopSet = slot.contains { $0.specialSet == .topSetBackoff }
+        let backoffLoad = Estimators.round(newLoad * 0.9, to: inc)
+        for row in slot where !row.isWarmup && !row.completed && !isReducedDrop(row) && row.loadMode != .bodyweight {
+            let value = (hasTopSet && row.specialSet == .backoff) ? backoffLoad : newLoad
+            row.actualLoad = value
+            row.prescribedLoad = value
+        }
+        recomputeDropLoads(in: slot, increment: inc)
+        try? context.save()
+    }
+
+    /// Append a limitation to the athlete's profile, deduped and "; "-joined. No-op when the profile
+    /// is missing, the text is blank, or the note is already recorded.
+    static func noteInjury(_ text: String, profile: TrainingProfile?, context: ModelContext) {
+        guard let profile else { return }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !profile.injuries.localizedCaseInsensitiveContains(trimmed) else { return }
+        profile.injuries = [profile.injuries, trimmed].filter { !$0.isEmpty }.joined(separator: "; ")
+        try? context.save()
+    }
+
     /// Remove and regenerate the set logs for one slot (by order) in a session.
     private static func rebuildLogs(_ s: SetSpec, in session: WorkoutSession,
                                     programme: Programme, context: ModelContext) {
