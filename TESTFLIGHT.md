@@ -37,6 +37,22 @@ Required on the first external submission — fill these in ASC:
 
 ## 4. "What to Test" (per-build notes — optional but recommended)
 
+**Build 30 (0.3.2) — day-rotation fix + Health / heat-map polish:**
+
+> The main fix: the Today tab could skip a training day and serve the wrong next workout. It should
+> now always advance correctly.
+>
+> - Day rotation: finish several workouts in a row and confirm Today always serves the *next* day in
+>   your split — nothing gets skipped, and a completed day never reads "not trained yet". Training a
+>   day twice, or logging a travel session, shouldn't push the rotation ahead.
+> - Apple Watch: run a strength workout on your watch, then complete the same session in Werk — Health
+>   should show **one** workout (the watch's), not a duplicate. There's a new Settings toggle to stop
+>   saving workouts to Health if you'd rather.
+> - Progress → Muscle heat: the map now **cools as you recover** — a muscle trained a few days ago
+>   reads cooler than one hit today, instead of staying hot for a flat week.
+> - Small: the "PR" tag is now a blue horizontal pill, and ticking a set dismisses the keypad so it
+>   stops covering the rest-timer bar.
+
 **Build 29 (0.3.1) — audible rest timer:**
 
 > The rest timer now chimes through a live audio session, so it's audible even with the ring
