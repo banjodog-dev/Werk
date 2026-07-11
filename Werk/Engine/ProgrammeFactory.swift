@@ -168,7 +168,7 @@ enum ProgrammeFactory {
             split: split,
             totalWeeks: 12,
             accumulationWeeks: 5,
-            daysPerWeek: input.daysPerWeek,
+            daysPerWeek: days.count,   // the real schedule length (may differ from the request at edge inputs)
             units: input.units,
             includeWarmups: input.includeWarmups,
             days: days

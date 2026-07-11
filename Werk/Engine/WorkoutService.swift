@@ -137,9 +137,57 @@ enum WorkoutService {
         let descriptor = FetchDescriptor<WorkoutSession>(
             predicate: #Predicate { $0.programmeID == id && ($0.isComplete || $0.isSkipped) }
         )
-        let resolved = (try? context.fetch(descriptor))?.count ?? 0
-        let perWeek = max(1, programme.daysPerWeek)
-        return (week: resolved / perWeek + 1, dayIndex: resolved % perWeek)
+        let resolved = (try? context.fetch(descriptor)) ?? []
+        // Next up = the first (week, day) slot with NO resolved session, scanned in training order.
+        // Keying off the SET of resolved slots (not a raw count) makes the schedule robust: a
+        // duplicate completion, an extra travel session, or training out of order can't shift the
+        // rotation — only whether a slot is done matters, not how many times. (The old count-based
+        // `count % daysPerWeek` silently jumped a day forward for every stray resolved session.)
+        let doneSlots = Set(resolved.map { slotKey(week: $0.week, dayIndex: $0.dayIndex) })
+        let dayCount = max(1, programme.sortedDays.count)
+        let maxWeek = max(1, programme.totalWeeks)
+        for week in 1...maxWeek {
+            for day in 0..<dayCount where !doneSlots.contains(slotKey(week: week, dayIndex: day)) {
+                return (week: week, dayIndex: day)
+            }
+        }
+        return (week: maxWeek + 1, dayIndex: 0)   // every slot resolved → programme complete
+    }
+
+    /// Stable key for a (week, dayIndex) training slot. `dayIndex` is small (< 1000), so this packs
+    /// both into one Int without collisions.
+    private static func slotKey(week: Int, dayIndex: Int) -> Int { week * 1000 + dayIndex }
+
+    /// Backfill: an older AI-designed programme may have stored the *requested* days/week while
+    /// Claude actually produced a different number of days, leaving `daysPerWeek` out of step with
+    /// the real schedule. The scheduler now keys off the day count directly, so this only realigns
+    /// the displayed "days/week". Idempotent; safe to run on every load.
+    static func normalizeDayCount(_ programme: Programme, context: ModelContext) {
+        let actual = programme.sortedDays.count
+        guard actual > 0, programme.daysPerWeek != actual else { return }
+        programme.daysPerWeek = actual
+        try? context.save()
+    }
+
+    /// Delete orphaned in-progress sessions: ones for a (week, day) slot that is ALREADY resolved by
+    /// a completed/skipped session, AND with nothing logged. These are leftovers from opening Today
+    /// on a day that got completed elsewhere, or from the old count-based scheduler churning ahead —
+    /// pure cruft that holds no training data. Never touches resolved sessions or a session with any
+    /// completed set. Idempotent; safe on every load.
+    static func pruneOrphanedSessions(_ programme: Programme, context: ModelContext) {
+        let id = programme.uuid
+        let all = (try? context.fetch(FetchDescriptor<WorkoutSession>(
+            predicate: #Predicate { $0.programmeID == id }))) ?? []
+        let resolvedSlots = Set(all.filter { $0.isComplete || $0.isSkipped }
+            .map { slotKey(week: $0.week, dayIndex: $0.dayIndex) })
+        var removed = 0
+        for s in all where !s.isComplete && !s.isSkipped {
+            guard resolvedSlots.contains(slotKey(week: s.week, dayIndex: s.dayIndex)),
+                  !(s.setLogs ?? []).contains(where: { $0.completed }) else { continue }
+            context.delete(s)
+            removed += 1
+        }
+        if removed > 0 { try? context.save() }
     }
 
     /// Find or create the session for a (week, dayIndex). Reuses an in-progress one if present.

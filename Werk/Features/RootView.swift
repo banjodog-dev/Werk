@@ -21,6 +21,8 @@ struct RootView: View {
             if let programme = activePrograms.first {
                 WorkoutService.migrateLoadModel(programme, context: context)
                 WorkoutService.normalizeIncrements(programme, context: context)
+                WorkoutService.normalizeDayCount(programme, context: context)
+                WorkoutService.pruneOrphanedSessions(programme, context: context)
             }
         }
         #if DEBUG

@@ -148,7 +148,9 @@ struct ProgrammeDesigner {
             split: split,
             totalWeeks: 12,
             accumulationWeeks: 5,
-            daysPerWeek: input.daysPerWeek,
+            // The real schedule length is however many days Claude produced — NOT the requested
+            // days/week. Storing the request here is what orphaned days when the AI returned more.
+            daysPerWeek: days.count,
             units: input.units,
             includeWarmups: input.includeWarmups,
             days: days
