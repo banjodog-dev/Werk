@@ -37,6 +37,28 @@ Required on the first external submission — fill these in ASC:
 
 ## 4. "What to Test" (per-build notes — optional but recommended)
 
+**Build 31 (0.3.3) — the in-workout AI coach can now change your session:**
+
+> Tap the ✨ button during a workout and talk to your coach. As well as answering questions, it can
+> now *propose changes to today's session* — every change shows a confirm card first, nothing happens
+> until you tap Apply.
+>
+> - Ask it to **skip**, **swap**, **lighten/increase the weight**, or **change the number of sets** of
+>   an exercise (e.g. "swap the reverse curls, my elbow's sore" or "drop the leg press to 3 sets").
+>   Confirm the card matches what you asked and that applying it changes today's card.
+> - **Swap, then log a set:** after swapping an exercise, tick its first set — the rest timer and the
+>   lock-screen / Dynamic Island Live Activity should now show the exercise you *actually* did, not the
+>   one it replaced.
+> - **Fixing numbers after ticking:** do more (or fewer) reps than prescribed, tick the set, then
+>   correct the number. The corrected value is what gets recorded — and if it now beats your best, the
+>   "PR" badge should appear without needing to untick/retick.
+> - **Ask for something it can't do** (e.g. "only count the plates on the leg press"): it should
+>   explain it can't rather than saying "ok" and quietly doing nothing.
+> - **After finishing:** if you left any per-exercise notes, the completion screen may suggest
+>   programme changes for future weeks — again, only applied if you tap Apply.
+> - Flag anything the coach applies that doesn't match what you asked, or any change that touches sets
+>   you'd already logged.
+
 **Build 30 (0.3.2) — day-rotation fix + Health / heat-map polish:**
 
 > The main fix: the Today tab could skip a training day and serve the wrong next workout. It should
