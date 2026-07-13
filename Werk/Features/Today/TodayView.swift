@@ -294,6 +294,11 @@ private struct SessionScroll: View {
                         let logs = session.sortedLogs.filter { $0.order == order }
                         let noteLog = logs.first(where: { !$0.isWarmup })
                         let exerciseID = noteLog?.exerciseID ?? p.exerciseID
+                        // The exercise actually being performed. A this-session swap rebuilds the
+                        // logs but leaves the prescription describing the OLD movement, so the rest
+                        // timer / Live Activity / notification must take their name from the log,
+                        // not `p.exerciseName`, or they show the pre-swap exercise.
+                        let performedName = noteLog?.exerciseName ?? p.exerciseName
                         ExerciseCard(prescription: p,
                                      logs: logs,
                                      sessionNote: Binding(get: { noteLog?.note ?? "" },
@@ -309,8 +314,8 @@ private struct SessionScroll: View {
                                          // rest, so they don't kick off the full rest timer.
                                          if startsRest {
                                              continuationCue = nil   // a real rest replaces any cue
-                                             timer.start(seconds: p.restSeconds, exerciseName: p.exerciseName,
-                                                         nextSet: nextSetPreview(afterExercise: p.exerciseName))
+                                             timer.start(seconds: p.restSeconds, exerciseName: performedName,
+                                                         nextSet: nextSetPreview(afterExercise: performedName))
                                          } else {
                                              timer.skip()
                                          }
@@ -727,9 +732,10 @@ private struct ExerciseCard: View {
         Array(Set([45, 60, 90, 120, 150, 180, 240] + [prescription.restSeconds])).sorted()
     }
 
-    /// Stamp (or clear) the PR flag the moment a set is ticked, comparing against the pre-fetched
-    /// best-ever e1RM and the other sets already completed on this card. Evaluated ONLY at tick
-    /// time — editing the numbers after completion deliberately doesn't re-run it (see SetLog.isPR).
+    /// Stamp (or clear) the PR flag, comparing against the pre-fetched best-ever e1RM and the other
+    /// sets already completed on this card. Run at tick AND whenever a completed set's numbers are
+    /// edited afterwards — the recorded load/reps update live (the engine reads them at completion),
+    /// so the PR badge must track those edits too rather than freezing at the tick-time values.
     private func stampPR(_ log: SetLog) {
         log.isPR = WorkoutService.isPersonalRecord(log, among: logs,
                                                    bestHistoricalE1RM: history?.bestE1RM ?? 0)
@@ -813,9 +819,19 @@ private struct ExerciseCard: View {
     // re-derives the drop ladder — logic lives in WorkoutService so it's unit-tested.
     private func propagateLoad(from edited: SetLog) {
         WorkoutService.cascadeLoad(in: logs, from: edited, increment: prescription.loadIncrement)
+        restampIfCompleted(edited)
     }
     private func propagateReps(from edited: SetLog) {
         WorkoutService.cascadeReps(in: logs, from: edited)
+        restampIfCompleted(edited)
+    }
+
+    /// Correcting a set's numbers AFTER ticking it records the new values (the engine reads
+    /// actualLoad/actualReps at completion), so re-check whether it's now a PR — otherwise the
+    /// badge would keep the stale tick-time verdict and the athlete has to untick/retick to fix it.
+    private func restampIfCompleted(_ edited: SetLog) {
+        guard edited.completed, !edited.isWarmup else { return }
+        stampPR(edited)
     }
 }
 

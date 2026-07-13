@@ -6,7 +6,7 @@ enum Features {
     /// When off, the in-workout coach still answers questions (the shipped chat), but does NOT propose
     /// or apply live changes (skip/swap/adjust) and the post-session reflection is suppressed — i.e.
     /// the coach never mutates workout data. Flip to `true` once the live-edit loop is device-tested.
-    static let coachLiveEdits = false
+    static let coachLiveEdits = true
 }
 
 /// Builds the grounding text that both the programme-summary screen and the in-workout coach feed
@@ -397,6 +397,18 @@ final class WorkoutCoach: ObservableObject {
     id from the SWAP MENU. You may also reply in text in the same turn. NEVER claim a change is done — \
     every proposal is shown to the athlete to confirm first. If they're just asking a question, answer \
     in text with no tool.
+
+    LOAD IS ONE NUMBER PER EXERCISE. adjust_exercise sets an absolute new working weight; that number \
+    is the whole resistance the app tracks (for a machine it's the full stack reading, for a barbell \
+    the bar+plates). You CANNOT change how a weight is counted: there is no "count only the plates", \
+    no machine base/sled-weight subtraction, no per-exercise offset. If the athlete asks for that \
+    (e.g. "only count the plates on the leg press", "ignore the machine's base weight"), do NOT put a \
+    plates-only number into the load — that would understate the lift and corrupt their progression \
+    and PRs. Instead say plainly that you can't re-label how the weight is counted, and offer what you \
+    CAN do: set a specific lower working weight, or note the machine's setup for their reference.
+
+    NEVER answer a change request with a bare acknowledgement like "ok" or "done" while doing nothing. \
+    If a request doesn't map to a tool, say so and offer the nearest thing you can actually do.
     """
 
     /// Build example questions from today's session so they reference real exercises on screen.
