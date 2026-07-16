@@ -65,12 +65,16 @@ struct WerkApp: App {
                 .task {
                     await RestActivityController.endIfFinished()
                     await HealthKitManager.shared.removeWorkoutsDuplicatedByOtherSources()
+                    await WorkoutService.syncBodyweightFromHealth(context: container.mainContext)
                 }
                 .onChange(of: scenePhase) { _, phase in
                     if phase == .active {
                         Task {
                             await RestActivityController.endIfFinished()
                             await HealthKitManager.shared.removeWorkoutsDuplicatedByOtherSources()
+                            // Keep bodyweight tracking Health: a foreground is the natural moment to pick
+                            // up this morning's weigh-in before building/logging today's session.
+                            await WorkoutService.syncBodyweightFromHealth(context: container.mainContext)
                         }
                     }
                 }

@@ -140,10 +140,16 @@ struct SettingsView: View {
                 .tint(Theme.accent)
                 Text("Werk skips (and cleans up) its own Health entry whenever your Apple Watch recorded the same workout — the watch version has real heart-rate data. Turn this off to never write workouts at all.")
                     .font(.footnote).foregroundStyle(Theme.secondaryText)
+                Text("Your bodyweight is kept in sync with Health — Werk re-reads your latest weight each time you open the app, so bodyweight and assisted/added-load lifts stay accurate as you gain or lose.")
+                    .font(.footnote).foregroundStyle(Theme.secondaryText)
                 Button("Review Health access") {
                     // Re-runs the permission sheet for any newly added types (e.g. workout read
-                    // access, needed to spot watch duplicates). No-op if everything's granted.
-                    Task { await HealthKitManager.shared.requestAuthorization() }
+                    // access, needed to spot watch duplicates). Pull the latest weight right after, in
+                    // case bodyweight read was only just granted. No-op if everything's already set.
+                    Task {
+                        await HealthKitManager.shared.requestAuthorization()
+                        await WorkoutService.syncBodyweightFromHealth(context: context)
+                    }
                 }
                 .font(.footnote)
             } else {
@@ -151,9 +157,10 @@ struct SettingsView: View {
                     Task {
                         await HealthKitManager.shared.requestAuthorization()
                         healthConnected = HealthKitManager.shared.canShareWorkouts
+                        await WorkoutService.syncBodyweightFromHealth(context: context)
                     }
                 }
-                Text("Saves your completed workouts (type and duration) to Health, and can read your bodyweight during setup.")
+                Text("Saves your completed workouts (type and duration) to Health, and keeps your bodyweight in sync with your latest Health weight.")
                     .font(.footnote).foregroundStyle(Theme.secondaryText)
             }
         }

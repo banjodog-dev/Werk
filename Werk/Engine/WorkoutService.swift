@@ -639,6 +639,26 @@ enum WorkoutService {
         (try? context.fetch(FetchDescriptor<TrainingProfile>()))?.first?.bodyweight ?? 80
     }
 
+    /// Pull the latest bodyweight from Apple Health into the training profile, converting kg → the
+    /// profile's display units. Best-effort: an unauthorised read, no recorded sample, or no profile
+    /// all leave the stored weight untouched (`latestBodyweightKg` returns nil when Health can't give
+    /// us a value). Writes only when the weight actually moved — rounded to 0.1 units, matching manual
+    /// entry — so running this on every foreground never churns SwiftData/CloudKit. Future sessions
+    /// snapshot the fresh weight via `currentBodyweight`; already-logged sets keep the historical
+    /// `bodyweightAtTime` they were built with, so past e1RM/volume never shift retroactively.
+    /// Returns true when it changed the stored weight.
+    @discardableResult
+    static func syncBodyweightFromHealth(context: ModelContext) async -> Bool {
+        guard let kg = await HealthKitManager.shared.latestBodyweightKg(),
+              let profile = (try? context.fetch(FetchDescriptor<TrainingProfile>()))?.first else { return false }
+        let display = UnitConvert(stored: .kg, display: profile.units).toDisplay(kg)
+        let rounded = (display * 10).rounded() / 10
+        guard rounded > 0, abs(rounded - profile.bodyweight) > 0.05 else { return false }
+        profile.bodyweight = rounded
+        try? context.save()
+        return true
+    }
+
     /// Regenerate ALL set rows of a not-yet-started session from current prescription state. Used
     /// after a load reseed so corrected numbers show immediately. Caller must ensure the session
     /// hasn't been started (otherwise this would discard logged work).
