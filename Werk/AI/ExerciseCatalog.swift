@@ -22,10 +22,12 @@ struct ExerciseDef: Codable, Identifiable, Hashable, Sendable {
     /// non-unilateral dumbbell movement but uses ONE implement held in both hands (so `1`, not `2`).
     /// `nil` ⇒ fall back to the equipment/unilateral heuristic in `unitCount`.
     let declaredUnitCount: Int?
+    /// Short "how to perform" form cue, shown under the demo clip. Optional in JSON (defaults empty).
+    let howTo: String
 
     enum CodingKeys: String, CodingKey {
         case id, name, primaryMuscle, secondaryMuscles, equipment, pattern, unilateral, loadIncrementKg
-        case loadMode, bodyweightFactor
+        case loadMode, bodyweightFactor, howTo
         case declaredUnitCount = "unitCount"
     }
 
@@ -46,6 +48,7 @@ struct ExerciseDef: Codable, Identifiable, Hashable, Sendable {
         bodyweightFactor = try c.decodeIfPresent(Double.self, forKey: .bodyweightFactor)
             ?? Self.defaultBodyweightFactor(pattern: pattern, mode: loadMode, unilateral: unilateral)
         declaredUnitCount = try c.decodeIfPresent(Int.self, forKey: .declaredUnitCount)
+        howTo = try c.decodeIfPresent(String.self, forKey: .howTo) ?? ""
     }
 
     /// Gym hardware moves in fixed steps regardless of what the data (or an AI classification)
@@ -76,13 +79,14 @@ struct ExerciseDef: Codable, Identifiable, Hashable, Sendable {
 
     init(id: String, name: String, primaryMuscle: Muscle, secondaryMuscles: [Muscle],
          equipment: [Equipment], pattern: MovementPattern, unilateral: Bool, loadIncrementKg: Double,
-         loadMode: LoadMode, bodyweightFactor: Double, declaredUnitCount: Int? = nil) {
+         loadMode: LoadMode, bodyweightFactor: Double, declaredUnitCount: Int? = nil, howTo: String = "") {
         self.id = id; self.name = name; self.primaryMuscle = primaryMuscle
         self.secondaryMuscles = secondaryMuscles; self.equipment = equipment; self.pattern = pattern
         self.unilateral = unilateral
         self.loadIncrementKg = Self.standardIncrementKg(loadIncrementKg, equipment: equipment)
         self.loadMode = loadMode; self.bodyweightFactor = bodyweightFactor
         self.declaredUnitCount = declaredUnitCount
+        self.howTo = howTo
     }
 
     /// Fallback share-of-bodyweight when the JSON doesn't specify one, by movement geometry.

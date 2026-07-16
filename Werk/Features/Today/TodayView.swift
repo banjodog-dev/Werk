@@ -1188,24 +1188,35 @@ private struct ExerciseHowToSheet: View {
     let name: String
     @Environment(\.dismiss) private var dismiss
 
+    /// Form cue bundled with the catalog entry (empty for custom exercises, which never reach here).
+    private var howTo: String { ExerciseCatalog.shared.exercise(id: exerciseID)?.howTo ?? "" }
+
     var body: some View {
         NavigationStack {
-            VStack(spacing: 0) {
-                if let url = ExerciseMedia.clipURL(for: exerciseID) {
-                    LoopingVideoView(url: url)
-                        .frame(maxWidth: .infinity, minHeight: 300, maxHeight: 420)
-                        .background(Color.black.opacity(0.25))
-                        .clipShape(RoundedRectangle(cornerRadius: 16))
-                        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Theme.cardStroke))
-                        .padding(20)
-                    Text("Muted demo — loops automatically.")
-                        .font(.caption).foregroundStyle(Theme.secondaryText)
-                } else {
-                    ContentUnavailableView("No demo yet", systemImage: "play.slash")
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    if let url = ExerciseMedia.clipURL(for: exerciseID) {
+                        LoopingVideoView(url: url)
+                            .frame(maxWidth: .infinity, minHeight: 300, maxHeight: 420)
+                            .background(Color.black.opacity(0.25))
+                            .clipShape(RoundedRectangle(cornerRadius: 16))
+                            .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Theme.cardStroke))
+                    } else {
+                        ContentUnavailableView("No demo yet", systemImage: "play.slash")
+                            .frame(maxWidth: .infinity, minHeight: 200)
+                    }
+                    if !howTo.isEmpty {
+                        Text(howTo)
+                            .font(.callout)
+                            .foregroundStyle(.white.opacity(0.85))
+                            .lineSpacing(3)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(14)
+                            .background(Theme.card, in: RoundedRectangle(cornerRadius: 12))
+                    }
                 }
-                Spacer(minLength: 0)
+                .padding(20)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Theme.background)
             .navigationTitle(name)
             .navigationBarTitleDisplayMode(.inline)
