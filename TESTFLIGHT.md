@@ -37,6 +37,24 @@ Required on the first external submission — fill these in ASC:
 
 ## 4. "What to Test" (per-build notes — optional but recommended)
 
+**Build 32 (0.3.3) — how-to animations, smarter rep targets, Health bodyweight sync:**
+
+> Every exercise now has a quick demo. Tap an exercise's name (the one with the ▸ chevron) and choose
+> **"How to perform"** for a looping animation plus a short written form guide. Also in this build:
+> weekly rep targets no longer go backwards, and your bodyweight now tracks Apple Health on its own.
+>
+> - **How to perform:** open a few exercises' menus and tap "How to perform" — confirm the clip loops
+>   smoothly and the written steps match the movement. Try a spread of lifts (barbell, dumbbell,
+>   machine, cable, bodyweight). Flag anything that looks choppy or where the description doesn't match.
+> - **Rep targets build on what you actually did:** if last week you beat the target (say the card
+>   asked for 11 and you got 14 at the same weight), this week should aim for *more* than 14 — never
+>   fewer. Flag any lift where the recommended reps drop below what you logged last time at that weight.
+> - **Bodyweight from Health:** weigh in (or edit your weight in Apple Health), then reopen Werk — your
+>   bodyweight should update on its own, and bodyweight-based lifts (dips, pull-ups, push-ups, split
+>   squats) should reflect it.
+> - **AMRAP + PR:** on an AMRAP set that earns a PR, the "AMRAP" label should stay on one line beside
+>   the PR badge instead of wrapping onto two.
+
 **Build 31 (0.3.3) — the in-workout AI coach can now change your session:**
 
 > Tap the ✨ button during a workout and talk to your coach. As well as answering questions, it can
