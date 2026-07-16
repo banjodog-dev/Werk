@@ -138,3 +138,26 @@ struct ExerciseCatalog {
         }
     }
 }
+
+/// Resolves the bundled "how to perform" demo clip for an exercise. Clips live in the app bundle's
+/// `ExerciseMedia/` folder reference (see project.yml), named by the catalog `id` — e.g.
+/// `bb_bench.mp4` with a `bb_bench.jpg` poster — and are produced from purchased GymVisual GIFs by
+/// `scripts/import-exercise-media.sh`. Custom (`custom:`-prefixed) exercises never ship a clip, so
+/// the lookup returns nil and callers simply hide the entry point. No catalog/data-model change is
+/// needed: the persisted `exerciseID` IS the asset key.
+enum ExerciseMedia {
+    private static let subdir = "ExerciseMedia"
+
+    /// The looping demo clip for this exercise id, or nil if none is bundled.
+    static func clipURL(for exerciseID: String) -> URL? {
+        Bundle.main.url(forResource: exerciseID, withExtension: "mp4", subdirectory: subdir)
+    }
+
+    /// A still poster frame (first frame of the clip), or nil if none is bundled.
+    static func posterURL(for exerciseID: String) -> URL? {
+        Bundle.main.url(forResource: exerciseID, withExtension: "jpg", subdirectory: subdir)
+    }
+
+    /// Whether a demo clip ships for this exercise — drives whether "How to perform" is offered.
+    static func hasClip(_ exerciseID: String) -> Bool { clipURL(for: exerciseID) != nil }
+}

@@ -24,7 +24,14 @@ targets:
     sources:
       - path: Werk
         excludes:
-          - "**/*.p8"        # never bundle a stray App Store Connect signing key into the app
+          - "**/*.p8"          # never bundle a stray App Store Connect signing key into the app
+          - "ExerciseMedia"    # bundled as a folder reference below, not a synced group
+      # Per-exercise demo clips (<exerciseID>.mp4 + poster .jpg), keyed to the catalog id. A folder
+      # REFERENCE (not a synced group) so newly-imported clips ship with zero project edits — drop
+      # files in via scripts/import-exercise-media.sh and they're in the next build automatically.
+      - path: Werk/ExerciseMedia
+        type: folder
+        buildPhase: resources
     entitlements:
       path: Werk/Werk.entitlements
       properties:

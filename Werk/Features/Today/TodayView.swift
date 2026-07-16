@@ -1,5 +1,6 @@
 import SwiftUI
 import SwiftData
+import AVFoundation
 #if canImport(UIKit)
 import UIKit
 #endif
@@ -649,6 +650,7 @@ private struct ExerciseCard: View {
 
     @State private var showNotes = false
     @State private var showSessionNote = false
+    @State private var showHowTo = false
 
     private var displayName: String {
         logs.first(where: { !$0.isWarmup })?.exerciseName ?? prescription.exerciseName
@@ -686,6 +688,13 @@ private struct ExerciseCard: View {
     /// that CHANGE things: swap, notes editing, rest length.
     private var cardMenu: some View {
         Menu {
+            // Informational, so it leads the menu — but only when a demo clip actually ships for this
+            // movement (catalog lifts with imported media; never custom "type your own" exercises).
+            if ExerciseMedia.hasClip(prescription.exerciseID) {
+                Button { showHowTo = true } label: {
+                    Label("How to perform", systemImage: "play.circle")
+                }
+            }
             Button(action: onSwap) {
                 Label("Swap exercise", systemImage: "arrow.left.arrow.right")
             }
@@ -718,6 +727,7 @@ private struct ExerciseCard: View {
         .buttonStyle(.plain)
         .sheet(isPresented: $showNotes) { ExerciseNotesSheet(prescription: prescription) }
         .sheet(isPresented: $showSessionNote) { SessionNoteSheet(exerciseName: displayName, note: sessionNote) }
+        .sheet(isPresented: $showHowTo) { ExerciseHowToSheet(exerciseID: prescription.exerciseID, name: displayName) }
     }
 
     /// Writes straight onto the prescription (the reusable template), so an adjusted rest carries
@@ -1169,6 +1179,81 @@ private struct PRBadge: View {
             .background(Theme.prGradient, in: Capsule())
     }
 }
+
+/// "How to perform" — a looping, muted demo clip for the exercise, opened from the exercise-name
+/// menu. Only offered when a clip is bundled for this id (the menu item hides otherwise), so the URL
+/// is normally present; the missing-file branch just keeps it safe.
+private struct ExerciseHowToSheet: View {
+    let exerciseID: String
+    let name: String
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                if let url = ExerciseMedia.clipURL(for: exerciseID) {
+                    LoopingVideoView(url: url)
+                        .frame(maxWidth: .infinity, minHeight: 300, maxHeight: 420)
+                        .background(Color.black.opacity(0.25))
+                        .clipShape(RoundedRectangle(cornerRadius: 16))
+                        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Theme.cardStroke))
+                        .padding(20)
+                    Text("Muted demo — loops automatically.")
+                        .font(.caption).foregroundStyle(Theme.secondaryText)
+                } else {
+                    ContentUnavailableView("No demo yet", systemImage: "play.slash")
+                }
+                Spacer(minLength: 0)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Theme.background)
+            .navigationTitle(name)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) { Button("Done") { dismiss() }.bold() }
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .preferredColorScheme(.dark)
+    }
+}
+
+#if canImport(UIKit)
+/// A muted, seamlessly-looping video view backed by `AVPlayerLooper` (no gap/flash at the loop
+/// boundary). The imported clips carry no audio track at all (`-an` in import-exercise-media.sh) and
+/// the player is muted, so this never activates the audio session or ducks the user's gym music.
+/// Playback tears down when the sheet goes away.
+private struct LoopingVideoView: UIViewRepresentable {
+    let url: URL
+    func makeUIView(context: Context) -> LoopingPlayerView { LoopingPlayerView(url: url) }
+    func updateUIView(_ view: LoopingPlayerView, context: Context) {}
+    static func dismantleUIView(_ view: LoopingPlayerView, coordinator: ()) { view.teardown() }
+}
+
+private final class LoopingPlayerView: UIView {
+    override class var layerClass: AnyClass { AVPlayerLayer.self }
+    private var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
+    private let player = AVQueuePlayer()
+    private var looper: AVPlayerLooper?
+
+    init(url: URL) {
+        super.init(frame: .zero)
+        player.isMuted = true
+        looper = AVPlayerLooper(player: player, templateItem: AVPlayerItem(url: url))
+        playerLayer.player = player
+        playerLayer.videoGravity = .resizeAspect
+        player.play()
+    }
+    required init?(coder: NSCoder) { nil }
+
+    func teardown() { player.pause(); playerLayer.player = nil; looper = nil }
+}
+#else
+private struct LoopingVideoView: View {
+    let url: URL
+    var body: some View { Color.black }   // non-UIKit fallback (unused on iOS)
+}
+#endif
 
 /// Bottom rest-timer bar with progress, ±15s and skip.
 private struct RestTimerBar: View {

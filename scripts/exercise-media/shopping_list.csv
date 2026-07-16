@@ -1,0 +1,68 @@
+werk_id,exercise_name,save_download_as,gymvisual_search,notes
+bb_bench,Barbell Bench Press,bb_bench.gif,barbell bench press,
+bb_incline_bench,Incline Barbell Bench Press,bb_incline_bench.gif,incline barbell bench press,
+db_bench,Dumbbell Bench Press,db_bench.gif,dumbbell bench press,
+db_incline_bench,Incline Dumbbell Press,db_incline_bench.gif,incline dumbbell press,incline DB PRESS (not fly)
+machine_chest_press,Machine Chest Press,machine_chest_press.gif,machine chest press,
+pec_deck,Pec Deck Fly,pec_deck.gif,pec deck fly,
+cable_fly,Cable Fly,cable_fly.gif,cable fly,
+dips,Chest Dip,dips.gif,chest dip,
+pushup,Push-Up,pushup.gif,push-up,
+pullup,Pull-Up,pullup.gif,pull-up,
+chinup,Chin-Up,chinup.gif,chin-up,
+lat_pulldown,Lat Pulldown,lat_pulldown.gif,lat pulldown,
+bb_row,Barbell Row,bb_row.gif,barbell row,
+pendlay_row,Pendlay Row,pendlay_row.gif,pendlay row,strict/dead-stop barbell row
+db_row,One-Arm Dumbbell Row,db_row.gif,one-arm dumbbell row,ONE-ARM bent-over row (unilateral)
+cable_row,Seated Cable Row,cable_row.gif,seated cable row,
+machine_row,Chest-Supported Machine Row,machine_row.gif,chest-supported machine row,
+straight_arm_pulldown,Straight-Arm Pulldown,straight_arm_pulldown.gif,straight-arm pulldown,cable straight-arm pulldown
+bb_shrug,Barbell Shrug,bb_shrug.gif,barbell shrug,
+db_shrug,Dumbbell Shrug,db_shrug.gif,dumbbell shrug,
+bb_ohp,Overhead Press,bb_ohp.gif,overhead press,
+db_shoulder_press,Dumbbell Shoulder Press,db_shoulder_press.gif,dumbbell shoulder press,
+machine_shoulder_press,Machine Shoulder Press,machine_shoulder_press.gif,machine shoulder press,
+arnold_press,Arnold Press,arnold_press.gif,arnold press,
+db_lateral_raise,Dumbbell Lateral Raise,db_lateral_raise.gif,dumbbell lateral raise,
+cable_lateral_raise,Cable Lateral Raise,cable_lateral_raise.gif,cable lateral raise,
+machine_lateral_raise,Machine Lateral Raise,machine_lateral_raise.gif,machine lateral raise,lateral raise MACHINE
+reverse_pec_deck,Reverse Pec Deck,reverse_pec_deck.gif,reverse pec deck,reverse machine fly / rear-delt
+face_pull,Face Pull,face_pull.gif,face pull,rope face pull (rear delts)
+db_reverse_fly,Bent-Over Reverse Fly,db_reverse_fly.gif,bent-over reverse fly,
+bb_curl,Barbell Curl,bb_curl.gif,barbell curl,
+db_curl,Dumbbell Curl,db_curl.gif,dumbbell curl,
+incline_curl,Incline Dumbbell Curl,incline_curl.gif,incline dumbbell curl,
+hammer_curl,Hammer Curl,hammer_curl.gif,hammer curl,
+cable_curl,Cable Curl,cable_curl.gif,cable curl,
+preacher_curl,Preacher Curl,preacher_curl.gif,preacher curl,
+cgbp,Close-Grip Bench Press,cgbp.gif,close-grip bench press,close-grip flat bench
+triceps_pushdown,Triceps Pushdown,triceps_pushdown.gif,triceps pushdown,
+overhead_ext,Overhead Cable Extension,overhead_ext.gif,overhead cable extension,overhead CABLE triceps ext (rope)
+skullcrusher,Skullcrusher,skullcrusher.gif,skullcrusher,lying triceps extension (EZ-bar/DB)
+wrist_curl,Wrist Curl,wrist_curl.gif,wrist curl,seated barbell/DB wrist curl
+reverse_curl,Reverse Curl,reverse_curl.gif,reverse curl,reverse-grip (pronated) curl
+back_squat,Back Squat,back_squat.gif,back squat,
+front_squat,Front Squat,front_squat.gif,front squat,
+leg_press,Leg Press,leg_press.gif,leg press,
+hack_squat,Hack Squat,hack_squat.gif,hack squat,
+bulgarian_split_squat,Bulgarian Split Squat,bulgarian_split_squat.gif,bulgarian split squat,rear-foot-elevated split squat
+goblet_squat,Goblet Squat,goblet_squat.gif,goblet squat,DB/KB held at chest
+walking_lunge,Walking Lunge,walking_lunge.gif,walking lunge,
+leg_extension,Leg Extension,leg_extension.gif,leg extension,
+rdl,Romanian Deadlift,rdl.gif,romanian deadlift,barbell Romanian DL (not conventional)
+db_rdl,Dumbbell Romanian Deadlift,db_rdl.gif,dumbbell romanian deadlift,
+lying_leg_curl,Lying Leg Curl,lying_leg_curl.gif,lying leg curl,
+seated_leg_curl,Seated Leg Curl,seated_leg_curl.gif,seated leg curl,
+nordic_curl,Nordic Hamstring Curl,nordic_curl.gif,nordic hamstring curl,nordic hamstring curl
+hip_thrust,Barbell Hip Thrust,hip_thrust.gif,barbell hip thrust,BARBELL hip thrust (bench-supported)
+glute_kickback,Cable Glute Kickback,glute_kickback.gif,cable glute kickback,cable standing glute kickback
+deadlift,Conventional Deadlift,deadlift.gif,conventional deadlift,conventional barbell deadlift
+standing_calf_raise,Standing Calf Raise,standing_calf_raise.gif,standing calf raise,
+seated_calf_raise,Seated Calf Raise,seated_calf_raise.gif,seated calf raise,
+leg_press_calf_raise,Leg Press Calf Raise,leg_press_calf_raise.gif,leg press calf raise,
+adductor_machine,Hip Adductor Machine,adductor_machine.gif,hip adductor machine,
+hanging_leg_raise,Hanging Leg Raise,hanging_leg_raise.gif,hanging leg raise,hanging straight/knee leg raise
+cable_crunch,Cable Crunch,cable_crunch.gif,cable crunch,
+plank,Plank,plank.gif,plank,
+ab_wheel,Ab Wheel Rollout,ab_wheel.gif,ab wheel rollout,ab wheel rollout
+back_extension,Back Extension,back_extension.gif,back extension,

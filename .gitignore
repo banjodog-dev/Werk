@@ -36,3 +36,6 @@ AuthKey_*.p8
 
 # Local release credentials
 .release.env
+
+# Raw purchased exercise GIFs staged for import (not committed)
+_incoming/
