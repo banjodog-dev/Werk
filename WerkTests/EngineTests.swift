@@ -85,6 +85,27 @@ final class ProgressionEngineTests: XCTestCase {
         XCTAssertEqual(u.newLoad, 100, accuracy: 0.001)
     }
 
+    /// Overshooting the prescription must not regress the next target: logging 14 when the card said
+    /// 11 (range 10–15) should aim for 15 next week, not 12. Guards against building on the stale
+    /// prescription instead of what was actually achieved.
+    func testAddRepsBuildsOnAchievedNotStalePrescription() {
+        let u = ProgressionEngine.advance(input(target: 11, repMin: 10, repMax: 15, actual: 14, rir: 2),
+                                          completedWeek: normalCompleted, nextWeek: normalNext)
+        XCTAssertEqual(u.action, .addReps)
+        XCTAssertEqual(u.newRepTarget, 15)   // 14 achieved + 1, not 11 prescribed + 1
+    }
+
+    /// Same regression on a pure-bodyweight lift (Bulgarian split squat): repsOnly rule, load 0,
+    /// logged 14 at a prescribed 11 within a 10–15 range → next target beats 14, not the card's 11.
+    func testRepsOnlyBuildsOnAchievedReps() {
+        let u = ProgressionEngine.advance(input(load: 0, target: 11, repMin: 10, repMax: 15,
+                                                actual: 14, rir: 2, rule: .repsOnly),
+                                          completedWeek: normalCompleted, nextWeek: normalNext)
+        XCTAssertEqual(u.action, .addReps)
+        XCTAssertEqual(u.newRepTarget, 15)
+        XCTAssertEqual(u.newLoad, 0, accuracy: 0.001)   // bodyweight stays bodyweight
+    }
+
     func testHoldWhenMissedButNotOverreached() {
         let u = ProgressionEngine.advance(input(target: 9, actual: 7, rir: 2),
                                           completedWeek: normalCompleted, nextWeek: normalNext)

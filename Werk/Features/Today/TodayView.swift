@@ -1016,6 +1016,8 @@ private struct SetRow: View {
                 .disabled(!isActive)
                 Text(label).font(.subheadline)
                     .foregroundStyle(log.isWarmup ? Theme.secondaryText : .white)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)   // "AMRAP" + PR badge overflows the fixed SET column; shrink, never wrap
                 if log.isPR {
                     PRBadge().transition(.scale.combined(with: .opacity))
                 }

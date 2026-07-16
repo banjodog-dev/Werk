@@ -115,7 +115,7 @@ enum ProgressionEngine {
                             rationale: "At the top of the rep range on bodyweight — add load externally or a set when ready.")
             }
             if hitTarget {
-                return addReps(input, nextRIR: nextRIR)
+                return addReps(input, achievedFloor: minReps, nextRIR: nextRIR)
             }
             return hold(input, nextRIR: nextRIR, rationale: "Missed target reps — repeating to consolidate.")
 
@@ -136,7 +136,7 @@ enum ProgressionEngine {
                                rationale: "Cleared the top of the rep range on every set — adding load, reps reset to \(input.repMin).")
             }
             if hitTarget && !overreached {
-                return addReps(input, nextRIR: nextRIR)
+                return addReps(input, achievedFloor: minReps, nextRIR: nextRIR)
             }
             if overreached {
                 return reduce(input, nextRIR: nextRIR)
@@ -154,8 +154,15 @@ enum ProgressionEngine {
                                   newTargetRIR: nextRIR, action: .addLoad, rationale: rationale)
     }
 
-    private static func addReps(_ input: ExerciseProgressInput, nextRIR: Double) -> PrescriptionUpdate {
-        let reps = min(input.repMax, input.currentRepTarget + 1)
+    /// Climb one rep — but from what was actually *achieved*, not the (possibly stale) prescription.
+    /// If the athlete overshot last week (e.g. logged 14 when the card said 11), next week must build
+    /// on the 14, not creep up from 11 — otherwise we'd prescribe *fewer* reps than they already own.
+    /// `achievedFloor` is the worst working set's reps, so double progression only banks reps hit on
+    /// every set. It's ≥ currentRepTarget here (this path is gated on hitting target), so the max() is
+    /// just a floor guard; the cap keeps us inside the range.
+    private static func addReps(_ input: ExerciseProgressInput, achievedFloor: Int, nextRIR: Double) -> PrescriptionUpdate {
+        let base = max(input.currentRepTarget, achievedFloor)
+        let reps = min(input.repMax, base + 1)
         return PrescriptionUpdate(newLoad: input.currentLoad, newRepTarget: reps, newSets: input.prescribedSets,
                                   newTargetRIR: nextRIR, action: .addReps,
                                   rationale: "On track — adding a rep toward \(input.repMax).")
