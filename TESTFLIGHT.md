@@ -37,6 +37,22 @@ Required on the first external submission — fill these in ASC:
 
 ## 4. "What to Test" (per-build notes — optional but recommended)
 
+**Build 33 (0.3.3) — edit past workouts, swipe-to-delete history, demos keep your music playing:**
+
+> Three things this build: you can now go back and edit a finished workout, the workout-history list
+> uses swipe-to-delete, and the exercise how-to animations no longer pause your music or podcast.
+>
+> - **Edit a past workout:** Progress → **Workouts**, tap a workout to expand it, then **"Edit
+>   workout"**. Tick sets you didn't complete at the time, fix a weight / reps / RIR, add a set you
+>   performed but never logged, or remove one. Confirm the changes show up in your strength trends and
+>   the muscle-heat map. Note: editing history repairs the record only — it should **not** change the
+>   weights prescribed for your next workout.
+> - **Swipe to delete:** in Progress → Workouts, swipe a workout row left to reveal **Delete** (the
+>   always-on trash icon is gone). Confirm the swipe feels natural, only one row opens at a time, and
+>   it still asks for confirmation before deleting.
+> - **Demos don't duck your audio:** play music or a podcast, then open an exercise's **"How to
+>   perform"** animation — your audio should keep playing (it used to pause).
+
 **Build 32 (0.3.3) — how-to animations, smarter rep targets, Health bodyweight sync:**
 
 > Every exercise now has a quick demo. Tap an exercise's name (the one with the ▸ chevron) and choose
