@@ -34,6 +34,9 @@ enum Theme {
     /// Subtle elevated card fill + hairline stroke.
     static let card = Color.white.opacity(0.045)
     static let cardStroke = Color.white.opacity(0.075)
+    /// Opaque twin of `card` — the colour `card` composites to over `background`. Used where a row
+    /// must be opaque (e.g. sliding over a swipe-to-delete action) yet read identical to a card.
+    static let cardSolid = Color(red: 0.078, green: 0.088, blue: 0.093)
     /// Blue used for RIR.
     static let rir = Color(red: 0.36, green: 0.62, blue: 1.0)
     static let secondaryText = Color.white.opacity(0.55)

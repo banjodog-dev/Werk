@@ -955,6 +955,36 @@ enum WorkoutService {
     /// untouched. If nothing was completed, the slot has no working sets left, so `complete()`'s
     /// empty-guard simply skips it — the lift doesn't progress this week, exactly the "skip it today"
     /// behaviour. `order` is never renumbered.
+    /// Append one more working set to a slot — used when editing a past session to log sets that
+    /// weren't completed at the time. Clones a plain working set from the slot (so load-model
+    /// snapshots, exercise id and technique carry over) as an incomplete straight set at the end.
+    @discardableResult
+    static func addSet(toOrder order: Int, in session: WorkoutSession, context: ModelContext) -> SetLog? {
+        let slot = session.sortedLogs.filter { $0.order == order }
+        // Prefer a plain/backoff working set as the template; fall back to any working row, then any row.
+        let template = slot.last { !$0.isWarmup && !isReducedDrop($0) && ($0.specialSet == .none || $0.specialSet == .backoff) }
+            ?? slot.last { !$0.isWarmup }
+            ?? slot.last
+        guard let template else { return nil }
+        let new = cloneStraightSet(from: template, session: session, context: context)
+        new.specialSetRaw = SpecialSet.none.rawValue   // a hand-added set is a plain working set
+        new.countsForProgression = true
+        new.setIndex = (slot.map(\.setIndex).max() ?? -1) + 1
+        renumberSetIndices(forOrder: order, in: session)
+        try? context.save()
+        return new
+    }
+
+    /// Remove a single logged set (used from the past-session editor). Renumbers the slot so
+    /// `setIndex` stays contiguous.
+    static func deleteSet(_ log: SetLog, context: ModelContext) {
+        let order = log.order
+        let session = log.session
+        context.delete(log)
+        if let session { renumberSetIndices(forOrder: order, in: session) }
+        try? context.save()
+    }
+
     static func removeExercise(order: Int, from session: WorkoutSession, context: ModelContext) {
         for log in (session.setLogs ?? []) where log.order == order && !log.completed {
             context.delete(log)

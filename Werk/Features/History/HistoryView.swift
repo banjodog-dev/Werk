@@ -12,6 +12,8 @@ struct HistoryView: View {
 
     private var displayUnits: Units { resolvedDisplayUnits(programme.units, override: displayOverrideRaw) }
     @State private var sessionToDelete: WorkoutSession?
+    @State private var sessionToEdit: WorkoutSession?
+    @State private var openSwipe: PersistentIdentifier?   // the one workout row whose delete is swiped open
     @State private var expanded: Set<PersistentIdentifier> = []
     @State private var expandedLifts: Set<String> = []
     @State private var tab: Tab = .lifts
@@ -83,6 +85,9 @@ struct HistoryView: View {
             Button("Cancel", role: .cancel) { sessionToDelete = nil }
         } message: { _ in
             Text("Removes it from your history and trend charts. Your current weights stay where they are; the schedule shifts back by one session.")
+        }
+        .sheet(item: $sessionToEdit) { session in
+            EditSessionView(session: session, programme: programme)
         }
     }
 
@@ -160,45 +165,60 @@ struct HistoryView: View {
                 InfoRow(label: "Latest", value: "Week \(last.week) · \(last.dayName)")
             }
         }
-        CardSection(title: "Workout log") {
-            ForEach(Array(sessions.reversed().enumerated()), id: \.element.persistentModelID) { index, session in
-                if index > 0 { Rectangle().fill(Theme.cardStroke).frame(height: 1) }
-                sessionRow(session)
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Workout log").textCase(.uppercase).font(.caption).tracking(1.5)
+                .foregroundStyle(Theme.secondaryText)
+            VStack(spacing: 10) {
+                ForEach(sessions.reversed(), id: \.persistentModelID) { session in
+                    SwipeToDeleteCard(id: session.persistentModelID, openSwipe: $openSwipe,
+                                      onDelete: { sessionToDelete = session }) {
+                        sessionRow(session)
+                    }
+                }
             }
         }
     }
 
     private func sessionRow(_ session: WorkoutSession) -> some View {
-        let isOpen = expanded.contains(session.persistentModelID)
+        let id = session.persistentModelID
+        let isOpen = expanded.contains(id)
         return VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .firstTextBaseline) {
-                Button {
-                    if isOpen { expanded.remove(session.persistentModelID) }
-                    else { expanded.insert(session.persistentModelID) }
-                } label: {
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Image(systemName: isOpen ? "chevron.down" : "chevron.right")
-                            .font(.caption2).foregroundStyle(Theme.secondaryText)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Week \(session.week) · \(session.dayName)")
-                                .font(.subheadline.weight(.medium)).foregroundStyle(.white)
-                            Text("\(session.date.formatted(date: .abbreviated, time: .omitted)) · \(completedSets(session)) set\(completedSets(session) == 1 ? "" : "s")")
-                                .font(.caption).foregroundStyle(Theme.secondaryText)
-                        }
+            Button {
+                // While the delete action is swiped open, a tap closes it rather than toggling the row.
+                if openSwipe == id {
+                    withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) { openSwipe = nil }
+                } else if isOpen {
+                    expanded.remove(id)
+                } else {
+                    expanded.insert(id)
+                }
+            } label: {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Image(systemName: isOpen ? "chevron.down" : "chevron.right")
+                        .font(.caption2).foregroundStyle(Theme.secondaryText)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Week \(session.week) · \(session.dayName)")
+                            .font(.subheadline.weight(.medium)).foregroundStyle(.white)
+                        Text("\(session.date.formatted(date: .abbreviated, time: .omitted)) · \(completedSets(session)) set\(completedSets(session) == 1 ? "" : "s")")
+                            .font(.caption).foregroundStyle(Theme.secondaryText)
                     }
-                    .contentShape(Rectangle())
+                    Spacer(minLength: 0)
                 }
-                .buttonStyle(.plain)
-                Spacer()
-                Button { sessionToDelete = session } label: {
-                    Image(systemName: "trash").font(.subheadline).foregroundStyle(.red.opacity(0.85))
-                }
-                .buttonStyle(.plain)
+                .contentShape(Rectangle())
             }
-            .padding(.vertical, 6)
+            .buttonStyle(.plain)
 
-            if isOpen { sessionDetail(session) }
+            if isOpen {
+                sessionDetail(session)
+                Button { sessionToEdit = session } label: {
+                    Label("Edit workout", systemImage: "square.and.pencil")
+                        .font(.subheadline.weight(.medium)).foregroundStyle(Theme.accent)
+                }
+                .buttonStyle(.plain)
+                .padding(.leading, 20).padding(.bottom, 6)
+            }
         }
+        .padding(16)
     }
 
     /// Per-exercise set log for an expanded session.
@@ -224,6 +244,76 @@ struct HistoryView: View {
         let w = Format.load(log.actualLoad, units: programme.units, display: displayUnits, mode: log.loadMode)
         let mark = log.completed ? "" : "·"   // tiny marker for an unticked set
         return "\(mark)\(w)×\(log.actualReps)"
+    }
+}
+
+// MARK: - Swipe-to-delete card
+
+/// A card that reveals a trailing "Delete" action when swiped left — the history list isn't a `List`,
+/// so it can't use `.swipeActions`; this recreates the gesture over the app's own card chrome. The
+/// content rides an opaque `cardSolid` fill so it cleanly covers the red action until swiped. Only one
+/// card is open at a time, coordinated through the shared `openSwipe` binding.
+private struct SwipeToDeleteCard<Content: View>: View {
+    let id: PersistentIdentifier
+    @Binding var openSwipe: PersistentIdentifier?
+    let onDelete: () -> Void
+    @ViewBuilder var content: Content
+
+    private let actionWidth: CGFloat = 88
+    @State private var offset: CGFloat = 0
+    @GestureState private var drag: CGFloat = 0
+
+    private var isOpen: Bool { openSwipe == id }
+
+    var body: some View {
+        // Clamp to the open stop, with a little rubber-band past it.
+        let live = min(0, max(-actionWidth - 24, offset + drag))
+        ZStack(alignment: .trailing) {
+            Button {
+                withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) { close() }
+                onDelete()
+            } label: {
+                VStack(spacing: 3) {
+                    Image(systemName: "trash").font(.body.weight(.semibold))
+                    Text("Delete").font(.caption2.weight(.medium))
+                }
+                .foregroundStyle(.white)
+                .frame(width: actionWidth)
+                .frame(maxHeight: .infinity)
+            }
+            .buttonStyle(.plain)
+            .opacity(live < -1 ? 1 : 0)   // no stray red peeking, and untappable, when fully closed
+
+            content
+                .background(Theme.cardSolid)
+                .offset(x: live)
+                .gesture(swipe)
+        }
+        .background(Color.red)
+        .clipShape(RoundedRectangle(cornerRadius: 16))
+        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Theme.cardStroke, lineWidth: 1))
+        .onChange(of: openSwipe) { _, new in
+            if new != id, offset != 0 { withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) { offset = 0 } }
+        }
+    }
+
+    private func open() { offset = -actionWidth; openSwipe = id }
+    private func close() { offset = 0; if isOpen { openSwipe = nil } }
+
+    private var swipe: some Gesture {
+        DragGesture(minimumDistance: 14)
+            .updating($drag) { value, state, _ in
+                // Horizontal intent only, so vertical scrolls pass straight through to the ScrollView.
+                guard abs(value.translation.width) > abs(value.translation.height) else { return }
+                state = value.translation.width
+            }
+            .onEnded { value in
+                guard abs(value.translation.width) > abs(value.translation.height) else { return }
+                let projected = offset + value.translation.width + value.predictedEndTranslation.width * 0.2
+                withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
+                    if projected < -actionWidth / 2 { open() } else { close() }
+                }
+            }
     }
 }
 
