@@ -1232,8 +1232,10 @@ private struct ExerciseHowToSheet: View {
 #if canImport(UIKit)
 /// A muted, seamlessly-looping video view backed by `AVPlayerLooper` (no gap/flash at the loop
 /// boundary). The imported clips carry no audio track at all (`-an` in import-exercise-media.sh) and
-/// the player is muted, so this never activates the audio session or ducks the user's gym music.
-/// Playback tears down when the sheet goes away.
+/// the player is muted — but that alone does NOT stop it interrupting the user's music: iOS still
+/// activates the app's audio session when an AVPlayer plays, and the default .soloAmbient category
+/// silences other apps. `WerkApp` sets the session to the mixable .ambient category at launch so
+/// this never ducks the user's gym music. Playback tears down when the sheet goes away.
 private struct LoopingVideoView: UIViewRepresentable {
     let url: URL
     func makeUIView(context: Context) -> LoopingPlayerView { LoopingPlayerView(url: url) }

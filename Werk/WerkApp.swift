@@ -1,6 +1,7 @@
 import SwiftUI
 import SwiftData
 import UserNotifications
+import AVFoundation
 
 /// Lets rest-timer notifications present as a banner + sound even while the app is foregrounded.
 final class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
@@ -18,6 +19,15 @@ struct WerkApp: App {
     init() {
         UNUserNotificationCenter.current().delegate = notificationDelegate
         NavBarStyle.apply()
+
+        // Keep the user's music/podcast playing while a muted how-to demo clip loops. iOS defaults an
+        // app's audio session to .soloAmbient, which is NON-mixable: the instant an AVPlayer activates
+        // the session — even for our audio-free clips — the system silences whatever else is playing.
+        // .ambient is mixable, so background audio rides through. RestChime still overrides this to
+        // .playback + .mixWithOthers for the rest chime (and re-asserts it on every rest start and
+        // foreground resync), and .mixWithOthers keeps that mixable too, so nothing here ever ducks
+        // the user's audio again.
+        try? AVAudioSession.sharedInstance().setCategory(.ambient)
 
         let schema = Schema([
             TrainingProfile.self,
