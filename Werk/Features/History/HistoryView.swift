@@ -311,7 +311,13 @@ private struct SwipeToDeleteCard<Content: View>: View {
                 .frame(maxHeight: .infinity)
             }
             .buttonStyle(.plain)
-            .opacity(live < -1 ? 1 : 0)   // no stray red peeking, and untappable, when fully closed
+            .opacity(live < -1 ? 1 : 0)   // no stray red peeking while closed
+            // CRITICAL: opacity 0 does NOT disable hit-testing, so without this the Delete button is
+            // live *underneath the row during a swipe* — a swipe (or its release) could fire the
+            // delete before the red button was ever deliberately tapped. Only accept taps once the row
+            // is committed-open, so a swipe can only REVEAL the button; deleting always takes a second,
+            // deliberate tap on it.
+            .allowsHitTesting(isOpen)
 
             content
                 .background(Theme.cardSolid)
