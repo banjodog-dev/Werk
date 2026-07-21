@@ -170,7 +170,10 @@ struct HistoryView: View {
                 .foregroundStyle(Theme.secondaryText)
             VStack(spacing: 10) {
                 ForEach(sessions.reversed(), id: \.persistentModelID) { session in
+                    // Swipe-to-delete only while collapsed — an expanded row is tall and its drag
+                    // gesture would otherwise fight the ScrollView's vertical pan (janky scrolling).
                     SwipeToDeleteCard(id: session.persistentModelID, openSwipe: $openSwipe,
+                                      swipeEnabled: !expanded.contains(session.persistentModelID),
                                       onDelete: { sessionToDelete = session }) {
                         sessionRow(session)
                     }
@@ -279,6 +282,9 @@ struct HistoryView: View {
 private struct SwipeToDeleteCard<Content: View>: View {
     let id: PersistentIdentifier
     @Binding var openSwipe: PersistentIdentifier?
+    /// Whether the swipe gesture is live. Disabled while the row is expanded so its drag never
+    /// competes with the ScrollView's vertical pan; taps (expand toggle, Edit) still work.
+    var swipeEnabled: Bool = true
     let onDelete: () -> Void
     @ViewBuilder var content: Content
 
@@ -310,13 +316,19 @@ private struct SwipeToDeleteCard<Content: View>: View {
             content
                 .background(Theme.cardSolid)
                 .offset(x: live)
-                .gesture(swipe)
+                // `.subviews` disables THIS card's swipe while keeping its buttons (and the parent
+                // ScrollView's scroll) working, so an expanded row scrolls normally.
+                .gesture(swipe, including: swipeEnabled ? .all : .subviews)
         }
         .background(Color.red)
         .clipShape(RoundedRectangle(cornerRadius: 16))
         .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Theme.cardStroke, lineWidth: 1))
         .onChange(of: openSwipe) { _, new in
             if new != id, offset != 0 { withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) { offset = 0 } }
+        }
+        .onChange(of: swipeEnabled) { _, enabled in
+            // Expanding a swiped-open row snaps it shut so it can't sit half-open with the swipe off.
+            if !enabled, offset != 0 { withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) { close() } }
         }
     }
 
