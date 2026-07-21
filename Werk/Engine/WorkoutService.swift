@@ -66,6 +66,7 @@ enum WorkoutService {
                 p.loadEstimated = ex.loadEstimated
                 p.unitCount = ex.unitCount
                 p.unilateral = ex.unilateral
+                p.metricRaw = ex.metric.rawValue
                 p.currentLoad = ex.initialLoad
                 p.currentRepTarget = ex.repMin
                 p.currentRIR = ex.targetRIR
@@ -157,6 +158,65 @@ enum WorkoutService {
     /// Stable key for a (week, dayIndex) training slot. `dayIndex` is small (< 1000), so this packs
     /// both into one Int without collisions.
     private static func slotKey(week: Int, dayIndex: Int) -> Int { week * 1000 + dayIndex }
+
+    /// Collapse duplicate Programme records that share a `uuid`. SwiftData + CloudKit can materialise
+    /// the same logical programme as TWO @Model objects — e.g. after a reinstall, a restore, or a sync
+    /// race — both flagged active. Left alone they drift: progression and swaps land on one copy while
+    /// the UI's `activePrograms.first` nondeterministically returns the other, which surfaced as a day
+    /// "reverting" to a pre-swap exercise at frozen cold-start seeds with a stale RIR (the Legs B bug).
+    /// Keeps the most-trained copy per uuid (fewest cold-start estimates, then highest cumulative load)
+    /// and deletes the rest; sessions link by the shared uuid STRING, so they stay valid against the
+    /// survivor (deleting a copy only cascades its own duplicate days/prescriptions). Also collapses
+    /// exact-duplicate sessions. Idempotent and self-healing — safe to run on every launch.
+    static func deduplicateProgrammes(context: ModelContext) {
+        let all = (try? context.fetch(FetchDescriptor<Programme>())) ?? []
+        let groups = Dictionary(grouping: all, by: \.uuid)
+        var changed = false
+        for (_, dups) in groups where dups.count > 1 {
+            let keep = dups.max { trainedRank($0) < trainedRank($1) } ?? dups[0]
+            for p in dups where p !== keep { context.delete(p); changed = true }
+        }
+        if changed { try? context.save() }
+        deduplicateSessions(context: context)   // CloudKit can duplicate sessions independently
+    }
+
+    /// How "trained" a programme copy is, for picking the survivor among duplicates: the count of
+    /// prescriptions past their cold-start estimate (calibrated after real work), then cumulative load.
+    private static func trainedRank(_ p: Programme) -> (Int, Double) {
+        var trained = 0
+        var load = 0.0
+        for day in p.sortedDays {
+            for rx in day.sortedPrescriptions {
+                if !rx.loadEstimated { trained += 1 }
+                load += rx.currentLoad
+            }
+        }
+        return (trained, load)
+    }
+
+    /// Remove exact-duplicate sessions (same programme slot + timestamp + logged-set count) left by a
+    /// sync race, keeping the copy with the most completed sets. Conservative: two sessions for the
+    /// same slot with a DIFFERENT date or set count are distinct work (a legit re-do), never merged.
+    private static func deduplicateSessions(context: ModelContext) {
+        let all = (try? context.fetch(FetchDescriptor<WorkoutSession>())) ?? []
+        func key(_ s: WorkoutSession) -> String {
+            "\(s.programmeID)|\(s.week)|\(s.dayIndex)|\(Int(s.date.timeIntervalSince1970))|\((s.setLogs ?? []).count)|\(s.isComplete)"
+        }
+        var seen: [String: WorkoutSession] = [:]
+        var changed = false
+        for s in all {
+            let k = key(s)
+            if let kept = seen[k] {
+                let keptDone = (kept.setLogs ?? []).filter(\.completed).count
+                let sDone = (s.setLogs ?? []).filter(\.completed).count
+                if sDone > keptDone { context.delete(kept); seen[k] = s } else { context.delete(s) }
+                changed = true
+            } else {
+                seen[k] = s
+            }
+        }
+        if changed { try? context.save() }
+    }
 
     /// Backfill: an older AI-designed programme may have stored the *requested* days/week while
     /// Claude actually produced a different number of days, leaving `daysPerWeek` out of step with
@@ -383,6 +443,7 @@ enum WorkoutService {
         p.loadEstimated = bp.loadEstimated
         p.unitCount = bp.unitCount
         p.unilateral = bp.unilateral
+        p.metricRaw = bp.metric.rawValue
         p.currentLoad = bp.initialLoad
         p.currentRepTarget = bp.repMin
         p.currentRIR = bp.targetRIR
@@ -391,6 +452,7 @@ enum WorkoutService {
         context.insert(p)
 
         let pos = Periodization.position(week: session.week, accumulationWeeks: programme.accumulationWeeks)
+        p.currentRIR = Periodization.targetRIR(at: pos)   // match the week, not the blueprint's week-1 RIR
         _ = makeSets(spec(from: p), isDeload: pos.isDeload, includeWarmups: programme.includeWarmups,
                      bodyweight: input.bodyweight, session: session, context: context)
         try? context.save()
@@ -530,8 +592,10 @@ enum WorkoutService {
         // weight — so higher reps (12–20) taken close to failure (RIR 1), at a modest 3 sets.
         p.sets = 3
         p.baseSets = 3
-        p.repMin = 12
-        p.repMax = 20
+        p.metricRaw = bp.metric.rawValue
+        // A timed hold's "reps" are seconds — use a maintenance hold range rather than 12–20 reps.
+        p.repMin = bp.metric == .duration ? 20 : 12
+        p.repMax = bp.metric == .duration ? 45 : 20
         p.targetRIR = 1
         // Rest scales with the lift's role (compounds need more than isolation), same as the real
         // programme — not a flat 60s for everything.
@@ -545,8 +609,8 @@ enum WorkoutService {
         p.unitCount = bp.unitCount
         p.unilateral = bp.unilateral
         let load = travelLoad(def: def, repRange: (p.repMin, p.repMax), input: input, history: history)
-        p.currentLoad = load
-        p.currentRepTarget = 12
+        p.currentLoad = def.metric == .duration ? 0 : load   // a hold seeds at bodyweight; add weight by hand
+        p.currentRepTarget = p.repMin
         p.currentRIR = 1
         p.blockStartLoad = load
         p.day = day
@@ -624,6 +688,7 @@ enum WorkoutService {
         let bw = currentBodyweight(context: context)
         var logs: [SetLog] = []
         for p in day.sortedPrescriptions where !p.oneOff {
+            syncWeekRIR(p, at: pos)
             logs.append(contentsOf: makeSets(spec(from: p), isDeload: pos.isDeload,
                                              includeWarmups: programme.includeWarmups, bodyweight: bw,
                                              session: session, context: context))
@@ -631,6 +696,18 @@ enum WorkoutService {
         session.setLogs = logs
         try? context.save()
         return session
+    }
+
+    /// Keep a prescription's *displayed* per-set RIR in step with the block position before its rows
+    /// are built. `currentRIR` is a display-only target — the engine recomputes next week's RIR from
+    /// scratch on every completion — but the block-intro header reads `Periodization.targetRIR(at:)`
+    /// live from the session's week, so a session materialised after a skip, a future-weeks swap
+    /// (which reseeds currentRIR to the blueprint's week-1 value), or any other reseed would show a
+    /// stale block-start RIR on its sets while the header shows the true week value. Resyncing here
+    /// keeps the sets, the header, ProgrammeView and the coach context all on the same number.
+    private static func syncWeekRIR(_ p: ExercisePrescription, at pos: BlockPosition) {
+        let rir = Periodization.targetRIR(at: pos)
+        if p.currentRIR != rir { p.currentRIR = rir }
     }
 
     /// Current athlete bodyweight in the user's display units (the unit loads are entered in), so
@@ -670,6 +747,7 @@ enum WorkoutService {
         let bw = currentBodyweight(context: context)
         var logs: [SetLog] = []
         for p in day.sortedPrescriptions where !p.oneOff {
+            syncWeekRIR(p, at: pos)
             logs.append(contentsOf: makeSets(spec(from: p), isDeload: pos.isDeload,
                                              includeWarmups: programme.includeWarmups, bodyweight: bw,
                                              session: session, context: context))
@@ -688,13 +766,14 @@ enum WorkoutService {
         let currentRepTarget: Int
         let repMin: Int
         let repMax: Int
-        let currentRIR: Double
+        var currentRIR: Double
         let sets: Int
         let loadIncrement: Double
         let specialSet: SpecialSet
         let loadMode: LoadMode
         let bodyweightFactor: Double
         let unitCount: Int
+        let metric: SetMetric
     }
 
     private static func spec(from p: ExercisePrescription) -> SetSpec {
@@ -702,7 +781,7 @@ enum WorkoutService {
                 currentLoad: p.currentLoad, currentRepTarget: p.currentRepTarget, repMin: p.repMin,
                 repMax: p.repMax, currentRIR: p.currentRIR, sets: p.sets, loadIncrement: p.loadIncrement,
                 specialSet: p.specialSet, loadMode: p.loadMode, bodyweightFactor: p.bodyweightFactor,
-                unitCount: p.unitCount)
+                unitCount: p.unitCount, metric: p.metric)
     }
 
     private static func spec(from bp: PrescriptionBlueprint, order: Int) -> SetSpec {
@@ -710,13 +789,19 @@ enum WorkoutService {
                 currentLoad: bp.initialLoad, currentRepTarget: bp.repMin, repMin: bp.repMin,
                 repMax: bp.repMax, currentRIR: bp.targetRIR, sets: bp.sets, loadIncrement: bp.loadIncrement,
                 specialSet: bp.specialSet, loadMode: bp.loadMode, bodyweightFactor: bp.bodyweightFactor,
-                unitCount: bp.unitCount)
+                unitCount: bp.unitCount, metric: bp.metric)
     }
 
     // Drop-set shape: after the top set, strip ~20% and rep out again, twice, with no rest between.
     // Editable here rather than scattered as magic numbers.
     private static let dropSetDropCount = 2
     static let dropSetReduction = 0.20
+
+    // Rest-pause shape: a top set taken near failure at the working load, then the SAME load racked
+    // and squeezed for a couple of short bursts with only a brief rest between (the UI starts a 15s
+    // timer). Only the top counts for progression; the bursts are bonus stimulus, like drop sub-sets.
+    private static let restPauseBurstCount = 2
+    static let restPauseIntraRestSeconds = 15
 
     /// The next drop-set load below `load`, rounded to a loadable step. Shared by the set-builder and
     /// the in-session editor so a manual top-set change re-derives drops the same way they were built.
@@ -728,6 +813,15 @@ enum WorkoutService {
 
     private static func isReducedDrop(_ log: SetLog) -> Bool {
         log.specialSet == .dropSet && !log.countsForProgression
+    }
+
+    /// A non-counting continuation sub-set of an intensity cluster — a reduced drop OR a rest-pause
+    /// burst. These aren't "sets" the athlete counts, aren't valid clone templates, and keep their
+    /// own to-failure rep target (reps never cascade into them). Load cascade is handled separately:
+    /// drops re-derive a descending ladder (`recomputeDropLoads`), rest-pause bursts sit at the
+    /// anchor's load and simply follow a load edit like a straight set.
+    private static func isContinuation(_ log: SetLog) -> Bool {
+        !log.countsForProgression && (log.specialSet == .dropSet || log.specialSet == .restPause)
     }
 
     /// `sets` = all set logs of ONE exercise. Editing `edited`'s load fills it down to the
@@ -744,13 +838,14 @@ enum WorkoutService {
         recomputeDropLoads(in: sets, increment: increment)
     }
 
-    /// Reps counterpart of `cascadeLoad`. Reduced drops keep their own (to-failure) rep target.
+    /// Reps counterpart of `cascadeLoad`. Cluster sub-sets (reduced drops, rest-pause bursts) keep
+    /// their own to-failure rep target, so reps never cascade into (or out of) them.
     static func cascadeReps(in sets: [SetLog], from edited: SetLog) {
-        guard !edited.isWarmup, !isReducedDrop(edited) else { return }
+        guard !edited.isWarmup, !isContinuation(edited) else { return }
         let working = sets.filter { !$0.isWarmup }.sorted { $0.setIndex < $1.setIndex }
         guard let idx = working.firstIndex(where: { $0 === edited }) else { return }
         let reps = edited.actualReps
-        for set in working[(idx + 1)...] where !set.completed && !isReducedDrop(set) {
+        for set in working[(idx + 1)...] where !set.completed && !isContinuation(set) {
             if set.actualReps != reps { set.actualReps = reps }
         }
     }
@@ -793,6 +888,7 @@ enum WorkoutService {
             log.bodyweightAtTime = bodyweight
             log.bodyweightFactor = s.bodyweightFactor
             log.unitCount = s.unitCount
+            log.metricRaw = s.metric.rawValue
             log.countsForProgression = countsForProgression && !forceNoProgression
             log.session = session
             context.insert(log)
@@ -812,6 +908,27 @@ enum WorkoutService {
                 result.append(make(load: dropLoad, reps: s.repMax, warmup: false,
                                    special: .dropSet, countsForProgression: false))
             }
+        }
+
+        // The rest-pause cluster: an anchor at the working load (this is the counting set), then the
+        // SAME load re-racked for a couple of short bursts. Only the anchor drives progression; the
+        // bursts are extra reps at a lower prescribed count. The 15s intra-rest is applied by the UI.
+        func appendRestPauseCluster() {
+            result.append(make(load: s.currentLoad, reps: s.currentRepTarget, warmup: false, special: .restPause))
+            let burstReps = max(3, s.repMin / 2)
+            for _ in 0..<restPauseBurstCount {
+                result.append(make(load: s.currentLoad, reps: burstReps, warmup: false,
+                                   special: .restPause, countsForProgression: false))
+            }
+        }
+
+        // A timed hold is always straight sets (no warm-up ramp, no intensity clusters) — you just
+        // hold for the target seconds; progression climbs the time then adds any load.
+        if s.metric == .duration {
+            for _ in 0..<max(1, s.sets) {
+                result.append(make(load: s.currentLoad, reps: s.currentRepTarget, warmup: false, special: .none))
+            }
+            return result
         }
 
         // Warm-ups for heavier compound work only (when enabled for the programme).
@@ -835,6 +952,12 @@ enum WorkoutService {
                 result.append(make(load: s.currentLoad, reps: s.currentRepTarget, warmup: false, special: .none))
             }
             appendDropCluster()
+        } else if s.specialSet == .restPause && !isDeload && s.currentLoad > 0 {
+            // Straight working sets, then a rest-pause cluster on the final set (anchor + short bursts).
+            for _ in 0..<max(0, workingCount - 1) {
+                result.append(make(load: s.currentLoad, reps: s.currentRepTarget, warmup: false, special: .none))
+            }
+            appendRestPauseCluster()
         } else {
             for i in 0..<workingCount {
                 // Tag the final set with any intensity technique.
@@ -877,16 +1000,58 @@ enum WorkoutService {
             p.loadEstimated = bp.loadEstimated
             p.unitCount = bp.unitCount
             p.unilateral = bp.unilateral
+            p.metricRaw = bp.metric.rawValue
             p.currentLoad = bp.initialLoad
             p.currentRepTarget = bp.repMin
             p.currentRIR = bp.targetRIR
             p.blockStartLoad = bp.initialLoad
-            if let session { rebuildLogs(spec(from: p), in: session, programme: programme, context: context) }
+            // The blueprint's RIR is a week-1 value (3); resync the prescription to the session's week
+            // so ProgrammeView and the coach grounding match the rows (which rebuildLogs already fixes).
+            if let session {
+                syncWeekRIR(p, at: Periodization.position(week: session.week, accumulationWeeks: programme.accumulationWeeks))
+            }
+            // Rebuild the swapped slot in EVERY already-materialised session for this day (including the
+            // from the swap's week onward (the current one plus any future session opened before the
+            // swap) — otherwise a pre-built session keeps the old movement's rows and the old exercise
+            // resurfaces when it is next trained. When there is no session (swapped from an editor),
+            // fromWeek 1 covers them all; the next build() also picks up the new prescription.
+            propagateSwapToFutureSessions(order: p.order, spec: spec(from: p),
+                                          fromWeek: session?.week ?? 1, dayIndex: p.day?.dayIndex ?? -1,
+                                          programme: programme, context: context)
         case .thisSession:
             if let session {
                 rebuildLogs(spec(from: bp, order: p.order), in: session, programme: programme, context: context)
             }
         }
+        try? context.save()
+    }
+
+    // MARK: - Special-set technique (straight ↔ drop set ↔ rest-pause)
+
+    /// Change a slot's intensity technique on the final working set — the per-exercise choice Jordan
+    /// wanted from the card menu (tap to cycle Straight / Drop set / Rest-pause). Writes the choice
+    /// onto the PRESCRIPTION (so it carries into future weeks, and the card subtitle stays in step)
+    /// AND, when the exercise hasn't been worked yet this session, regenerates today's rows so the
+    /// new cluster (and its rests — drop = continuous, rest-pause = 15s bursts) appear immediately.
+    /// Once a working set of the slot is logged the template still updates, but today's rows are left
+    /// intact so nothing already recorded is discarded. `order` (the join key) is never renumbered.
+    /// Whether a slot can still be restyled this session: no working set has been logged yet, so its
+    /// rows can be regenerated with the new technique without discarding real work. The card gates the
+    /// picker on this so a technique change is always atomic (prescription + rows together).
+    static func canConvertTechnique(order: Int, in session: WorkoutSession) -> Bool {
+        !session.sortedLogs.contains { $0.order == order && !$0.isWarmup && $0.completed }
+    }
+
+    static func convertTechnique(order: Int, to special: SpecialSet, in session: WorkoutSession,
+                                 programme: Programme, context: ModelContext) {
+        guard let p = prescription(forOrder: order, dayIndex: session.dayIndex, in: programme),
+              p.specialSet != special,
+              // Only restyle a slot that hasn't been worked yet — otherwise we'd either discard logged
+              // sets or leave the card's technique label ahead of the rows it describes. Apply the
+              // change and rebuild the rows together, or not at all.
+              canConvertTechnique(order: order, in: session) else { return }
+        p.specialSetRaw = special.rawValue
+        rebuildLogs(spec(from: p), in: session, programme: programme, context: context)
         try? context.save()
     }
 
@@ -910,7 +1075,7 @@ enum WorkoutService {
     /// The sets an athlete counts as "sets": non-warmup, non-reduced-drop rows (straight sets, a top
     /// set, backoff sets, and a drop-cluster top — but not the lighter drop sub-sets).
     private static func primaryWorkingSets(forOrder order: Int, in session: WorkoutSession) -> [SetLog] {
-        session.sortedLogs.filter { $0.order == order && !$0.isWarmup && !isReducedDrop($0) }
+        session.sortedLogs.filter { $0.order == order && !$0.isWarmup && !isContinuation($0) }
     }
 
     /// Reassign contiguous `setIndex` (0,1,2,…) over one slot's rows in their current sorted order.
@@ -962,8 +1127,8 @@ enum WorkoutService {
     static func addSet(toOrder order: Int, in session: WorkoutSession, context: ModelContext) -> SetLog? {
         let slot = session.sortedLogs.filter { $0.order == order }
         // Prefer a plain/backoff working set as the template; fall back to any working row, then any row.
-        let template = slot.last { !$0.isWarmup && !isReducedDrop($0) && ($0.specialSet == .none || $0.specialSet == .backoff) }
-            ?? slot.last { !$0.isWarmup }
+        let template = slot.last { !$0.isWarmup && !isContinuation($0) && ($0.specialSet == .none || $0.specialSet == .backoff) }
+            ?? slot.last { !$0.isWarmup && !isContinuation($0) }
             ?? slot.last
         guard let template else { return nil }
         let new = cloneStraightSet(from: template, session: session, context: context)
@@ -1003,7 +1168,7 @@ enum WorkoutService {
     static func setSetCount(order: Int, to count: Int, in session: WorkoutSession,
                             programme: Programme, context: ModelContext) -> Int {
         let rows = session.sortedLogs.filter { $0.order == order }
-        let working = rows.filter { !$0.isWarmup && !isReducedDrop($0) }
+        let working = rows.filter { !$0.isWarmup && !isContinuation($0) }
         let adjustable = working
             .filter { $0.specialSet == .none || $0.specialSet == .backoff }
             .sorted { $0.setIndex < $1.setIndex }
@@ -1070,12 +1235,36 @@ enum WorkoutService {
         try? context.save()
     }
 
+    /// Rebuild one slot in every already-materialised, unresolved session for a day from `fromWeek`
+    /// onward — used after a future-weeks swap so no pre-built session (including the CURRENT one being
+    /// trained) resurfaces the old movement. Tightly scoped (same programme + day, not
+    /// complete/skipped, week >= fromWeek). The safety gate is per-SLOT, not per-session: a slot is
+    /// only rebuilt when it holds no completed work, so a started session's finished sets are never
+    /// discarded while an exercise you haven't reached yet still picks up the swap today.
+    private static func propagateSwapToFutureSessions(order: Int, spec: SetSpec, fromWeek: Int,
+                                                      dayIndex: Int, programme: Programme,
+                                                      context: ModelContext) {
+        guard dayIndex >= 0 else { return }
+        let id = programme.uuid
+        let sessions = (try? context.fetch(FetchDescriptor<WorkoutSession>(
+            predicate: #Predicate { $0.programmeID == id && $0.dayIndex == dayIndex && $0.week >= fromWeek
+                && !$0.isComplete && !$0.isSkipped }))) ?? []
+        for s in sessions {
+            let slot = (s.setLogs ?? []).filter { $0.order == order }
+            guard !slot.contains(where: { $0.completed }) else { continue }
+            rebuildLogs(spec, in: s, programme: programme, context: context)
+        }
+        try? context.save()
+    }
+
     /// Remove and regenerate the set logs for one slot (by order) in a session.
     private static func rebuildLogs(_ s: SetSpec, in session: WorkoutSession,
                                     programme: Programme, context: ModelContext) {
         for log in (session.setLogs ?? []) where log.order == s.order { context.delete(log) }
         let pos = Periodization.position(week: session.week, accumulationWeeks: programme.accumulationWeeks)
-        _ = makeSets(s, isDeload: pos.isDeload, includeWarmups: programme.includeWarmups,
+        var spec = s
+        spec.currentRIR = Periodization.targetRIR(at: pos)   // rows follow the week, not a blueprint's week-1 RIR
+        _ = makeSets(spec, isDeload: pos.isDeload, includeWarmups: programme.includeWarmups,
                      bodyweight: currentBodyweight(context: context), session: session, context: context)
     }
 
@@ -1168,6 +1357,7 @@ enum WorkoutService {
             let id = UUID()
             let name: String
             let loadMode: LoadMode
+            let metric: SetMetric         // reps vs a timed hold (bestReps/nextRepTarget are then seconds)
             let bestLoad: Double          // displayed load of the best completed working set
             let bestReps: Int
             let nextLoad: Double          // displayed load prescribed for next time
@@ -1221,7 +1411,17 @@ enum WorkoutService {
             totalSets += working.count
             let done = working.filter(\.completed)
             setsCompleted += done.count
-            totalVolume += done.reduce(0) { $0 + $1.effectiveLoad * Double($1.actualReps) }
+            // Volume is load × reps; a timed hold's "reps" are seconds, so load × seconds isn't
+            // comparable tonnage — exclude holds from the volume total rather than inflating it.
+            totalVolume += done.filter { $0.metric == .reps }
+                .reduce(0) { $0 + $1.effectiveLoad * Double($1.actualReps) }
+
+            // A this-session swap leaves the SUBSTITUTE's logs on this slot while the prescription
+            // still describes the original movement. The original wasn't trained today, so it must
+            // NOT progress off a different exercise's numbers (that would prescribe, say, a machine's
+            // load on a barbell). Count the work in the recap totals above, then leave the lift alone.
+            if let loggedID = working.first?.exerciseID, loggedID != p.exerciseID { continue }
+
             let progressionSets = working.filter(\.countsForProgression)
             let best = done.filter(\.countsForProgression)
                 .max { ($0.effectiveLoad, $0.actualReps) < ($1.effectiveLoad, $1.actualReps) }
@@ -1260,13 +1460,18 @@ enum WorkoutService {
                                  actualReps: $0.actualReps,
                                  load: $0.actualLoad,
                                  rir: $0.completed ? $0.rir : nil,
-                                 completed: $0.completed)
+                                 completed: $0.completed,
+                                 // The heavy top set of a top-set/backoff scheme is prescribed at repMin;
+                                 // exclude it from the rep gate so hitting the backoff targets progresses.
+                                 gatesProgression: $0.specialSet != .topSetBackoff)
             }
             let input = ExerciseProgressInput(
                 repMin: p.repMin, repMax: p.repMax, prescribedSets: p.baseSets,
                 currentLoad: p.currentLoad, currentRepTarget: p.currentRepTarget,
                 loadIncrement: p.loadIncrement, rule: p.progressionRule,
-                results: results, blockStartLoad: p.blockStartLoad
+                results: results, blockStartLoad: p.blockStartLoad,
+                // A timed hold climbs in seconds, not single reps.
+                repStep: p.metric == .duration ? p.metric.durationStepSeconds : 1
             )
             let update = ProgressionEngine.advance(input, completedWeek: completedWeek, nextWeek: nextWeek)
             p.currentLoad = update.newLoad
@@ -1301,7 +1506,9 @@ enum WorkoutService {
         recordDuration(session)
         let working = session.sortedLogs.filter { !$0.isWarmup }
         let done = working.filter(\.completed)
-        let totalVolume = done.reduce(0) { $0 + $1.effectiveLoad * Double($1.actualReps) }
+        // Volume is load × reps; a timed hold's "reps" are seconds, so exclude holds (mirrors the
+        // main complete() path) rather than counting load × seconds as tonnage.
+        let totalVolume = done.filter { $0.metric == .reps }.reduce(0) { $0 + $1.effectiveLoad * Double($1.actualReps) }
 
         // Travel exercises live as one-offs on the day; remove them so the template is untouched.
         if let day = programme.sortedDays.first(where: { $0.dayIndex == session.dayIndex }) {
@@ -1321,7 +1528,7 @@ enum WorkoutService {
     private static func liftSummary(_ p: ExercisePrescription, best: SetLog?,
                                     oldLoad: Double, oldRep: Int, isPR: Bool) -> SessionSummary.Lift {
         SessionSummary.Lift(
-            name: p.exerciseName, loadMode: p.loadMode,
+            name: p.exerciseName, loadMode: p.loadMode, metric: p.metric,
             bestLoad: best?.actualLoad ?? 0, bestReps: best?.actualReps ?? 0,
             nextLoad: p.currentLoad, nextRepTarget: p.currentRepTarget,
             progressed: p.currentLoad > oldLoad || p.currentRepTarget > oldRep,

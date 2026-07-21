@@ -228,12 +228,30 @@ struct HistoryView: View {
         VStack(alignment: .leading, spacing: 8) {
             ForEach(byOrder.keys.sorted(), id: \.self) { order in
                 let logs = (byOrder[order] ?? []).sorted { $0.setIndex < $1.setIndex }
+                let note = session.exerciseNote(forOrder: order)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(logs.first?.exerciseName ?? "")
                         .font(.caption.weight(.medium)).foregroundStyle(.white)
                     Text(logs.map(setText).joined(separator: "   "))
                         .font(.caption2.monospaced()).foregroundStyle(Theme.secondaryText)
+                    // The athlete's own "how did it go" note for this lift, if they left one.
+                    if !note.isEmpty {
+                        Label(note, systemImage: "text.bubble")
+                            .font(.caption2).foregroundStyle(Theme.secondaryText)
+                            .labelStyle(.titleAndIcon)
+                    }
                 }
+            }
+
+            // The saved post-session AI coach review (empty for pre-feature / note-less sessions).
+            if !session.coachReview.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    Label("Coach review", systemImage: "sparkles")
+                        .font(.caption.weight(.semibold)).foregroundStyle(Theme.accentGradient)
+                    MarkdownText(markdown: session.coachReview)
+                        .font(.caption).foregroundStyle(Theme.secondaryText)
+                }
+                .padding(.top, 4)
             }
         }
         .padding(.leading, 20).padding(.top, 4).padding(.bottom, 8)
@@ -243,6 +261,11 @@ struct HistoryView: View {
     private func setText(_ log: SetLog) -> String {
         let w = Format.load(log.actualLoad, units: programme.units, display: displayUnits, mode: log.loadMode)
         let mark = log.completed ? "" : "·"   // tiny marker for an unticked set
+        // A timed hold logs seconds, not reps: show "30s" (with any added load prefixed).
+        if log.metric == .duration {
+            let load = log.actualLoad > 0 && log.loadMode != .bodyweight ? "\(w) " : ""
+            return "\(mark)\(load)\(Format.hold(log.actualReps))"
+        }
         return "\(mark)\(w)×\(log.actualReps)"
     }
 }

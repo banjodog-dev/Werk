@@ -39,6 +39,7 @@ struct PrescriptionBlueprint: Sendable {
     var loadEstimated: Bool          // seeded from standards (no history) → calibrate after week 1
     var unitCount: Int               // implements sharing the entered weight (2 = per-hand dumbbells)
     var unilateral: Bool             // trained one side at a time (reps are per-side)
+    var metric: SetMetric = .reps    // reps, or a timed hold (repMin/repMax are then SECONDS)
 }
 
 // MARK: - Split definitions
@@ -205,15 +206,21 @@ enum ProgrammeFactory {
     /// builder and the AI designer so the prescription science lives in exactly one place.
     static func makePrescription(def: ExerciseDef, role: ExerciseRole, input: TrainingInput) -> PrescriptionBlueprint {
         let goal = input.goal
-        let range = VolumeLandmarks.repRange(role: role, goal: goal)
-        let special = VolumeLandmarks.specialSet(role: role, goal: goal)
+        let timed = def.metric == .duration
+        // A timed hold's "reps" are seconds: a fixed hold-time range, climbing to the ceiling then
+        // (if loaded) adding weight. Intensity clusters (drop/rest-pause/top-set) don't apply to a
+        // hold, so it's always straight sets.
+        let range = timed ? (min: 20, max: 60) : VolumeLandmarks.repRange(role: role, goal: goal)
+        let special = timed ? SpecialSet.none : VolumeLandmarks.specialSet(role: role, goal: goal)
         let rest = VolumeLandmarks.restSeconds(role: role, goal: goal)
         let sets = setCount(role: role, experience: input.experience)
         let increment = loadIncrement(def: def, units: input.units)
         let rule: ProgressionRule = def.loadIncrementKg == 0 ? .repsOnly : .doubleProgression
         // Cold-start seed: a strength-standards estimate computed in total/effective load and backed
-        // out to the displayed number via LoadMode. Biased low and flagged so week 1 calibrates.
-        let initial = StrengthStandards.coldStartLoad(def: def, repRange: range, input: input)
+        // out to the displayed number via LoadMode. Biased low and flagged so week 1 calibrates. A
+        // timed hold has no strength standard, so it seeds at bodyweight/no-load and the athlete adds
+        // any weight themselves.
+        let initial = timed ? 0 : StrengthStandards.coldStartLoad(def: def, repRange: range, input: input)
 
         return PrescriptionBlueprint(
             exerciseID: def.id,
@@ -233,7 +240,8 @@ enum ProgrammeFactory {
             bodyweightFactor: def.bodyweightFactor,
             loadEstimated: initial > 0,         // bodyweight-only seeds need no calibration
             unitCount: def.unitCount,
-            unilateral: def.unilateral
+            unilateral: def.unilateral,
+            metric: def.metric
         )
     }
 

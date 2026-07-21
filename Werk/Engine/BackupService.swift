@@ -52,6 +52,7 @@ enum BackupService {
         var loadEstimated: Bool?
         var unitCount: Int?
         var unilateral: Bool?
+        var metricRaw: String?         // added later — optional so older backups still decode
     }
 
     struct SessionDTO: Codable {
@@ -60,6 +61,7 @@ enum BackupService {
         var dayName, programmeID, sessionNotes: String
         var startedAt: Date?
         var isComplete, isSkipped, isReentry: Bool
+        var coachReview: String?       // added later — optional so older backups still decode
         var setLogs: [SetLogDTO]
     }
 
@@ -73,6 +75,7 @@ enum BackupService {
         var bodyweightFactor: Double?
         var unitCount: Int?
         var countsForProgression: Bool?
+        var metricRaw: String?         // added later — optional so older backups still decode
     }
 
     // MARK: - Export
@@ -145,7 +148,8 @@ enum BackupService {
                         targetRIR: p.targetRIR, loadIncrement: p.loadIncrement, currentLoad: p.currentLoad,
                         currentRIR: p.currentRIR, blockStartLoad: p.blockStartLoad, oneOff: p.oneOff,
                         loadModeRaw: p.loadModeRaw, bodyweightFactor: p.bodyweightFactor,
-                        loadEstimated: p.loadEstimated, unitCount: p.unitCount, unilateral: p.unilateral)
+                        loadEstimated: p.loadEstimated, unitCount: p.unitCount, unilateral: p.unilateral,
+                        metricRaw: p.metricRaw)
     }
 
     private static func sessionDTO(_ s: WorkoutSession) -> SessionDTO {
@@ -153,7 +157,8 @@ enum BackupService {
                    durationSeconds: s.durationSeconds, reentryGapDays: s.reentryGapDays,
                    reentryPercent: s.reentryPercent, dayName: s.dayName, programmeID: s.programmeID,
                    sessionNotes: s.sessionNotes, startedAt: s.startedAt, isComplete: s.isComplete,
-                   isSkipped: s.isSkipped, isReentry: s.isReentry, setLogs: s.sortedLogs.map(setLogDTO))
+                   isSkipped: s.isSkipped, isReentry: s.isReentry, coachReview: s.coachReview,
+                   setLogs: s.sortedLogs.map(setLogDTO))
     }
 
     private static func setLogDTO(_ l: SetLog) -> SetLogDTO {
@@ -162,7 +167,8 @@ enum BackupService {
                   isWarmup: l.isWarmup, completed: l.completed, prescribedLoad: l.prescribedLoad,
                   actualLoad: l.actualLoad, rir: l.rir, loadModeRaw: l.loadModeRaw,
                   bodyweightAtTime: l.bodyweightAtTime, bodyweightFactor: l.bodyweightFactor,
-                  unitCount: l.unitCount, countsForProgression: l.countsForProgression)
+                  unitCount: l.unitCount, countsForProgression: l.countsForProgression,
+                  metricRaw: l.metricRaw)
     }
 
     // MARK: - DTO → Model
@@ -202,6 +208,7 @@ enum BackupService {
                 e.targetRIR = pd.targetRIR; e.loadIncrement = pd.loadIncrement; e.currentLoad = pd.currentLoad
                 e.currentRIR = pd.currentRIR; e.blockStartLoad = pd.blockStartLoad; e.oneOff = pd.oneOff
                 e.loadModeRaw = pd.loadModeRaw ?? LoadMode.total.rawValue
+                e.metricRaw = pd.metricRaw ?? SetMetric.reps.rawValue
                 e.bodyweightFactor = pd.bodyweightFactor ?? 1
                 e.loadEstimated = pd.loadEstimated ?? false
                 e.unitCount = pd.unitCount ?? 1
@@ -223,7 +230,7 @@ enum BackupService {
         s.durationSeconds = d.durationSeconds; s.reentryGapDays = d.reentryGapDays
         s.reentryPercent = d.reentryPercent; s.dayName = d.dayName; s.programmeID = d.programmeID
         s.sessionNotes = d.sessionNotes; s.startedAt = d.startedAt; s.isComplete = d.isComplete
-        s.isSkipped = d.isSkipped; s.isReentry = d.isReentry
+        s.isSkipped = d.isSkipped; s.isReentry = d.isReentry; s.coachReview = d.coachReview ?? ""
         var logs: [SetLog] = []
         for ld in d.setLogs {
             let l = SetLog()
@@ -236,6 +243,7 @@ enum BackupService {
             l.bodyweightFactor = ld.bodyweightFactor ?? 1
             l.unitCount = ld.unitCount ?? 1
             l.countsForProgression = ld.countsForProgression ?? true
+            l.metricRaw = ld.metricRaw ?? SetMetric.reps.rawValue
             l.session = s
             context.insert(l)
             logs.append(l)

@@ -37,10 +37,16 @@ struct TodayView: View {
         }
         let dayIndex = session.dayIndex
         return ReflectionContext(grounding: grounding, swapMenu: menu, namesByOrder: names,
-                                 units: programme.units) { action in
+                                 units: programme.units, apply: { action in
             CoachActionDispatch.applyProgramme(action, dayIndex: dayIndex, programme: programme,
                                                profile: profiles.first, input: trainingInput, context: context)
-        }
+        }, onReflection: { text in
+            // Capture the finished session (not self.session, which is cleared on completion) and
+            // persist the review so the expanded history row can show it later. The session is owned
+            // by the ModelContext, so a strong capture just keeps it reachable — no retain cycle.
+            session.coachReview = text
+            try? context.save()
+        })
     }
 
     var body: some View {
@@ -233,7 +239,7 @@ private struct SessionScroll: View {
             ? Format.load(next.actualLoad, units: programme.units, display: displayUnits,
                           increment: prescriptionsByOrder[next.order]?.loadIncrement ?? 0, mode: next.loadMode)
             : String(localized: "BW")
-        let core = "\(load) × \(reps)"
+        let core = next.metric == .duration ? "\(load) · \(Format.hold(reps))" : "\(load) × \(reps)"
         return next.exerciseName == current ? core : "\(next.exerciseName) · \(core)"
     }
 
@@ -309,20 +315,30 @@ private struct SessionScroll: View {
                                      displayUnits: displayUnits,
                                      isActive: session.startedAt != nil,
                                      onSwap: { swapTarget = p },
-                                     onSetCompleted: { startsRest in
+                                     onSetCompleted: { cue in
                                          NotificationManager.requestAuthorization()
-                                         // Drop / myo / rest-pause sets continue with little or no
-                                         // rest, so they don't kick off the full rest timer.
-                                         if startsRest {
+                                         switch cue {
+                                         case .full:
                                              continuationCue = nil   // a real rest replaces any cue
                                              timer.start(seconds: p.restSeconds, exerciseName: performedName,
                                                          nextSet: nextSetPreview(afterExercise: performedName))
-                                         } else {
+                                         case .fixed(let seconds):
+                                             // Rest-pause bursts: a short fixed rest (15s), not the full
+                                             // between-sets timer and not a no-rest continuation.
+                                             continuationCue = nil
+                                             timer.start(seconds: seconds, exerciseName: performedName,
+                                                         nextSet: nextSetPreview(afterExercise: performedName))
+                                         case .none:
+                                             // Drop / myo sets continue with no rest.
                                              timer.skip()
                                          }
                                      },
                                      onSetUncompleted: { timer.skip() },
-                                     onContinuationNext: { cue in showContinuationCue(cue) })
+                                     onContinuationNext: { cue in showContinuationCue(cue) },
+                                     onConvertTechnique: { tech in
+                                         WorkoutService.convertTechnique(order: order, to: tech, in: session,
+                                                                         programme: programme, context: context)
+                                     })
                     }
                 }
 
@@ -642,11 +658,14 @@ private struct ExerciseCard: View {
     let displayUnits: Units
     let isActive: Bool
     let onSwap: () -> Void
-    let onSetCompleted: (Bool) -> Void
+    let onSetCompleted: (RestCue) -> Void
     let onSetUncompleted: () -> Void
     /// Fired when the set just completed is immediately followed by a no-rest continuation set
-    /// (a weight-strip drop, myo-reps or rest-pause) — passes a short label for the cue.
+    /// (a weight-strip drop or myo-reps) — passes a short label for the cue.
     var onContinuationNext: (String) -> Void = { _ in }
+    /// Change this exercise's intensity technique (straight / drop set / rest-pause) — per-exercise,
+    /// applied to the prescription and today's not-yet-worked rows.
+    var onConvertTechnique: (SpecialSet) -> Void = { _ in }
 
     @State private var showNotes = false
     @State private var showSessionNote = false
@@ -654,6 +673,17 @@ private struct ExerciseCard: View {
 
     private var displayName: String {
         logs.first(where: { !$0.isWarmup })?.exerciseName ?? prescription.exerciseName
+    }
+
+    /// The prescription summary line under the exercise name — sets × reps (or a hold-time range for
+    /// a timed exercise), the technique, and the rest length.
+    private var schemeLine: String {
+        let rest = "\(prescription.restSeconds)s rest"
+        if prescription.metric == .duration {
+            return "\(prescription.sets) × \(Format.hold(prescription.repMin))–\(Format.hold(prescription.repMax)) hold · \(rest)"
+        }
+        let side = prescription.unilateral ? "/side" : ""
+        return "\(prescription.sets)×\(Format.reps(min: prescription.repMin, max: prescription.repMax))\(side) · \(prescription.specialSet.display) · \(rest)"
     }
 
     /// One-line recap of the previous performance, e.g. "Last: 80 kg × 8, 8, 8 · RIR 2 · 3 days ago".
@@ -669,6 +699,12 @@ private struct ExerciseCard: View {
         }
         let shown = history.lastSets.prefix(4)
         let more = history.lastSets.count > shown.count ? "…" : ""
+        // A timed hold reads as a list of hold times ("30s, 30s"), with any added load prefixed once.
+        if prescription.metric == .duration {
+            let holds = shown.map { Format.hold($0.reps) }.joined(separator: ", ") + more
+            let load = history.lastSets[0].load > 0 ? "\(fmt(history.lastSets[0].load)) · " : ""
+            return "Last: \(load)\(holds) · \(SessionScroll.relativeDay(history.lastDate))"
+        }
         let sameLoad = Set(history.lastSets.map(\.load)).count == 1
         let sets = sameLoad
             ? "\(fmt(history.lastSets[0].load)) × " + shown.map { "\($0.reps)" }.joined(separator: ", ") + more
@@ -713,6 +749,21 @@ private struct ExerciseCard: View {
             } label: {
                 Label("Rest: \(prescription.restSeconds) s", systemImage: "timer")
             }
+            // Per-exercise intensity technique on the final working set: straight sets, a drop set
+            // (strip the load, no rest), or rest-pause (same load, short 15s bursts). Changing it
+            // reshapes today's remaining sets and retunes their rests, and carries into future weeks.
+            Menu {
+                Picker("Technique", selection: techniqueBinding) {
+                    Text(SpecialSet.none.display).tag(SpecialSet.none)
+                    Text(SpecialSet.dropSet.display).tag(SpecialSet.dropSet)
+                    Text(SpecialSet.restPause.display).tag(SpecialSet.restPause)
+                }
+            } label: {
+                Label("Technique: \(prescription.specialSet.display)", systemImage: "bolt")
+            }
+            // Locked once a working set is logged — a restyle regenerates the slot's rows, so it can
+            // only apply before you've started the exercise (or it takes effect next session).
+            .disabled(techniqueLocked)
         } label: {
             // Centre-aligned (not baseline): a caption-sized icon on a 24pt serif baseline sat
             // visually low — centring puts the chevron at the title's optical middle.
@@ -736,6 +787,18 @@ private struct ExerciseCard: View {
         Binding(get: { prescription.restSeconds }, set: { prescription.restSeconds = $0 })
     }
 
+    /// Selecting a technique routes through `onConvertTechnique` (which rewrites both the prescription
+    /// and today's rows); the getter reflects the current prescription so the Picker shows a check.
+    private var techniqueBinding: Binding<SpecialSet> {
+        Binding(get: { prescription.specialSet }, set: { onConvertTechnique($0) })
+    }
+
+    /// A restyle regenerates the slot's not-yet-done rows, so it's disallowed once a working set of
+    /// this exercise has been logged this session (mirrors `WorkoutService.canConvertTechnique`).
+    private var techniqueLocked: Bool {
+        logs.contains { !$0.isWarmup && $0.completed }
+    }
+
     /// Common gym rest lengths, plus the current value when the designer picked something odd —
     /// the Picker needs the selection present or it shows nothing checked.
     private var restChoices: [Int] {
@@ -751,8 +814,9 @@ private struct ExerciseCard: View {
                                                    bestHistoricalE1RM: history?.bestE1RM ?? 0)
     }
 
-    /// If the working set right after `log` is a no-rest continuation the lifter should move
-    /// straight into, return its short label; otherwise nil.
+    /// If the working set right after `log` is a NO-rest continuation the lifter should move straight
+    /// into, return its short label; otherwise nil. Rest-pause is deliberately absent — its bursts
+    /// take a short (15s) rest, surfaced by the rest timer, not a "move straight in" cue.
     private func continuationAfter(_ log: SetLog) -> String? {
         let working = logs.filter { !$0.isWarmup }.sorted { $0.setIndex < $1.setIndex }
         guard let i = working.firstIndex(where: { $0.id == log.id }), i + 1 < working.count else { return nil }
@@ -760,9 +824,25 @@ private struct ExerciseCard: View {
         guard !next.completed else { return nil }
         switch next.specialSet {
         case .myoReps: return "myo-reps"
-        case .restPause: return "rest-pause"
         case .dropSet where !next.countsForProgression: return "drop set"
         default: return nil
+        }
+    }
+
+    /// How long to rest after completing `log`, decided by what comes NEXT: a no-rest continuation
+    /// (a reduced drop or myo set) skips the timer; a rest-pause burst gets a short fixed rest; the
+    /// last set of the exercise, or any normal working set, gets the full between-sets rest.
+    private func restCue(after log: SetLog) -> RestCue {
+        let working = logs.filter { !$0.isWarmup }.sorted { $0.setIndex < $1.setIndex }
+        guard let i = working.firstIndex(where: { $0.id == log.id }), i + 1 < working.count else { return .full }
+        let next = working[i + 1]
+        guard !next.completed else { return .full }
+        switch next.specialSet {
+        case .dropSet where !next.countsForProgression: return .none      // strip weight, no rest
+        case .myoReps: return .none                                       // continuous mini-sets
+        case .restPause where !next.countsForProgression:
+            return .fixed(WorkoutService.restPauseIntraRestSeconds)       // 15s between bursts
+        default: return .full
         }
     }
 
@@ -771,7 +851,7 @@ private struct ExerciseCard: View {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 3) {
                     cardMenu
-                    Text("\(prescription.sets)×\(Format.reps(min: prescription.repMin, max: prescription.repMax))\(prescription.unilateral ? "/side" : "") · \(prescription.specialSet.display) · \(prescription.restSeconds)s rest")
+                    Text(schemeLine)
                         .font(.caption).foregroundStyle(Theme.secondaryText)
                     // What they actually did last time — the #1 mid-set question, and it shows the
                     // prescribed numbers aren't arbitrary. Omitted entirely when there's no history.
@@ -803,15 +883,15 @@ private struct ExerciseCard: View {
             }
 
             VStack(spacing: 0) {
-                SetColumns.header
+                SetColumns.header(timed: prescription.metric == .duration)
                 Keyline().padding(.bottom, 2)
                 ForEach(Array(logs.enumerated()), id: \.element.id) { index, log in
                     if index > 0 { Rectangle().fill(Theme.cardStroke).frame(height: 1) }
                     SetRow(log: log, units: units, displayUnits: displayUnits,
                            loadIncrement: prescription.loadIncrement, isActive: isActive,
-                           onCompletedWorkingSet: { startsRest in
+                           onCompletedWorkingSet: {
                                stampPR(log)   // before the row's haptic fires — PR replaces it
-                               onSetCompleted(startsRest)
+                               onSetCompleted(restCue(after: log))
                                if let cue = continuationAfter(log) { onContinuationNext(cue) }
                            },
                            onUncompleted: onSetUncompleted,
@@ -921,13 +1001,17 @@ private enum SetColumns {
     static let repsW: CGFloat = 64
     static let rirW: CGFloat = 46
 
-    static var header: some View {
+    @ViewBuilder static func header(timed: Bool) -> some View {
         HStack(spacing: 8) {
             Text("SET").frame(width: setW, alignment: .leading)
             Spacer(minLength: 0)
             Text("WEIGHT").frame(width: weightW, alignment: .center)
-            Text("REPS").frame(width: repsW, alignment: .center)
-            RIRHeaderLabel().frame(width: rirW, alignment: .center)
+            if timed {
+                Text("HOLD").frame(width: repsW + rirW, alignment: .trailing)
+            } else {
+                Text("REPS").frame(width: repsW, alignment: .center)
+                RIRHeaderLabel().frame(width: rirW, alignment: .center)
+            }
         }
         .font(.caption2).tracking(1.5).foregroundStyle(Theme.secondaryText)
         .padding(.bottom, 8)
@@ -956,13 +1040,20 @@ private struct RIRHeaderLabel: View {
     }
 }
 
+/// How long to rest after a completed working set, chosen by the exercise card from the NEXT set.
+enum RestCue: Equatable {
+    case full            // the exercise's normal between-sets rest (prescription.restSeconds)
+    case fixed(Int)      // a short fixed rest — rest-pause bursts (15s)
+    case none            // no rest — a drop / myo continuation
+}
+
 private struct SetRow: View {
     @Bindable var log: SetLog
     let units: Units
     let displayUnits: Units
     let loadIncrement: Double
     let isActive: Bool
-    let onCompletedWorkingSet: (Bool) -> Void
+    let onCompletedWorkingSet: () -> Void
     let onUncompleted: () -> Void
     var onLoadEdited: () -> Void = {}
     var onRepsEdited: () -> Void = {}
@@ -972,6 +1063,11 @@ private struct SetRow: View {
     @State private var completionPulse = 0    // bumped ONLY on tick, so untick stays silent
     @State private var iconPop = false        // brief scale-up of the checkmark
     @State private var rowFlash = false       // one-shot accent wash over the row
+
+    // Timed-hold state (duration metric only). `holding` gates the countdown loop; `holdRemaining`
+    // is the live seconds left. @State storage is shared, so the async loop mutates it safely.
+    @State private var holding = false
+    @State private var holdRemaining = 0
 
     private var conv: UnitConvert { UnitConvert(stored: units, display: displayUnits) }
 
@@ -997,6 +1093,86 @@ private struct SetRow: View {
 
     private var repsField: Binding<Double> {
         Binding(get: { Double(log.actualReps) }, set: { log.actualReps = Int($0.rounded()) })
+    }
+
+    /// Editable hold-target seconds (stored in `actualReps`, which carries seconds for a timed hold).
+    private var secondsField: Binding<Double> {
+        Binding(get: { Double(max(0, log.actualReps)) }, set: { log.actualReps = max(1, Int($0.rounded())) })
+    }
+
+    /// The timed-hold control: an editable seconds target with a play button when idle, a live
+    /// countdown with a stop button while holding, and the logged hold once complete. Reaching zero
+    /// auto-logs the set and hands off to the normal rest timer (Jordan's "countdown → auto-rest").
+    @ViewBuilder private var durationControl: some View {
+        HStack(spacing: 8) {
+            if holding {
+                Text(Format.duration(holdRemaining))
+                    .font(.title3.weight(.semibold).monospacedDigit()).foregroundStyle(Theme.accent)
+                Button { stopHold() } label: {
+                    Image(systemName: "stop.circle.fill").font(.title2)
+                }
+                .buttonStyle(.plain).foregroundStyle(Theme.secondaryText)
+            } else if log.completed {
+                Text(Format.hold(log.actualReps))
+                    .font(.title3.weight(.medium).monospacedDigit()).foregroundStyle(Theme.accent)
+            } else {
+                HStack(spacing: 1) {
+                    #if canImport(UIKit)
+                    SelectAllNumberField(value: secondsField, decimal: false, alignment: .right,
+                                         textColor: UIColor(Theme.accent)).frame(width: 34)
+                    #else
+                    TextField("", value: secondsField, format: .number)
+                        .keyboardType(.numberPad).multilineTextAlignment(.trailing)
+                        .font(.title3.weight(.medium)).foregroundStyle(Theme.accent).frame(width: 34)
+                    #endif
+                    Text("s").font(.caption).foregroundStyle(Theme.secondaryText)
+                }
+                Button { startHold() } label: {
+                    Image(systemName: "play.circle.fill").font(.title2)
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(isActive ? AnyShapeStyle(Theme.accentGradient) : AnyShapeStyle(Theme.secondaryText))
+                .disabled(!isActive)
+            }
+        }
+    }
+
+    /// Start the hold countdown from the target seconds. Decrements once a second; at zero it logs the
+    /// full hold and completes the set (which starts the rest). @State is shared storage, so the async
+    /// loop reads/writes it live; `holding` is the cancel flag (cleared on stop / row disappear).
+    private func startHold() {
+        guard isActive, !holding, !log.completed else { return }
+        let target = max(1, log.actualReps)
+        holdRemaining = target
+        holding = true
+        Task { @MainActor in
+            while holding && holdRemaining > 0 {
+                try? await Task.sleep(for: .seconds(1))
+                guard holding else { return }   // stopped / left the screen
+                holdRemaining -= 1
+            }
+            if holding { finishHold(logSeconds: target) }   // ran to zero → full hold
+        }
+    }
+
+    /// Stop a hold early, logging the elapsed seconds.
+    private func stopHold() {
+        guard holding else { return }
+        let elapsed = max(1, log.actualReps - holdRemaining)
+        finishHold(logSeconds: elapsed)
+    }
+
+    private func finishHold(logSeconds: Int) {
+        holding = false
+        holdRemaining = 0
+        log.actualReps = logSeconds
+        guard !log.completed else { return }
+        #if canImport(UIKit)
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        #endif
+        log.completed = true
+        onCompletedWorkingSet()   // starts the rest timer, same as a ticked set
+        celebrate()
     }
 
     /// The editable reps number — same select-all-on-focus bridge as the weight. Solid accent (the
@@ -1037,10 +1213,11 @@ private struct SetRow: View {
 
             Spacer(minLength: 0)
 
-            // WEIGHT
+            // WEIGHT — shown for loaded sets, and for a timed hold that can take added weight (so a
+            // weighted plank/carry has somewhere to enter the load); a pure-bodyweight hold shows BW.
             VStack(spacing: 1) {
                 HStack(spacing: 4) {
-                    if log.prescribedLoad > 0 {
+                    if log.prescribedLoad > 0 || (log.metric == .duration && log.loadMode != .bodyweight) {
                         if let sign = loadSign {
                             Text(sign).font(.title3.weight(.medium)).foregroundStyle(Theme.secondaryText)
                         }
@@ -1057,6 +1234,12 @@ private struct SetRow: View {
                 }
             }
             .frame(width: SetColumns.weightW, alignment: .center)
+
+            if log.metric == .duration {
+                // A timed hold: no reps/RIR — a countdown timer that logs the hold and starts rest.
+                durationControl
+                    .frame(width: SetColumns.repsW + SetColumns.rirW, alignment: .trailing)
+            } else {
 
             // REPS
             HStack(spacing: 3) {
@@ -1082,15 +1265,18 @@ private struct SetRow: View {
                     .frame(width: SetColumns.rirW, alignment: .trailing)
                 }
             }
+            }   // end reps/RIR (non-timed) branch
         }
         .padding(.vertical, 10)
         .background(Theme.accent.opacity(rowFlash ? 0.13 : 0), in: RoundedRectangle(cornerRadius: 6))
         .onChange(of: log.actualLoad) { _, _ in onLoadEdited() }
         .onChange(of: log.actualReps) { _, _ in onRepsEdited() }
+        .onDisappear { holding = false }   // stop any running hold if the row leaves the screen
     }
 
     private func toggle() {
         guard isActive else { return }   // can't log sets until the workout is started
+        if holding { stopHold(); return }   // tapping the check mid-hold logs the elapsed time
         #if canImport(UIKit)
         // Ticking a set means you're done typing its numbers — drop the number pad so it stops
         // covering the rest-timer/drop-set bar that slides in underneath. The weight/reps fields are
@@ -1104,7 +1290,7 @@ private struct SetRow: View {
             if !log.isWarmup { onUncompleted() }
             return
         }
-        if !log.isWarmup { onCompletedWorkingSet(startsRest) }   // ExerciseCard stamps isPR in here
+        if !log.isWarmup { onCompletedWorkingSet() }   // ExerciseCard stamps isPR + decides the rest
         celebrate()
     }
 
@@ -1127,15 +1313,6 @@ private struct SetRow: View {
         Task { @MainActor in
             withAnimation(.spring(response: 0.3, dampingFraction: 0.55)) { iconPop = false }
             withAnimation(.easeOut(duration: 0.5)) { rowFlash = false }
-        }
-    }
-
-    /// Drop / myo-rep / rest-pause sets are high-density techniques performed with little or no
-    /// rest, so completing them shouldn't start the full between-sets rest timer.
-    private var startsRest: Bool {
-        switch log.specialSet {
-        case .dropSet, .myoReps, .restPause: return false
-        case .none, .topSetBackoff, .backoff, .amrapFinisher: return true
         }
     }
 
@@ -1356,6 +1533,9 @@ struct ReflectionContext {
     let namesByOrder: [Int: String]
     let units: Units
     let apply: @MainActor (ProposedAction) -> String
+    /// Persist the finished review text onto the session so history can show it. Runs on the main
+    /// actor the moment the reflection resolves — before the recap sheet can be dismissed.
+    let onReflection: @MainActor (String) -> Void
 }
 
 private struct SessionSummaryView: View {
@@ -1396,14 +1576,14 @@ private struct SessionSummaryView: View {
                                 }
                                 HStack(spacing: 8) {
                                     // What you actually logged this session.
-                                    Text("You: \(lift.bestReps > 0 ? "\(Format.load(lift.bestLoad, units: summary.units, display: displayUnits, mode: lift.loadMode)) × \(lift.bestReps)" : "—")")
+                                    Text("You: \(youText(lift))")
                                         .font(.caption.monospaced()).foregroundStyle(.white)
                                     Spacer(minLength: 8)
                                     // What's programmed for next time (green if it went up).
                                     if lift.progressed {
                                         Image(systemName: "arrow.up.right").font(.caption2).foregroundStyle(Theme.accent)
                                     }
-                                    Text("Next: \(Format.load(lift.nextLoad, units: summary.units, display: displayUnits, mode: lift.loadMode)) × \(lift.nextRepTarget)")
+                                    Text("Next: \(nextText(lift))")
                                         .font(.caption.monospaced())
                                         .foregroundStyle(lift.progressed ? AnyShapeStyle(Theme.accentGradient) : AnyShapeStyle(Theme.secondaryText))
                                 }
@@ -1448,6 +1628,26 @@ private struct SessionSummaryView: View {
         return v >= 1000 ? String(format: "%.1fk", v / 1000) : String(format: "%.0f", v)
     }
 
+    /// "You:" value — best logged set this session, shown as load × reps, or a hold time (with any
+    /// added load) for a timed exercise.
+    private func youText(_ lift: WorkoutService.SessionSummary.Lift) -> String {
+        guard lift.bestReps > 0 else { return "—" }
+        return metricText(load: lift.bestLoad, value: lift.bestReps, mode: lift.loadMode, metric: lift.metric)
+    }
+
+    /// "Next:" value — the target prescribed for next time, formatted like `youText`.
+    private func nextText(_ lift: WorkoutService.SessionSummary.Lift) -> String {
+        metricText(load: lift.nextLoad, value: lift.nextRepTarget, mode: lift.loadMode, metric: lift.metric)
+    }
+
+    private func metricText(load: Double, value: Int, mode: LoadMode, metric: SetMetric) -> String {
+        let loadStr = Format.load(load, units: summary.units, display: displayUnits, mode: mode)
+        if metric == .duration {
+            return load > 0 && mode != .bodyweight ? "\(loadStr) · \(Format.hold(value))" : Format.hold(value)
+        }
+        return "\(loadStr) × \(value)"
+    }
+
     private func stat(_ value: String, _ label: String) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(value).font(.title2.weight(.semibold).monospacedDigit()).foregroundStyle(.white)
@@ -1466,7 +1666,8 @@ private struct PostSessionReflectionCard: View {
     init(reflection: ReflectionContext) {
         _reflector = StateObject(wrappedValue: PostSessionReflector(
             grounding: reflection.grounding, swapMenu: reflection.swapMenu,
-            namesByOrder: reflection.namesByOrder, units: reflection.units, apply: reflection.apply))
+            namesByOrder: reflection.namesByOrder, units: reflection.units, apply: reflection.apply,
+            onReflection: reflection.onReflection))
     }
 
     var body: some View {

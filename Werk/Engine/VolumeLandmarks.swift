@@ -83,7 +83,9 @@ enum VolumeLandmarks {
         }
     }
 
-    /// Default special-set treatment for a role under a goal.
+    /// Default special-set treatment for a role under a goal. Rest-pause (short 15s bursts at the same
+    /// load) suits time-efficient density work, so it's the pick for endurance and for fat-loss/
+    /// powerbuilding accessory-isolation, where squeezing more quality reps into less time is the goal.
     static func specialSet(role: ExerciseRole, goal: Goal) -> SpecialSet {
         switch (goal, role) {
         case (.strength, .primary), (.powerbuilding, .primary):
@@ -92,6 +94,8 @@ enum VolumeLandmarks {
             return .dropSet
         case (.hypertrophy, .accessory):
             return .amrapFinisher
+        case (.powerbuilding, .isolation), (.fatLossRecomp, .accessory):
+            return .restPause
         case (.endurance, _):
             return .restPause
         default:

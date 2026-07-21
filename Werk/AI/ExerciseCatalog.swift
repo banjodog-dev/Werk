@@ -24,10 +24,13 @@ struct ExerciseDef: Codable, Identifiable, Hashable, Sendable {
     let declaredUnitCount: Int?
     /// Short "how to perform" form cue, shown under the demo clip. Optional in JSON (defaults empty).
     let howTo: String
+    /// Whether the working set is measured in reps or in seconds held (an isometric like a plank).
+    /// Optional in JSON (defaults `.reps`); the AI classifier sets it for a typed-in custom exercise.
+    let metric: SetMetric
 
     enum CodingKeys: String, CodingKey {
         case id, name, primaryMuscle, secondaryMuscles, equipment, pattern, unilateral, loadIncrementKg
-        case loadMode, bodyweightFactor, howTo
+        case loadMode, bodyweightFactor, howTo, metric
         case declaredUnitCount = "unitCount"
     }
 
@@ -49,6 +52,7 @@ struct ExerciseDef: Codable, Identifiable, Hashable, Sendable {
             ?? Self.defaultBodyweightFactor(pattern: pattern, mode: loadMode, unilateral: unilateral)
         declaredUnitCount = try c.decodeIfPresent(Int.self, forKey: .declaredUnitCount)
         howTo = try c.decodeIfPresent(String.self, forKey: .howTo) ?? ""
+        metric = try c.decodeIfPresent(SetMetric.self, forKey: .metric) ?? .reps
     }
 
     /// Gym hardware moves in fixed steps regardless of what the data (or an AI classification)
@@ -79,7 +83,8 @@ struct ExerciseDef: Codable, Identifiable, Hashable, Sendable {
 
     init(id: String, name: String, primaryMuscle: Muscle, secondaryMuscles: [Muscle],
          equipment: [Equipment], pattern: MovementPattern, unilateral: Bool, loadIncrementKg: Double,
-         loadMode: LoadMode, bodyweightFactor: Double, declaredUnitCount: Int? = nil, howTo: String = "") {
+         loadMode: LoadMode, bodyweightFactor: Double, declaredUnitCount: Int? = nil, howTo: String = "",
+         metric: SetMetric = .reps) {
         self.id = id; self.name = name; self.primaryMuscle = primaryMuscle
         self.secondaryMuscles = secondaryMuscles; self.equipment = equipment; self.pattern = pattern
         self.unilateral = unilateral
@@ -87,6 +92,7 @@ struct ExerciseDef: Codable, Identifiable, Hashable, Sendable {
         self.loadMode = loadMode; self.bodyweightFactor = bodyweightFactor
         self.declaredUnitCount = declaredUnitCount
         self.howTo = howTo
+        self.metric = metric
     }
 
     /// Fallback share-of-bodyweight when the JSON doesn't specify one, by movement geometry.

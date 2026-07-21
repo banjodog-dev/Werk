@@ -169,6 +169,18 @@ enum ProgressionRule: String, Codable, CaseIterable, Sendable {
     case repsOnly            // add reps only (e.g. bodyweight movements)
 }
 
+/// What a set's working target is measured in. Most lifts are `reps`; an isometric hold (plank, dead
+/// hang, wall sit, weighted carry-for-time) is `duration` — the target and the logged value are
+/// SECONDS, carried in the same rep fields (repMin/repMax/currentRepTarget on the prescription,
+/// prescribedReps/actualReps on the set) to keep the change additive. Progression climbs the hold
+/// time (in `durationStepSeconds` jumps) up to the ceiling, then — for a loaded hold — adds weight,
+/// exactly like double progression on reps. Load still applies, so a weighted plank works.
+enum SetMetric: String, Codable, CaseIterable, Sendable {
+    case reps, duration
+    /// Seconds added per successful progression for a timed hold (reps use +1; holds climb faster).
+    var durationStepSeconds: Int { 5 }
+}
+
 enum Units: String, Codable, CaseIterable, Identifiable, Sendable {
     case kg, lb
     var id: String { rawValue }

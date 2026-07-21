@@ -11,6 +11,13 @@ struct WorkingSetResult: Equatable, Sendable {
     let load: Double
     let rir: Double?     // reps-in-reserve the athlete reported, if any
     let completed: Bool
+    /// Whether this set's reps count toward the double-progression *rep* gate. A top-set/backoff top
+    /// set is deliberately heavy and low-rep (prescribed at repMin), so folding it into the min-reps
+    /// gate would pin the whole lift below its rep target forever — the athlete hits every backoff
+    /// target yet nothing ever progresses. Such a set still counts for overreach detection (its RIR
+    /// is included) but not for the rep gate. Defaults true: straight sets, backoff sets and drop-set
+    /// tops all gate normally.
+    var gatesProgression: Bool = true
 }
 
 /// Everything the engine needs to advance ONE exercise to next week.
@@ -24,6 +31,9 @@ struct ExerciseProgressInput: Sendable {
     let rule: ProgressionRule
     let results: [WorkingSetResult]   // working sets just performed
     let blockStartLoad: Double         // this exercise's load at the start of the block just finished
+    /// How much one rep-progression step adds to the rep target. 1 for normal reps; larger for a
+    /// timed hold, where repMin/repMax/currentRepTarget are SECONDS and we climb in bigger jumps.
+    var repStep: Int = 1
 }
 
 enum ProgressionAction: String, Equatable, Sendable {
@@ -101,7 +111,12 @@ enum ProgressionEngine {
                         rationale: "No sets logged — repeating this week's prescription.")
         }
 
-        let minReps = working.map(\.actualReps).min() ?? 0
+        // The rep gate keys off the sets that actually chase the rep target — a top-set/backoff top
+        // set (gatesProgression == false) is a heavy low-rep anchor and must not drag the minimum
+        // down, or hitting every backoff target would still read as a miss. Overreach (RIR) still
+        // considers every completed set. Fall back to all sets if nothing gates (defensive).
+        let gating = working.filter(\.gatesProgression)
+        let minReps = (gating.isEmpty ? working : gating).map(\.actualReps).min() ?? 0
         let avgRIR = averageRIR(working)
         let clearedCeiling = minReps >= input.repMax
         let hitTarget = minReps >= input.currentRepTarget
@@ -120,7 +135,7 @@ enum ProgressionEngine {
             return hold(input, nextRIR: nextRIR, rationale: "Missed target reps — repeating to consolidate.")
 
         case .loadOnly:
-            let hitAll = working.allSatisfy { $0.actualReps >= input.currentRepTarget }
+            let hitAll = (gating.isEmpty ? working : gating).allSatisfy { $0.actualReps >= input.currentRepTarget }
             if hitAll && !overreached {
                 return addLoad(input, nextRIR: nextRIR,
                                rationale: "Hit all prescribed reps — adding load.")
@@ -162,7 +177,7 @@ enum ProgressionEngine {
     /// just a floor guard; the cap keeps us inside the range.
     private static func addReps(_ input: ExerciseProgressInput, achievedFloor: Int, nextRIR: Double) -> PrescriptionUpdate {
         let base = max(input.currentRepTarget, achievedFloor)
-        let reps = min(input.repMax, base + 1)
+        let reps = min(input.repMax, base + max(1, input.repStep))
         return PrescriptionUpdate(newLoad: input.currentLoad, newRepTarget: reps, newSets: input.prescribedSets,
                                   newTargetRIR: nextRIR, action: .addReps,
                                   rationale: "On track — adding a rep toward \(input.repMax).")

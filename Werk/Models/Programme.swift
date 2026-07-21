@@ -119,6 +119,9 @@ final class ExercisePrescription {
     var specialSetRaw: String = SpecialSet.none.rawValue
     var progressionRuleRaw: String = ProgressionRule.doubleProgression.rawValue
     var loadIncrement: Double = 2.5
+    /// Reps vs a timed hold. For `.duration`, repMin/repMax/currentRepTarget carry SECONDS, not reps.
+    /// Additive default-valued field — a safe lightweight SwiftData/CloudKit migration.
+    var metricRaw: String = SetMetric.reps.rawValue
 
     // How `currentLoad` (the displayed number) maps to total effective resistance.
     var loadModeRaw: String = LoadMode.total.rawValue
@@ -147,4 +150,5 @@ final class ExercisePrescription {
     var specialSet: SpecialSet { SpecialSet(rawValue: specialSetRaw) ?? .none }
     var progressionRule: ProgressionRule { ProgressionRule(rawValue: progressionRuleRaw) ?? .doubleProgression }
     var loadMode: LoadMode { LoadMode(rawValue: loadModeRaw) ?? .total }
+    var metric: SetMetric { SetMetric(rawValue: metricRaw) ?? .reps }
 }

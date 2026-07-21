@@ -147,6 +147,80 @@ final class ProgressionEngineTests: XCTestCase {
                                           completedWeek: normalCompleted, nextWeek: normalNext)
         XCTAssertEqual(u.newLoad, 0, accuracy: 0.001)
     }
+
+    // MARK: - Top-set/backoff must not stall (the "completed, hit all targets, nothing moved" bug)
+
+    /// A top-set/backoff scheme prescribes the TOP set at repMin (heavy, low-rep) and back-off sets at
+    /// the rep target. The top set is marked `gatesProgression: false`, so hitting every back-off
+    /// target must progress the lift — before the fix, the top set's repMin reps dragged `minReps`
+    /// below the target and the engine held forever, exactly the reported symptom.
+    func testTopSetBackoffProgressesOnBackoffTargets() {
+        let top = WorkingSetResult(prescribedReps: 5, actualReps: 5, load: 100, rir: 2,
+                                   completed: true, gatesProgression: false)
+        let b1 = WorkingSetResult(prescribedReps: 6, actualReps: 6, load: 90, rir: 2, completed: true)
+        let b2 = WorkingSetResult(prescribedReps: 6, actualReps: 6, load: 90, rir: 2, completed: true)
+        let input = ExerciseProgressInput(repMin: 5, repMax: 8, prescribedSets: 3, currentLoad: 100,
+                                          currentRepTarget: 6, loadIncrement: 2.5, rule: .doubleProgression,
+                                          results: [top, b1, b2], blockStartLoad: 100)
+        let u = ProgressionEngine.advance(input, completedWeek: normalCompleted, nextWeek: normalNext)
+        XCTAssertEqual(u.action, .addReps)
+        XCTAssertEqual(u.newRepTarget, 7)
+    }
+
+    /// Contrast/guard: with the SAME numbers but the top set counted in the gate (the pre-fix
+    /// behaviour), the lift stalls — proving the `gatesProgression` flag is what unblocks it.
+    func testTopSetCountedInGateWouldStall() {
+        let top = WorkingSetResult(prescribedReps: 5, actualReps: 5, load: 100, rir: 2,
+                                   completed: true, gatesProgression: true)
+        let b1 = WorkingSetResult(prescribedReps: 6, actualReps: 6, load: 90, rir: 2, completed: true)
+        let b2 = WorkingSetResult(prescribedReps: 6, actualReps: 6, load: 90, rir: 2, completed: true)
+        let input = ExerciseProgressInput(repMin: 5, repMax: 8, prescribedSets: 3, currentLoad: 100,
+                                          currentRepTarget: 6, loadIncrement: 2.5, rule: .doubleProgression,
+                                          results: [top, b1, b2], blockStartLoad: 100)
+        let u = ProgressionEngine.advance(input, completedWeek: normalCompleted, nextWeek: normalNext)
+        XCTAssertEqual(u.action, .hold)
+    }
+
+    // MARK: - Timed holds progress in second-steps (repMin/repMax are SECONDS)
+
+    /// A bodyweight plank: hold the target time → climb by a 5s step toward the ceiling, not +1s.
+    func testTimedHoldProgressesInSecondSteps() {
+        let held = WorkingSetResult(prescribedReps: 30, actualReps: 30, load: 0, rir: 2, completed: true)
+        let input = ExerciseProgressInput(repMin: 20, repMax: 60, prescribedSets: 3, currentLoad: 0,
+                                          currentRepTarget: 30, loadIncrement: 0, rule: .repsOnly,
+                                          results: [held, held, held], blockStartLoad: 0, repStep: 5)
+        let u = ProgressionEngine.advance(input, completedWeek: normalCompleted, nextWeek: normalNext)
+        XCTAssertEqual(u.action, .addReps)
+        XCTAssertEqual(u.newRepTarget, 35)   // 30s + a 5s step
+        XCTAssertEqual(u.newLoad, 0, accuracy: 0.001)
+    }
+
+    /// A weighted plank held to the seconds ceiling adds load and resets the hold time — double
+    /// progression, but on time then weight.
+    func testWeightedHoldAddsLoadAtSecondsCeiling() {
+        let held = WorkingSetResult(prescribedReps: 60, actualReps: 60, load: 10, rir: 1, completed: true)
+        let input = ExerciseProgressInput(repMin: 20, repMax: 60, prescribedSets: 3, currentLoad: 10,
+                                          currentRepTarget: 60, loadIncrement: 2.5, rule: .doubleProgression,
+                                          results: [held, held, held], blockStartLoad: 10, repStep: 5)
+        let u = ProgressionEngine.advance(input, completedWeek: normalCompleted, nextWeek: normalNext)
+        XCTAssertEqual(u.action, .addLoad)
+        XCTAssertEqual(u.newRepTarget, 20)   // reps reset to repMin seconds
+        XCTAssertEqual(u.newLoad, 12.5, accuracy: 0.001)
+    }
+
+    /// Back-off sets clearing the top of the range add load (which lifts the top set too).
+    func testTopSetBackoffAddsLoadWhenBackoffsClearCeiling() {
+        let top = WorkingSetResult(prescribedReps: 5, actualReps: 5, load: 100, rir: 1,
+                                   completed: true, gatesProgression: false)
+        let b1 = WorkingSetResult(prescribedReps: 8, actualReps: 8, load: 90, rir: 1, completed: true)
+        let b2 = WorkingSetResult(prescribedReps: 8, actualReps: 8, load: 90, rir: 1, completed: true)
+        let input = ExerciseProgressInput(repMin: 5, repMax: 8, prescribedSets: 3, currentLoad: 100,
+                                          currentRepTarget: 8, loadIncrement: 2.5, rule: .doubleProgression,
+                                          results: [top, b1, b2], blockStartLoad: 100)
+        let u = ProgressionEngine.advance(input, completedWeek: normalCompleted, nextWeek: normalNext)
+        XCTAssertEqual(u.action, .addLoad)
+        XCTAssertEqual(u.newLoad, 102.5, accuracy: 0.001)
+    }
 }
 
 /// End-to-end: a lifter who crushes every working set should climb within each block, deload at

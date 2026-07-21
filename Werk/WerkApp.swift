@@ -61,6 +61,15 @@ struct WerkApp: App {
             // Last resort: local store, so a CloudKit hiccup never blocks launch or loses data.
             container = try! makeContainer(cloud: false)
         }
+
+        // Collapse any duplicate active programme BEFORE the first view reads `activePrograms.first` —
+        // a SwiftData + CloudKit duplication can leave two Programme records under one uuid with drifted
+        // state, so the UI would nondeterministically render the stale copy (a day reverting to its
+        // pre-swap exercise at frozen seeds). App.init runs on the main thread, so it's safe to touch
+        // the main-actor context here; doing it now means the first render is already deterministic.
+        MainActor.assumeIsolated {
+            WorkoutService.deduplicateProgrammes(context: container.mainContext)
+        }
     }
 
     var body: some Scene {
@@ -79,6 +88,10 @@ struct WerkApp: App {
                 }
                 .onChange(of: scenePhase) { _, phase in
                     if phase == .active {
+                        // A duplicate can re-arrive via CloudKit while the app is open; collapse it on
+                        // foreground too (the most-trained survivor is stable, so the copy the UI holds
+                        // is never the one removed).
+                        WorkoutService.deduplicateProgrammes(context: container.mainContext)
                         Task {
                             await RestActivityController.endIfFinished()
                             await HealthKitManager.shared.removeWorkoutsDuplicatedByOtherSources()

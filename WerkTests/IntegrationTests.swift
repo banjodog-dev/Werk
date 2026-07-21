@@ -23,6 +23,44 @@ final class IntegrationTests: XCTestCase {
         injuries: "", likes: "", dislikes: ""
     )
 
+    /// A SwiftData+CloudKit duplication can leave two Programme records under one uuid, both active,
+    /// with drifted state — the app then renders the stale copy on some launches (the Legs B glitch:
+    /// a day reverting to its pre-swap exercise at frozen cold-start seeds). Dedup must collapse them,
+    /// keeping the trained copy, and leave sessions (linked by the shared uuid string) resolvable.
+    func testDeduplicateProgrammesKeepsTrainedCopyAndPreservesSessions() throws {
+        let context = try makeContext()
+        let real = WorkoutService.insert(ProgrammeFactory.make(input: input), into: context)
+        let uuid = real.uuid
+        // Make the real copy clearly "trained": past cold-start, heavier loads.
+        for day in real.sortedDays { for p in day.sortedPrescriptions { p.loadEstimated = false; p.currentLoad += 20 } }
+        // A completed session against the shared uuid — must survive the dedup.
+        let s = try XCTUnwrap(WorkoutService.session(for: real, week: 1, dayIndex: 0, context: context))
+        WorkoutService.start(s, context: context)
+        s.sortedLogs.first { !$0.isWarmup }?.completed = true
+
+        // Fabricate the CloudKit-style duplicate: same uuid, active, but untrained cold-start seeds.
+        let dup = Programme(); dup.uuid = uuid; dup.isActive = true; dup.title = real.title
+        context.insert(dup)
+        let day = TrainingDay(); day.dayIndex = 0; day.name = "Dup"; day.programme = dup; context.insert(day)
+        let p = ExercisePrescription()
+        p.exerciseID = "bb_bench"; p.exerciseName = "Bench"; p.loadEstimated = true; p.currentLoad = 0
+        p.day = day; context.insert(p)
+        dup.days = [day]
+        try context.save()
+
+        XCTAssertEqual((try context.fetch(FetchDescriptor<Programme>())).filter { $0.uuid == uuid }.count, 2)
+
+        WorkoutService.deduplicateProgrammes(context: context)
+
+        let remaining = (try context.fetch(FetchDescriptor<Programme>())).filter { $0.uuid == uuid }
+        XCTAssertEqual(remaining.count, 1, "duplicate collapsed to a single programme")
+        XCTAssertTrue(remaining[0].sortedDays.contains { $0.sortedPrescriptions.contains { !$0.loadEstimated } },
+                      "the surviving copy is the trained one, not the cold-start duplicate")
+        // The session still resolves against the surviving programme.
+        let sessions = (try context.fetch(FetchDescriptor<WorkoutSession>())).filter { $0.programmeID == uuid }
+        XCTAssertFalse(sessions.isEmpty, "sessions linked by the shared uuid survive the dedup")
+    }
+
     func testFactoryProducesBalancedProgramme() {
         let bp = ProgrammeFactory.make(input: input)
         XCTAssertEqual(bp.days.count, 4)

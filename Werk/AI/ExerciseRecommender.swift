@@ -90,6 +90,7 @@ struct ExerciseRecommender {
 
     private struct AICustom: Decodable {
         let primaryMuscle: String; let pattern: String; let equipment: [String]; let loadIncrementKg: Double
+        let metric: String?   // "reps" (default) or "duration" for an isometric hold (plank, dead hang)
     }
 
     /// Turn a free-text exercise name into catalog-shaped attributes so the engine can prescribe it.
@@ -99,7 +100,17 @@ struct ExerciseRecommender {
         if let endpoint = APIKeyProvider.endpoint, let def = try? await aiClassify(endpoint: endpoint, name: trimmed) {
             return def
         }
-        // Fallback: a generic loaded accessory, small increment.
+        // Fallback (no key / offline): a generic loaded accessory — but recognise the common isometric
+        // holds by name so "plank" doesn't ask for reps even without the AI.
+        let lower = trimmed.lowercased()
+        let isHold = ["plank", "hold", "hang", "wall sit", "l-sit", "l sit", "hollow", "carry", "isometric"]
+            .contains { lower.contains($0) }
+        if isHold {
+            return ExerciseDef(id: customID(trimmed), name: trimmed, primaryMuscle: .abs,
+                               secondaryMuscles: [], equipment: [.bodyweight],
+                               pattern: .isolation, unilateral: false, loadIncrementKg: 0,
+                               loadMode: .bodyweight, bodyweightFactor: 0.6, metric: .duration)
+        }
         return ExerciseDef(id: customID(trimmed), name: trimmed, primaryMuscle: .chest,
                            secondaryMuscles: [], equipment: [.dumbbell],
                            pattern: .isolation, unilateral: false, loadIncrementKg: input.units == .lb ? 2.5 : 2.0,
@@ -115,6 +126,11 @@ struct ExerciseRecommender {
         primaryMuscle and movement pattern, the equipment it typically uses, and a sensible weight \
         increment in kg (2.5 for cable stacks and most barbell/machine lifts, 2 for dumbbells, \
         5 for big lower-body compounds).
+
+        Set metric to "duration" for an ISOMETRIC HOLD whose working effort is timed rather than \
+        counted in reps — a plank, side plank, dead hang, wall sit, L-sit, hollow hold, or a \
+        carry/hold for time. Use "reps" for everything else. A held exercise can still be loaded \
+        (weighted plank), so give it a normal loadIncrementKg; use 0 only for a pure-bodyweight move.
         """
         let user = """
         Exercise: "\(name)".
@@ -128,9 +144,10 @@ struct ExerciseRecommender {
                 "primaryMuscle": ["type": "string", "enum": Muscle.allCases.map(\.rawValue)],
                 "pattern": ["type": "string", "enum": MovementPattern.allCases.map(\.rawValue)],
                 "equipment": ["type": "array", "items": ["type": "string", "enum": Equipment.allCases.map(\.rawValue)]],
-                "loadIncrementKg": ["type": "number"]
+                "loadIncrementKg": ["type": "number"],
+                "metric": ["type": "string", "enum": SetMetric.allCases.map(\.rawValue)]
             ],
-            "required": ["primaryMuscle", "pattern", "equipment", "loadIncrementKg"]
+            "required": ["primaryMuscle", "pattern", "equipment", "loadIncrementKg", "metric"]
         ]
         let tool = ToolSpec(name: "classify_exercise", description: "Classify a custom exercise.", inputSchema: schema)
         let r: AICustom = try await AnthropicClient(endpoint: endpoint)
@@ -140,6 +157,7 @@ struct ExerciseRecommender {
         let pattern = MovementPattern(rawValue: r.pattern) ?? .isolation
         let inc = max(0, r.loadIncrementKg)
         let mode = ExerciseDef.derivedLoadMode(equipment: resolvedEquip, loadIncrementKg: inc)
+        let metric = SetMetric(rawValue: r.metric ?? "") ?? .reps
         return ExerciseDef(
             id: customID(name),
             name: name,
@@ -150,7 +168,8 @@ struct ExerciseRecommender {
             unilateral: false,
             loadIncrementKg: inc,
             loadMode: mode,
-            bodyweightFactor: ExerciseDef.defaultBodyweightFactor(pattern: pattern, mode: mode, unilateral: false)
+            bodyweightFactor: ExerciseDef.defaultBodyweightFactor(pattern: pattern, mode: mode, unilateral: false),
+            metric: metric
         )
     }
 

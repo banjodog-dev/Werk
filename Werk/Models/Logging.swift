@@ -20,6 +20,11 @@ final class WorkoutSession {
     var reentryGapDays: Int = 0      // days off that triggered the re-entry (for display)
     var reentryPercent: Int = 0      // how much lighter the re-entry is (for display)
     var sessionNotes: String = ""
+    /// The post-session AI coach review, captured when the reflection runs so it can be shown again
+    /// in the workout history (not just on the completion recap, where it used to be lost). Empty for
+    /// sessions completed before this existed, when the coach was off, or when no notes were left.
+    /// Additive default-valued field — a safe lightweight SwiftData/CloudKit migration.
+    var coachReview: String = ""
 
     @Relationship(deleteRule: .cascade, inverse: \SetLog.session)
     var setLogs: [SetLog]? = []
@@ -104,6 +109,9 @@ final class SetLog {
     /// `WorkoutSession.exerciseNote`). Fed to the post-session coach reflection. Additive
     /// default-valued field — a safe lightweight SwiftData/CloudKit migration.
     var note: String = ""
+    /// Reps vs a timed hold. For `.duration`, prescribedReps/actualReps carry SECONDS held, not reps.
+    /// Additive default-valued field — a safe lightweight SwiftData/CloudKit migration.
+    var metricRaw: String = SetMetric.reps.rawValue
 
     var session: WorkoutSession?
 
@@ -111,6 +119,7 @@ final class SetLog {
 
     var specialSet: SpecialSet { SpecialSet(rawValue: specialSetRaw) ?? .none }
     var loadMode: LoadMode { LoadMode(rawValue: loadModeRaw) ?? .total }
+    var metric: SetMetric { SetMetric(rawValue: metricRaw) ?? .reps }
 
     /// Total resistance actually moved — for a weighted dip this is bodyweight + the +kg on the belt;
     /// for two dumbbells it's both of them (entered weight × 2). This is what 1RM and progression
@@ -120,9 +129,11 @@ final class SetLog {
                                bodyweight: bodyweightAtTime, factor: bodyweightFactor)
     }
 
-    /// Estimated 1RM for this set (0 for warm-ups / empty), computed from *effective* load.
+    /// Estimated 1RM for this set (0 for warm-ups / empty), computed from *effective* load. A timed
+    /// hold has no meaningful 1RM (its "reps" are seconds), so it never produces an e1RM — which also
+    /// keeps it out of the PR logic and the e1RM history chart.
     var e1RM: Double {
-        guard !isWarmup, completed else { return 0 }
+        guard !isWarmup, completed, metric == .reps else { return 0 }
         return Estimators.e1RM(load: effectiveLoad, reps: actualReps, rir: rir)
     }
 }

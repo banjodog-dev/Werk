@@ -44,7 +44,12 @@ enum CoachContext {
             for p in day.sortedPrescriptions where !p.oneOff {
                 let load = Format.load(p.currentLoad, units: programme.units, mode: p.loadMode)
                 let special = p.specialSet == .none ? "" : " · \(p.specialSet.display)"
-                lines.append("  - \(p.exerciseName) [\(p.role.rawValue)] — \(p.sets)×\(Format.reps(min: p.repMin, max: p.repMax))\(p.unilateral ? "/side" : "") @ \(Format.rir(p.currentRIR)), ~\(load), \(p.restSeconds)s rest\(special)")
+                // A timed hold's rep fields are SECONDS — present it as a hold so the coach doesn't
+                // read a 20–60s plank as 20–60 reps.
+                let target = p.metric == .duration
+                    ? "\(p.sets) × \(Format.hold(p.repMin))–\(Format.hold(p.repMax)) hold"
+                    : "\(p.sets)×\(Format.reps(min: p.repMin, max: p.repMax))\(p.unilateral ? "/side" : "")"
+                lines.append("  - \(p.exerciseName) [\(p.role.rawValue)] — \(target) @ \(Format.rir(p.currentRIR)), ~\(load), \(p.restSeconds)s rest\(special)")
             }
         }
         return lines.joined(separator: "\n")
@@ -82,7 +87,10 @@ enum CoachContext {
             guard let first = working.first ?? session.sortedLogs.first(where: { $0.order == order }) else { continue }
             let done = working.filter(\.completed)
             let detail = done.isEmpty ? "" : " (" + done.map {
-                "\(Format.load($0.actualLoad, units: units, mode: $0.loadMode))×\($0.actualReps) @\(Format.rir($0.rir))"
+                // Duration sets log SECONDS held, not reps — render them as a hold time for the coach.
+                $0.metric == .duration
+                    ? "\(Format.load($0.actualLoad, units: units, mode: $0.loadMode)) \(Format.hold($0.actualReps)) @\(Format.rir($0.rir))"
+                    : "\(Format.load($0.actualLoad, units: units, mode: $0.loadMode))×\($0.actualReps) @\(Format.rir($0.rir))"
             }.joined(separator: "; ") + ")"
             var line = "  [slot \(order)] \(first.exerciseName) — \(done.count) of \(working.count) working sets done\(detail)"
             let note = notesByOrder[order] ?? session.exerciseNote(forOrder: order)
@@ -538,15 +546,18 @@ final class PostSessionReflector: ObservableObject {
     private let namesByOrder: [Int: String]
     private let units: Units
     private let applyHandler: @MainActor (ProposedAction) -> String
+    private let onReflection: (@MainActor (String) -> Void)?
     private var didRun = false
 
     init(grounding: String, swapMenu: String, namesByOrder: [Int: String], units: Units,
-         apply: @escaping @MainActor (ProposedAction) -> String) {
+         apply: @escaping @MainActor (ProposedAction) -> String,
+         onReflection: (@MainActor (String) -> Void)? = nil) {
         self.grounding = grounding
         self.swapMenu = swapMenu
         self.namesByOrder = namesByOrder
         self.units = units
         self.applyHandler = apply
+        self.onReflection = onReflection
     }
 
     func reflect() async {
@@ -575,6 +586,7 @@ final class PostSessionReflector: ObservableObject {
                 messages: [ChatTurn(role: "user", content: "Reflect on my session and the notes I left.")],
                 tools: CoachTools.reflect(), maxTokens: 700)
             reflectionText = text.isEmpty ? nil : text
+            if !text.isEmpty { onReflection?(text) }   // persist onto the session for the history view
             let actions = calls.compactMap { proposedAction(from: $0) }
             proposals = actions
             for a in actions { actionStates[a.id] = .pending }

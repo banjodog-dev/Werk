@@ -69,6 +69,7 @@ enum ProgrammeEditor {
                 p.bodyweightFactor = def.bodyweightFactor
                 p.unitCount = def.unitCount
                 p.unilateral = def.unilateral
+                p.metricRaw = def.metric.rawValue
                 p.currentLoad = seed
                 p.blockStartLoad = seed
                 p.currentRepTarget = p.repMin
@@ -180,6 +181,7 @@ enum ProgrammeEditor {
         p.loadEstimated = bp.loadEstimated
         p.unitCount = bp.unitCount
         p.unilateral = bp.unilateral
+        p.metricRaw = bp.metric.rawValue
         p.currentLoad = bp.initialLoad
         p.currentRepTarget = bp.repMin
         p.currentRIR = bp.targetRIR
