@@ -13,7 +13,6 @@ struct HistoryView: View {
     private var displayUnits: Units { resolvedDisplayUnits(programme.units, override: displayOverrideRaw) }
     @State private var sessionToDelete: WorkoutSession?
     @State private var sessionToEdit: WorkoutSession?
-    @State private var openSwipe: PersistentIdentifier?   // the one workout row whose delete is swiped open
     @State private var expanded: Set<PersistentIdentifier> = []
     @State private var expandedLifts: Set<String> = []
     @State private var tab: Tab = .lifts
@@ -170,13 +169,10 @@ struct HistoryView: View {
                 .foregroundStyle(Theme.secondaryText)
             VStack(spacing: 10) {
                 ForEach(sessions.reversed(), id: \.persistentModelID) { session in
-                    // Swipe-to-delete only while collapsed — an expanded row is tall and its drag
-                    // gesture would otherwise fight the ScrollView's vertical pan (janky scrolling).
-                    SwipeToDeleteCard(id: session.persistentModelID, openSwipe: $openSwipe,
-                                      swipeEnabled: !expanded.contains(session.persistentModelID),
-                                      onDelete: { sessionToDelete = session }) {
-                        sessionRow(session)
-                    }
+                    // Tap a row to expand it; Delete lives inside the expanded row next to Edit, so a
+                    // workout can only be removed deliberately (open it, tap Delete, confirm) — no
+                    // finicky swipe that could delete by accident or fight the page scroll.
+                    sessionRow(session).werkCard()
                 }
             }
         }
@@ -187,14 +183,7 @@ struct HistoryView: View {
         let isOpen = expanded.contains(id)
         return VStack(alignment: .leading, spacing: 0) {
             Button {
-                // While the delete action is swiped open, a tap closes it rather than toggling the row.
-                if openSwipe == id {
-                    withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) { openSwipe = nil }
-                } else if isOpen {
-                    expanded.remove(id)
-                } else {
-                    expanded.insert(id)
-                }
+                if isOpen { expanded.remove(id) } else { expanded.insert(id) }
             } label: {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Image(systemName: isOpen ? "chevron.down" : "chevron.right")
@@ -213,12 +202,19 @@ struct HistoryView: View {
 
             if isOpen {
                 sessionDetail(session)
-                Button { sessionToEdit = session } label: {
-                    Label("Edit workout", systemImage: "square.and.pencil")
-                        .font(.subheadline.weight(.medium)).foregroundStyle(Theme.accent)
+                HStack(spacing: 22) {
+                    Button { sessionToEdit = session } label: {
+                        Label("Edit workout", systemImage: "square.and.pencil")
+                            .font(.subheadline.weight(.medium)).foregroundStyle(Theme.accent)
+                    }
+                    .buttonStyle(.plain)
+                    Button(role: .destructive) { sessionToDelete = session } label: {
+                        Label("Delete", systemImage: "trash")
+                            .font(.subheadline.weight(.medium)).foregroundStyle(.red)
+                    }
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
-                .padding(.leading, 20).padding(.bottom, 6)
+                .padding(.leading, 20).padding(.top, 2).padding(.bottom, 6)
             }
         }
         .padding(16)
@@ -270,91 +266,6 @@ struct HistoryView: View {
             return "\(mark)\(load)\(Format.hold(log.actualReps))"
         }
         return "\(mark)\(w)×\(log.actualReps)"
-    }
-}
-
-// MARK: - Swipe-to-delete card
-
-/// A card that reveals a trailing "Delete" action when swiped left — the history list isn't a `List`,
-/// so it can't use `.swipeActions`; this recreates the gesture over the app's own card chrome. The
-/// content rides an opaque `cardSolid` fill so it cleanly covers the red action until swiped. Only one
-/// card is open at a time, coordinated through the shared `openSwipe` binding.
-private struct SwipeToDeleteCard<Content: View>: View {
-    let id: PersistentIdentifier
-    @Binding var openSwipe: PersistentIdentifier?
-    /// Whether the swipe gesture is live. Disabled while the row is expanded so its drag never
-    /// competes with the ScrollView's vertical pan; taps (expand toggle, Edit) still work.
-    var swipeEnabled: Bool = true
-    let onDelete: () -> Void
-    @ViewBuilder var content: Content
-
-    private let actionWidth: CGFloat = 88
-    @State private var offset: CGFloat = 0
-    @GestureState private var drag: CGFloat = 0
-
-    private var isOpen: Bool { openSwipe == id }
-
-    var body: some View {
-        // Clamp to the open stop, with a little rubber-band past it.
-        let live = min(0, max(-actionWidth - 24, offset + drag))
-        ZStack(alignment: .trailing) {
-            Button {
-                withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) { close() }
-                onDelete()
-            } label: {
-                VStack(spacing: 3) {
-                    Image(systemName: "trash").font(.body.weight(.semibold))
-                    Text("Delete").font(.caption2.weight(.medium))
-                }
-                .foregroundStyle(.white)
-                .frame(width: actionWidth)
-                .frame(maxHeight: .infinity)
-            }
-            .buttonStyle(.plain)
-            .opacity(live < -1 ? 1 : 0)   // no stray red peeking while closed
-            // CRITICAL: opacity 0 does NOT disable hit-testing, so without this the Delete button is
-            // live *underneath the row during a swipe* — a swipe (or its release) could fire the
-            // delete before the red button was ever deliberately tapped. Only accept taps once the row
-            // is committed-open, so a swipe can only REVEAL the button; deleting always takes a second,
-            // deliberate tap on it.
-            .allowsHitTesting(isOpen)
-
-            content
-                .background(Theme.cardSolid)
-                .offset(x: live)
-                // `.subviews` disables THIS card's swipe while keeping its buttons (and the parent
-                // ScrollView's scroll) working, so an expanded row scrolls normally.
-                .gesture(swipe, including: swipeEnabled ? .all : .subviews)
-        }
-        .background(Color.red)
-        .clipShape(RoundedRectangle(cornerRadius: 16))
-        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Theme.cardStroke, lineWidth: 1))
-        .onChange(of: openSwipe) { _, new in
-            if new != id, offset != 0 { withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) { offset = 0 } }
-        }
-        .onChange(of: swipeEnabled) { _, enabled in
-            // Expanding a swiped-open row snaps it shut so it can't sit half-open with the swipe off.
-            if !enabled, offset != 0 { withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) { close() } }
-        }
-    }
-
-    private func open() { offset = -actionWidth; openSwipe = id }
-    private func close() { offset = 0; if isOpen { openSwipe = nil } }
-
-    private var swipe: some Gesture {
-        DragGesture(minimumDistance: 14)
-            .updating($drag) { value, state, _ in
-                // Horizontal intent only, so vertical scrolls pass straight through to the ScrollView.
-                guard abs(value.translation.width) > abs(value.translation.height) else { return }
-                state = value.translation.width
-            }
-            .onEnded { value in
-                guard abs(value.translation.width) > abs(value.translation.height) else { return }
-                let projected = offset + value.translation.width + value.predictedEndTranslation.width * 0.2
-                withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
-                    if projected < -actionWidth / 2 { open() } else { close() }
-                }
-            }
     }
 }
 
