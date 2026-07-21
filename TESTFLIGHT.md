@@ -37,6 +37,25 @@ Required on the first external submission — fill these in ASC:
 
 ## 4. "What to Test" (per-build notes — optional but recommended)
 
+**Build 34 (1.0 🎉) — timed holds, rest-pause, coach review in history, and a big progression/duplicate fix:**
+
+> This is the 1.0 build. A few new things plus an important data fix.
+>
+> - **Timed exercises (planks, holds, carries):** add a custom "plank" (or swap one in), or let the AI
+>   program one, and it's now measured in **seconds**, not reps. On the set row tap **▶** to run a
+>   countdown from the target — at 0:00 it logs the hold and starts your rest automatically. You can
+>   also add weight to a hold (weighted plank / farmer's carry). Over weeks the hold time climbs, then
+>   load is added.
+> - **Rest-pause / drop sets:** on any exercise, tap its name → **Technique** to switch between Straight
+>   sets, Drop set, and **Rest-pause** (same weight, short 15s bursts). The rests retune automatically.
+>   Do it before you start that exercise. The AI also programs rest-pause on some accessory work now.
+> - **Coach review in history:** the post-workout AI review is now saved — expand a past workout in
+>   **Progress → Workouts** to see it, plus any per-exercise notes you left.
+> - **Legs B fix (please check!):** a duplicated-programme bug was making a day (Legs B) revert to an
+>   old exercise at frozen starting weights and not progress. This build auto-repairs it on launch —
+>   confirm **Legs B shows your real exercises and progressed loads** again, and that everything else
+>   still looks right.
+
 **Build 33 (0.3.3) — edit past workouts, swipe-to-delete history, demos keep your music playing:**
 
 > Three things this build: you can now go back and edit a finished workout, the workout-history list
