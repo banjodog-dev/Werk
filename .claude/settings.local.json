@@ -1,0 +1,16 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(git -C /Users/jordan/projects/repo/Werk status)",
+      "Bash(xcode-select -p)",
+      "Bash(xcodebuild -version)",
+      "Bash(swift --version)",
+      "Bash(xcrun simctl *)",
+      "Bash(python3 -c ' *)",
+      "Bash(xcodebuild -project Werk.xcodeproj -scheme Werk -destination 'platform=iOS Simulator,name=iPhone 17' build)",
+      "Skill(claude-api)",
+      "Skill(claude-api:*)",
+      "Bash(grep -n 'struct SessionScroll\\\\|struct ExerciseCard\\\\|struct ExerciseNotesSheet\\\\|ExerciseCard\\(\\\\|prescriptionsByOrder\\\\|var trainingInput\\\\|trainingInput\\\\b\\\\|@Query.*profile\\\\|showCoach\\\\|CoachChatView\\(\\\\|SessionSummaryView\\\\|struct SessionSummaryView\\\\|\\\\.sheet\\(item: $summary\\\\|@State private var summary\\\\|cardMenu\\\\|showNotes\\\\|setupNotes\\\\|ForEach\\(orders\\\\|let orders\\\\|var orders' /Users/jordan/projects/repo/Werk/Werk/Features/Today/TodayView.swift)"
+    ]
+  }
+}
