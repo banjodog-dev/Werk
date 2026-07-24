@@ -74,6 +74,7 @@ struct TodayView: View {
                             // travel session and loads the real workout for that day.
                             if session.isTravel {
                                 WorkoutService.cancel(session, context: context)
+                                RestActivityController.end()   // discarding the session ends its Live Activity
                                 self.session = nil
                                 selectedDayIndex = idx
                                 reloadToken += 1
@@ -84,6 +85,7 @@ struct TodayView: View {
                             reloadToken += 1
                         }, onComplete: {
                             let finished = session
+                            RestActivityController.end()   // workout over — tear down the Live Activity
                             let result = WorkoutService.complete(finished, programme: programme, context: context)
                             Task { await HealthKitManager.shared.save(session: finished) }
                             // Build the review seed BEFORE clearing the session (complete() keeps the
@@ -173,7 +175,11 @@ struct TodayView: View {
     }
 
     private func resolve(_ action: (WorkoutSession) -> Void) {
-        if let s = session { action(s); session = nil; selectedDayIndex = nil; reloadToken += 1 }
+        if let s = session {
+            action(s)
+            RestActivityController.end()   // skip/cancel ends the workout — clear its Live Activity (no-op if none)
+            session = nil; selectedDayIndex = nil; reloadToken += 1
+        }
     }
 
     private func resolveSession() {
@@ -254,6 +260,42 @@ private struct SessionScroll: View {
             : String(localized: "BW")
         let core = next.metric == .duration ? "\(load) · \(Format.hold(reps))" : "\(load) × \(reps)"
         return next.exerciseName == current ? core : "\(next.exerciseName) · \(core)"
+    }
+
+    /// The workout Live Activity's "working" card — the exercise and set position the lifter is on
+    /// now. Same source of truth as `nextSetPreview`: the first not-completed working set in session
+    /// order. Empty when every working set is done (wrapping up). Equatable so a `.onChange` only
+    /// pushes an ActivityKit update when the exercise/position actually moves, not on every re-render.
+    private struct WorkoutCard: Equatable { var exercise: String; var setLabel: String? }
+    private var workoutCard: WorkoutCard {
+        guard let next = session.sortedLogs.first(where: { !$0.isWarmup && !$0.completed }) else {
+            return WorkoutCard(exercise: "", setLabel: nil)
+        }
+        // Count only NUMBERED working sets. Reduced drop-set / rest-pause continuation bursts carry
+        // countsForProgression == false and the app labels them Drop / R-P (not "Set"), so counting
+        // them would inflate M and number the bursts; travel sets don't progress but ARE the working
+        // sets. (Matches the `countsForProgression || isTravel` counting used across WorkoutService.)
+        let working = session.workingSets(forOrder: next.order).filter { $0.countsForProgression || session.isTravel }
+        guard !working.isEmpty else { return WorkoutCard(exercise: next.exerciseName, setLabel: nil) }
+        let position = working.firstIndex { $0 === next }.map { $0 + 1 } ?? working.count
+        return WorkoutCard(exercise: next.exerciseName,
+                           setLabel: "Set \(min(position, working.count)) of \(working.count)")
+    }
+
+    /// Ensure the workout Live Activity exists — idempotent, so it doubles as the reconcile that
+    /// re-adopts the card after a relaunch/foreground (or recreates one a force-quit orphan sweep
+    /// removed). No-op until the workout is actually started.
+    private func syncWorkoutActivity() {
+        guard let started = session.startedAt else { return }
+        let card = workoutCard
+        RestActivityController.startIfNeeded(exercise: card.exercise, setLabel: card.setLabel,
+                                             startedAt: started, dayName: session.dayName)
+    }
+
+    /// Refresh just the working-card fields as the lifter advances through sets (rest overlay preserved).
+    private func updateWorkoutActivity() {
+        let card = workoutCard
+        RestActivityController.updateWorking(exercise: card.exercise, setLabel: card.setLabel)
     }
 
     /// Surface a "go straight into the next set" cue with an attention-grabbing haptic.
@@ -520,21 +562,41 @@ private struct SessionScroll: View {
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in keyboardUp = true }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in keyboardUp = false }
         #endif
-        // Re-sync the timer when returning to the app — the user may have hit ±15s/Skip on the lock screen.
-        .onChange(of: scenePhase) { _, phase in if phase == .active { timer.resync() } }
+        // Re-sync the timer when returning to the app — the user may have hit ±15s/Skip on the lock
+        // screen — and reconcile the workout Live Activity (recreate it if a force-quit orphan was swept).
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { timer.resync(); syncWorkoutActivity() }
+        }
+        // Start the workout-scoped Live Activity the moment the workout begins…
+        .onChange(of: session.startedAt) { _, started in
+            if started != nil { syncWorkoutActivity() }
+        }
+        // …and keep its working card (current exercise / "Set N of M") in step as sets are ticked.
+        .onChange(of: workoutCard) { _, _ in
+            if session.startedAt != nil { updateWorkoutActivity() }
+        }
         // One history fetch per session. Keyed to the session's identity so switching day, spinning
         // up a travel session, or completing (which loads the next session) all refresh it — while
         // set-ticking and scrolling never re-fetch. Only completed sessions feed it, so it can't go
         // stale mid-workout.
         .task(id: session.persistentModelID) {
+            syncWorkoutActivity()   // re-adopt the workout Live Activity if we relaunched mid-session
             history = WorkoutService.exerciseHistories(for: programme, context: context)
-            // Now that history is loaded, generate the pre-start hype line once per session. The
-            // fetchedFor guard means a tab switch (which re-runs this task) never re-issues the call.
-            if session.startedAt == nil, onDeckFetchedFor != session.persistentModelID {
-                onDeckFetchedFor = session.persistentModelID
-                onDeckLoading = true
-                onDeckLine = await SessionPreviewCoach.onDeck(grounding: previewGrounding)
-                onDeckLoading = false
+            // Pre-start "what's on deck" hype line. Generated ONCE for the upcoming session and cached
+            // on the session (session.onDeckPreview), so reopening the app re-presents the saved line
+            // instead of paying for a fresh Sonnet call each launch. The in-lifetime fetchedFor guard
+            // still stops a tab switch from re-issuing while the first call is in flight.
+            if session.startedAt == nil {
+                if !session.onDeckPreview.isEmpty {
+                    onDeckLine = session.onDeckPreview                 // saved on an earlier open — reuse verbatim
+                } else if onDeckFetchedFor != session.persistentModelID {
+                    onDeckFetchedFor = session.persistentModelID
+                    onDeckLoading = true
+                    let line = await SessionPreviewCoach.onDeck(grounding: previewGrounding)
+                    onDeckLoading = false
+                    onDeckLine = line
+                    if let line { session.onDeckPreview = line; try? context.save() }   // persist for future opens
+                }
             }
         }
         #if DEBUG

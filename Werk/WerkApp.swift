@@ -75,14 +75,15 @@ struct WerkApp: App {
     var body: some Scene {
         WindowGroup {
             RootView()
-                // Clear any rest Live Activity whose countdown already elapsed — covers a finish that
-                // happened while backgrounded/locked, or one orphaned by a force-quit. Runs on launch
-                // and whenever the app returns to the foreground, so it can never stay stuck.
+                // End any workout Live Activity that has outlived its hard time cap — a force-quit
+                // orphan the app can no longer reach (ActivityKit has no background auto-dismiss
+                // without push). Runs on launch and every foreground. NB: keyed on the WORKOUT cap,
+                // not a rest end — an idle-between-sets card is a normal live state, not a stuck one.
                 // Same cadence for the Health duplicate sweep: the watch workout usually syncs to the
                 // phone after we've already saved ours, so launch/foreground is the earliest we can
                 // spot the pair and drop our sensor-less copy.
                 .task {
-                    await RestActivityController.endIfFinished()
+                    await RestActivityController.endIfExpired()
                     await HealthKitManager.shared.removeWorkoutsDuplicatedByOtherSources()
                     await WorkoutService.syncBodyweightFromHealth(context: container.mainContext)
                 }
@@ -93,7 +94,7 @@ struct WerkApp: App {
                         // is never the one removed).
                         WorkoutService.deduplicateProgrammes(context: container.mainContext)
                         Task {
-                            await RestActivityController.endIfFinished()
+                            await RestActivityController.endIfExpired()
                             await HealthKitManager.shared.removeWorkoutsDuplicatedByOtherSources()
                             // Keep bodyweight tracking Health: a foreground is the natural moment to pick
                             // up this morning's weigh-in before building/logging today's session.

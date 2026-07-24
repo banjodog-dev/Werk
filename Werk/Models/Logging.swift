@@ -26,6 +26,12 @@ final class WorkoutSession {
     /// Additive default-valued field — a safe lightweight SwiftData/CloudKit migration.
     var coachReview: String = ""
 
+    /// The pre-workout AI "what's on deck" hype line, generated once for the upcoming session and
+    /// cached here so reopening the app re-presents it instead of paying for a fresh Sonnet call every
+    /// launch. Empty until generated (or when there's no API key / the call fails, so it can retry).
+    /// Additive default-valued field — a safe lightweight SwiftData/CloudKit migration.
+    var onDeckPreview: String = ""
+
     @Relationship(deleteRule: .cascade, inverse: \SetLog.session)
     var setLogs: [SetLog]? = []
 

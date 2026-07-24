@@ -77,7 +77,10 @@ final class RestTimer {
         startTicker()
         NotificationManager.scheduleRestDone(after: seconds, exercise: exerciseName)
         RestChime.begin()
-        Task { await RestActivityController.start(endDate: end, total: seconds, exercise: exerciseName, nextSet: nextSet) }
+        // Overlay a rest on the workout-scoped Live Activity (created earlier at workout start). The
+        // controller serializes this against the concurrent working-card update, so neither clobbers
+        // the other.
+        RestActivityController.enterRest(end: end, total: seconds, exercise: exerciseName, nextSet: nextSet)
     }
 
     func add(_ delta: Int) {
@@ -87,9 +90,8 @@ final class RestTimer {
         total = max(1, total + delta)
         let secondsLeft = Int(ceil(newEnd.timeIntervalSinceNow))
         NotificationManager.scheduleRestDone(after: max(1, secondsLeft), exercise: exerciseName)
-        let updatedTotal = total
-        let preview = nextSet   // carry the upcoming-set preview through the adjustment unchanged
-        Task { await RestActivityController.update(endDate: newEnd, total: updatedTotal, nextSet: preview) }
+        // Shift the rest overlay; the controller preserves the header and the "Next:" preview.
+        RestActivityController.adjustRest(end: newEnd, total: total)
         tick()
     }
 
@@ -102,8 +104,8 @@ final class RestTimer {
         guard let state = RestActivityController.liveState() else {
             // No Live Activity to reconcile against — but that is NOT evidence the rest was ended.
             // The activity is absent whenever Live Activities are disabled for the app (one is never
-            // created — see the guard in RestActivityController.start), and briefly whenever the
-            // fire-and-forget create Task hasn't landed yet. The old code called finish() here, so any
+            // created — see the guard in RestActivityController.startIfNeeded), and briefly whenever
+            // the serialized create op hasn't landed yet. The old code called finish() here, so any
             // incidental foreground blip during a rest (glancing a notification banner, half-opening
             // Control Centre, a quick lock/unlock) silently killed a still-running rest — chime and
             // all — for anyone with Live Activities off. Trust our own clock instead: finish only if
@@ -118,13 +120,20 @@ final class RestTimer {
             }
             return
         }
-        if state.endDate <= Date() {
+        guard let restEnd = state.restEnd else {
+            // The workout activity is live but carries NO rest overlay — a lock-screen / wrist Skip
+            // cleared it while we were backgrounded (the .werkRestSkippedFromActivity observer would
+            // have caught it had we been executing). Stop the local rest to match.
+            finish(playAlert: false)
+            return
+        }
+        if restEnd <= Date() {
             // Rest already finished while we were backgrounded; the notification alerted at the time,
             // so just clean up without re-chiming.
             finish(playAlert: false)
         } else {
-            endDate = state.endDate
-            total = max(1, state.total)
+            endDate = restEnd
+            total = max(1, state.restTotal)
             // The Activity is the source of truth after a lock-screen adjustment — adopt the preview
             // it carried through (the ±15s intent preserves it) so our copy stays in sync.
             nextSet = state.nextSet
@@ -168,7 +177,8 @@ final class RestTimer {
         endDate = nil
         nextSet = nil   // drop the preview so the next rest can't inherit a stale "what's next" line
         isActive = false
-        Task { await RestActivityController.end() }
+        // Clear the rest overlay — the workout activity itself lives on until the workout ends.
+        RestActivityController.endRest()
         if playAlert {
             // The chime rides RestChime's playback session, so it sounds through AirPods on time
             // even locked-and-silenced (system sounds and notification sounds both obey the silent

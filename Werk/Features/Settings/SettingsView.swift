@@ -203,6 +203,7 @@ struct SettingsView: View {
     }
 
     private func deleteActive() {
+        RestActivityController.end()   // deleting the programme abandons any in-progress workout — clear its Live Activity
         for programme in activePrograms { context.delete(programme) }
         try? context.save()
     }
@@ -219,6 +220,7 @@ struct SettingsView: View {
         Task {
             let (blueprint, source) = await ProgrammeDesigner().design(input: input)
             await MainActor.run {
+                RestActivityController.end()   // replacing the programme abandons any in-progress workout
                 for programme in activePrograms { context.delete(programme) }
                 let programme = WorkoutService.insert(blueprint, into: context)
                 programme.applyDesign(source)

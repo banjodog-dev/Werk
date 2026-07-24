@@ -1,20 +1,42 @@
 import Foundation
 import ActivityKit
 
-/// Describes the rest-timer Live Activity. Compiled into BOTH the app and the widget extension
-/// (listed explicitly in the WerkWidgets target) so the two processes agree on the shape — this is
-/// Apple's recommended "shared attributes file" pattern; no shared framework needed.
+/// Describes the workout Live Activity. Compiled into BOTH the app and the widget extension (listed
+/// explicitly in the WerkWidgets target) so the two processes agree on the shape — Apple's
+/// recommended "shared attributes file" pattern; no shared framework needed.
+///
+/// Scope: ONE activity spans a whole workout. It is created when the workout starts and ended when it
+/// completes / cancels / skips. Between sets it renders a "working" card (current exercise + set
+/// position + the elapsed clock); during a rest it overlays a live countdown with ±15s / Skip
+/// controls. The phase is decided by `restEnd`: nil ⇒ working, non-nil ⇒ resting. The same activity
+/// surfaces on the iPhone lock screen, the Dynamic Island, AND — with no watch app — the Apple Watch
+/// Smart Stack (see `RestLiveActivity`'s `.supplementalActivityFamilies`).
 struct RestActivityAttributes: ActivityAttributes {
-    /// Live, mutable state the lock screen / Dynamic Island renders.
+    /// Live, mutable state the lock screen / Dynamic Island / Apple Watch Smart Stack renders.
     struct ContentState: Codable, Hashable {
-        var endDate: Date     // when rest ends — the views count down to this with Text(timerInterval:)
-        var total: Int        // full rest length in seconds, for the progress bar
-        // Preformatted "what's next" line (e.g. "82.5 kg × 8"), or nil when there's no next set to
-        // preview. The app owns the formatting (units, ×, rep count); the widget just renders the
-        // string with a localized "Next:" prefix. Optional so the "Next:" line is simply hidden
-        // when absent, and so older-shaped states (no nextSet) decode cleanly.
+        // MARK: Working-phase content (shown between sets, when `restEnd` is nil)
+        var exercise: String = ""      // the next-up working set's exercise — what to do now
+        var setLabel: String? = nil    // e.g. "Set 2 of 4"; nil when nothing is left to do
+
+        // MARK: Rest overlay — a non-nil `restEnd` is the single source of truth for "a rest is running"
+        var restEnd: Date? = nil       // the views count down to this with Text(timerInterval:)
+        var restTotal: Int = 0         // full rest length in seconds, for the progress bar
+        var restExercise: String? = nil // the exercise being rested FROM (rest-card header), which can
+                                        // differ from `exercise` on the set that crosses into a new movement
+        // Preformatted "what's next" line (e.g. "82.5 kg × 8"), or nil when there's nothing to preview.
+        // The app owns the formatting (units, ×, rep count); the widget renders it with a "Next:" prefix.
         var nextSet: String? = nil
+
+        /// True while a rest countdown is live. Working card otherwise.
+        var isResting: Bool { restEnd != nil }
     }
 
-    var exerciseName: String  // fixed for the life of this rest
+    var startedAt: Date   // workout start — drives the elapsed clock and the orphan time-cap
+    var dayName: String   // e.g. "Push A" — the card header
+
+    /// Hard upper bound on a workout's life. `staleDate` and the launch/foreground orphan sweep
+    /// (`RestActivityController.endIfExpired`) key on it, so a force-quit mid-workout can't leave a
+    /// card lingering forever — ActivityKit has no background auto-dismiss without push, which we
+    /// don't use. Comfortably longer than any real session.
+    static let maxDuration: TimeInterval = 6 * 3600
 }

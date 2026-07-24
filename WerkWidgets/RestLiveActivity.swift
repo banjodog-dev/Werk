@@ -3,94 +3,130 @@ import WidgetKit
 import SwiftUI
 import AppIntents
 
-// Mirrors Theme.accent (the widget can't import the app's Theme). NOTE: the countdown uses this
-// SOLID colour deliberately — `Text(timerInterval:)` only stays live/ticking with a solid fill; a
-// gradient foregroundStyle freezes it to a static snapshot.
+// Mirrors Theme.accent (the widget can't import the app's Theme). NOTE: every live timer/date uses
+// this SOLID colour deliberately — `Text(timerInterval:)` / `Text(_:style:.timer)` only stay live
+// and ticking with a solid fill; a gradient foregroundStyle freezes them to a static snapshot.
 private let werkAccent = Color(red: 0.44, green: 0.86, blue: 0.51)
 
-/// Live Activity for the between-sets rest timer: a self-counting clock on the lock screen and in
-/// the Dynamic Island, with ±15s / Skip controls that drive the app via LiveActivityIntents.
+/// The workout Live Activity. ONE card spans the whole session and swaps between two phases:
+/// a **working** card (day · elapsed clock · current exercise · "Set N of M") between sets, and a
+/// **resting** overlay (live countdown · what's next · ±15s / Skip) during a rest — decided by
+/// `state.isResting`. `.supplementalActivityFamilies([.small])` opts the lock-screen view into
+/// rendering on the **Apple Watch Smart Stack** too (no watch app needed); the view reads
+/// `\.activityFamily` to draw a wrist-sized layout there.
 struct RestLiveActivity: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: RestActivityAttributes.self) { context in
-            RestLockScreenView(state: context.state, exercise: context.attributes.exerciseName)
+            WorkoutActivityView(state: context.state, attributes: context.attributes)
                 .activityBackgroundTint(Color.black.opacity(0.9))
                 .activitySystemActionForegroundColor(.white)
         } dynamicIsland: { context in
-            DynamicIsland {
-                DynamicIslandExpandedRegion(.leading) {
+            islandConfiguration(context)
+        }
+        .supplementalActivityFamilies([.small])
+    }
+
+    private func islandConfiguration(_ context: ActivityViewContext<RestActivityAttributes>) -> DynamicIsland {
+        let state = context.state
+        let attributes = context.attributes
+        return DynamicIsland {
+            DynamicIslandExpandedRegion(.leading) {
+                if state.isResting {
                     Label("Rest", systemImage: "timer").font(.caption).foregroundStyle(werkAccent)
+                } else {
+                    Label(attributes.dayName.isEmpty ? "Workout" : attributes.dayName, systemImage: "dumbbell.fill")
+                        .font(.caption).foregroundStyle(werkAccent).lineLimit(1)
                 }
-                DynamicIslandExpandedRegion(.trailing) {
-                    countdown(context.state).font(.title3.monospacedDigit().bold())
-                        .foregroundStyle(werkAccent).frame(maxWidth: 64)
+            }
+            DynamicIslandExpandedRegion(.trailing) {
+                Group {
+                    if state.isResting {
+                        restCountdown(state).font(.title3.monospacedDigit().bold())
+                    } else {
+                        Text(attributes.startedAt, style: .timer).font(.title3.monospacedDigit().bold())
+                            .multilineTextAlignment(.trailing)
+                    }
                 }
-                DynamicIslandExpandedRegion(.center) {
-                    VStack(spacing: 2) {
-                        Text(context.attributes.exerciseName).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                        if let next = context.state.nextSet {
+                .foregroundStyle(werkAccent).frame(maxWidth: 64)
+            }
+            DynamicIslandExpandedRegion(.center) {
+                VStack(spacing: 2) {
+                    if state.isResting {
+                        Text(state.restExercise ?? "").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        if let next = state.nextSet {
                             Text("Next: \(next)").font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                        }
+                    } else {
+                        Text(state.exercise.isEmpty ? "In progress" : state.exercise)
+                            .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        if let setLabel = state.setLabel {
+                            Text(setLabel).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                         }
                     }
                 }
-                DynamicIslandExpandedRegion(.bottom) {
-                    controls
+            }
+            DynamicIslandExpandedRegion(.bottom) {
+                if state.isResting { islandControls() }
+            }
+        } compactLeading: {
+            Image(systemName: state.isResting ? "timer" : "dumbbell.fill").foregroundStyle(werkAccent)
+        } compactTrailing: {
+            Group {
+                if state.isResting {
+                    restCountdown(state).monospacedDigit()
+                } else {
+                    Text(attributes.startedAt, style: .timer).monospacedDigit()
                 }
-            } compactLeading: {
-                Image(systemName: "timer").foregroundStyle(werkAccent)
-            } compactTrailing: {
-                countdown(context.state).monospacedDigit().foregroundStyle(werkAccent).frame(maxWidth: 44)
-            } minimal: {
-                Image(systemName: "timer").foregroundStyle(werkAccent)
             }
-            .widgetURL(URL(string: "werk://rest"))
+            .foregroundStyle(werkAccent).frame(maxWidth: 44)
+        } minimal: {
+            Image(systemName: state.isResting ? "timer" : "dumbbell.fill").foregroundStyle(werkAccent)
         }
-    }
-
-    private var controls: some View {
-        HStack(spacing: 8) {
-            adjustButton(-15, label: "−15s")
-            adjustButton(15, label: "+15s")
-            Button(intent: SkipRestIntent()) {
-                Text("Skip").font(.caption.weight(.semibold)).frame(maxWidth: .infinity)
-            }
-            .tint(.secondary)
-        }
-        .buttonStyle(.bordered)
-        .padding(.top, 4)
-    }
-
-    private func adjustButton(_ seconds: Int, label: String) -> some View {
-        Button(intent: AdjustRestIntent(seconds: seconds)) {
-            Text(label).font(.caption.weight(.semibold)).frame(maxWidth: .infinity)
-        }
-        .tint(werkAccent)
+        .widgetURL(URL(string: state.isResting ? "werk://rest" : "werk://today"))
     }
 }
 
-/// Lock-screen / banner presentation.
-private struct RestLockScreenView: View {
-    let state: RestActivityAttributes.ContentState
-    let exercise: String
+// MARK: - Lock screen / Apple Watch Smart Stack
 
+/// Chooses a phone (iOS lock screen, `.medium`) or wrist (Apple Watch Smart Stack, `.small`) layout,
+/// each of which further splits into the resting and working presentations.
+private struct WorkoutActivityView: View {
+    @Environment(\.activityFamily) private var family
+    let state: RestActivityAttributes.ContentState
+    let attributes: RestActivityAttributes
+
+    var body: some View {
+        switch family {
+        case .small:
+            if state.isResting { RestWatchView(state: state) }
+            else { WorkingWatchView(state: state, attributes: attributes) }
+        default:
+            if state.isResting { RestPhoneView(state: state) }
+            else { WorkingPhoneView(state: state, attributes: attributes) }
+        }
+    }
+}
+
+/// iOS lock-screen resting overlay: header, big countdown, what's-next, draining bar, ±15s / Skip.
+private struct RestPhoneView: View {
+    let state: RestActivityAttributes.ContentState
     var body: some View {
         VStack(spacing: 10) {
             HStack(alignment: .firstTextBaseline) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("REST").font(.caption2.bold()).tracking(1.5).foregroundStyle(werkAccent)
-                    Text(exercise).font(.subheadline.weight(.medium)).foregroundStyle(.white).lineLimit(1)
+                    Text(state.restExercise ?? "").font(.subheadline.weight(.medium)).foregroundStyle(.white).lineLimit(1)
                 }
                 Spacer()
-                countdown(state).font(.title.monospacedDigit().bold())
+                restCountdown(state).font(.title.monospacedDigit().bold())
                     .foregroundStyle(werkAccent).frame(maxWidth: 96)
             }
             if let next = state.nextSet {
-                // Subtle "what's coming" line so the user can plan the next set without unlocking.
                 Text("Next: \(next)")
                     .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
-            ProgressView(timerInterval: range(state), countsDown: true) { EmptyView() } currentValueLabel: { EmptyView() }
+            ProgressView(timerInterval: restRange(state), countsDown: true) { EmptyView() } currentValueLabel: { EmptyView() }
                 .tint(werkAccent)
             HStack(spacing: 8) {
                 lockButton(AdjustRestIntent(seconds: -15), "−15s", tint: werkAccent)
@@ -100,25 +136,141 @@ private struct RestLockScreenView: View {
         }
         .padding(14)
     }
+}
 
-    private func lockButton<I: AppIntent>(_ intent: I, _ label: String, tint: Color) -> some View {
-        Button(intent: intent) {
-            Text(label).font(.caption.weight(.semibold)).frame(maxWidth: .infinity).padding(.vertical, 2)
+/// iOS lock-screen working card (Lean): day + elapsed clock, current exercise, "Set N of M".
+private struct WorkingPhoneView: View {
+    let state: RestActivityAttributes.ContentState
+    let attributes: RestActivityAttributes
+    var body: some View {
+        VStack(spacing: 10) {
+            HStack(alignment: .firstTextBaseline) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(attributes.dayName.isEmpty ? "WORKOUT" : attributes.dayName.uppercased())
+                        .font(.caption2.bold()).tracking(1.5).foregroundStyle(werkAccent).lineLimit(1)
+                    Text(state.exercise.isEmpty ? "In progress" : state.exercise)
+                        .font(.subheadline.weight(.medium)).foregroundStyle(.white).lineLimit(1)
+                }
+                Spacer()
+                Text(attributes.startedAt, style: .timer)
+                    .font(.title3.monospacedDigit().bold()).foregroundStyle(werkAccent)
+                    .multilineTextAlignment(.trailing).frame(maxWidth: 88)
+            }
+            if let setLabel = state.setLabel {
+                Text(setLabel).font(.caption).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
         }
-        .buttonStyle(.bordered)
-        .tint(tint)
+        .padding(14)
     }
 }
+
+/// Apple Watch Smart Stack resting overlay. The Smart Stack's expanded presentation adds a system
+/// "Open on iPhone" footer, so vertical space is tight and a stacked progress bar + what's-next +
+/// buttons clipped the controls. The countdown carries the time (no separate progress bar), and
+/// `ViewThatFits` keeps the compact "Next:" line only when there's room — otherwise it drops to just
+/// countdown + the interactive ±15 / Skip buttons (a wrist tap relays the App Intent to the phone),
+/// which always fit. Never clips the controls.
+private struct RestWatchView: View {
+    let state: RestActivityAttributes.ContentState
+    var body: some View {
+        ViewThatFits(in: .vertical) {
+            layout(showNext: true)
+            layout(showNext: false)
+        }
+    }
+
+    @ViewBuilder private func layout(showNext: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text("REST").font(.caption2.bold()).foregroundStyle(werkAccent)
+                restCountdown(state).font(.title3.monospacedDigit().bold()).foregroundStyle(werkAccent)
+                Spacer(minLength: 0)
+            }
+            if showNext, let next = state.nextSet {
+                Text("Next: \(next)").font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+            }
+            HStack(spacing: 4) {
+                watchButton(AdjustRestIntent(seconds: -15), "−15", tint: werkAccent)
+                watchButton(AdjustRestIntent(seconds: 15), "+15", tint: werkAccent)
+                watchButton(SkipRestIntent(), "Skip", tint: .gray)
+            }
+            .controlSize(.small)
+        }
+    }
+}
+
+/// Apple Watch Smart Stack working card — day + elapsed, exercise, "Set N of M".
+private struct WorkingWatchView: View {
+    let state: RestActivityAttributes.ContentState
+    let attributes: RestActivityAttributes
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack {
+                Text(attributes.dayName.isEmpty ? "Workout" : attributes.dayName)
+                    .font(.caption2.weight(.semibold)).foregroundStyle(werkAccent).lineLimit(1)
+                Spacer()
+                Text(attributes.startedAt, style: .timer)
+                    .font(.caption2.monospacedDigit()).foregroundStyle(werkAccent)
+            }
+            Text(state.exercise.isEmpty ? "In progress" : state.exercise)
+                .font(.headline).foregroundStyle(.white).lineLimit(1)
+            if let setLabel = state.setLabel {
+                Text(setLabel).font(.caption2).foregroundStyle(.secondary)
+            }
+        }
+        .padding(8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+// MARK: - Shared helpers
 
 /// The full rest interval, anchored at the original start (`end − total`). Using a fixed start —
 /// rather than `now` — keeps the progress bar continuous when ±15s shifts the end date, instead of
 /// snapping back to full on every adjustment. total ≥ 1 guarantees a valid (non-inverted) range.
-private func range(_ state: RestActivityAttributes.ContentState) -> ClosedRange<Date> {
-    let end = state.endDate
-    let start = end.addingTimeInterval(-Double(max(1, state.total)))
+private func restRange(_ s: RestActivityAttributes.ContentState) -> ClosedRange<Date> {
+    let end = s.restEnd ?? Date()
+    let start = end.addingTimeInterval(-Double(max(1, s.restTotal)))
     return start...end
 }
 
-private func countdown(_ state: RestActivityAttributes.ContentState) -> Text {
-    Text(timerInterval: range(state), countsDown: true)
+private func restCountdown(_ s: RestActivityAttributes.ContentState) -> Text {
+    Text(timerInterval: restRange(s), countsDown: true)
+}
+
+@MainActor private func lockButton<I: AppIntent>(_ intent: I, _ label: String, tint: Color) -> some View {
+    Button(intent: intent) {
+        Text(label).font(.caption.weight(.semibold)).frame(maxWidth: .infinity).padding(.vertical, 2)
+    }
+    .buttonStyle(.bordered)
+    .tint(tint)
+}
+
+@MainActor private func watchButton<I: AppIntent>(_ intent: I, _ label: String, tint: Color) -> some View {
+    Button(intent: intent) {
+        Text(label).font(.caption2.weight(.semibold)).frame(maxWidth: .infinity)
+    }
+    .buttonStyle(.bordered)
+    .tint(tint)
+}
+
+@MainActor private func islandControls() -> some View {
+    HStack(spacing: 8) {
+        islandAdjustButton(-15, label: "−15s")
+        islandAdjustButton(15, label: "+15s")
+        Button(intent: SkipRestIntent()) {
+            Text("Skip").font(.caption.weight(.semibold)).frame(maxWidth: .infinity)
+        }
+        .tint(.secondary)
+    }
+    .buttonStyle(.bordered)
+    .padding(.top, 4)
+}
+
+@MainActor private func islandAdjustButton(_ seconds: Int, label: String) -> some View {
+    Button(intent: AdjustRestIntent(seconds: seconds)) {
+        Text(label).font(.caption.weight(.semibold)).frame(maxWidth: .infinity)
+    }
+    .tint(werkAccent)
 }
