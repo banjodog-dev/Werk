@@ -242,10 +242,10 @@ struct HistoryView: View {
                 }
             }
 
-            // The saved post-session AI coach review (empty for pre-feature / note-less sessions).
+            // The saved post-session review bookend (empty only for pre-feature sessions).
             if !session.coachReview.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
-                    Label("Coach review", systemImage: "sparkles")
+                    Label("Session review", systemImage: "sparkles")
                         .font(.caption.weight(.semibold)).foregroundStyle(Theme.accentGradient)
                     MarkdownText(markdown: session.coachReview)
                         .font(.caption).foregroundStyle(Theme.secondaryText)

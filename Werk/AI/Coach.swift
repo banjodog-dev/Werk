@@ -531,9 +531,71 @@ final class WorkoutCoach: ObservableObject {
     }
 }
 
-/// Post-session reflection: on completing a workout, if the athlete left per-exercise notes, review
-/// them and propose PROGRAMME/injury changes (never touching the finished session). Shares the tool
-/// core with the live coach; every proposal is still gated by a confirm card.
+/// Renders a finished session's `SessionSummary` two ways: a compact grounding block the AI reads to
+/// assess real progress, and a deterministic prose bookend used verbatim when the AI is unavailable.
+enum SessionBookend {
+    /// Structured "what actually happened" block for the AI grounding.
+    static func grounding(_ s: WorkoutService.SessionSummary, display: Units) -> String {
+        var lines = ["SESSION RESULT (what actually happened — assess progress from THIS):"]
+        lines.append("- Completed \(s.setsCompleted) of \(s.totalSets) working sets in \(Format.duration(s.durationSeconds)).")
+        let vol = UnitConvert(stored: s.units, display: display).toDisplay(s.totalVolume)
+        lines.append("- Total volume: \(Int(vol)) \(display.display.lowercased()).")
+        if s.prCount > 0 { lines.append("- Personal records this session: \(s.prCount).") }
+        if !s.lifts.isEmpty {
+            lines.append("Per lift (best set this session -> target next time):")
+            for l in s.lifts {
+                let best = metricText(l.bestLoad, l.bestReps, lift: l, display: display, stored: s.units)
+                let next = metricText(l.nextLoad, l.nextRepTarget, lift: l, display: display, stored: s.units)
+                let tags = [l.progressed ? "up" : nil, l.isPR ? "PR" : nil].compactMap { $0 }.joined(separator: ", ")
+                lines.append("  - \(l.name): \(best) -> \(next)\(tags.isEmpty ? "" : " (\(tags))")")
+            }
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    /// Deterministic prose bookend (1–2 sentences) shown when no AI review is available.
+    static func deterministic(_ s: WorkoutService.SessionSummary, display: Units) -> String {
+        let vol = UnitConvert(stored: s.units, display: display).toDisplay(s.totalVolume)
+        let volStr = vol >= 1000 ? String(format: "%.1fk", vol / 1000) : String(format: "%.0f", vol)
+        let first = "You completed \(s.setsCompleted) of \(s.totalSets) sets in \(Format.duration(s.durationSeconds)) — \(volStr) \(display.display.lowercased()) of total volume."
+        let second: String
+        if s.prCount > 0 {
+            second = "That's \(s.prCount) personal record\(s.prCount == 1 ? "" : "s") today — strong work."
+        } else {
+            let up = s.lifts.filter(\.progressed).map(\.name)
+            if up.isEmpty {
+                second = "Loads hold steady next time — keep stacking clean sets."
+            } else if up.count <= 3 {
+                second = "\(joinNames(up)) \(up.count == 1 ? "is" : "are") set to go up next time."
+            } else {
+                second = "\(up.count) lifts are set to go up next time — momentum's building."
+            }
+        }
+        return "\(first) \(second)"
+    }
+
+    private static func joinNames(_ names: [String]) -> String {
+        switch names.count {
+        case 0:  return ""
+        case 1:  return names[0]
+        case 2:  return "\(names[0]) and \(names[1])"
+        default: return names.dropLast().joined(separator: ", ") + ", and " + names[names.count - 1]
+        }
+    }
+
+    private static func metricText(_ load: Double, _ value: Int, lift l: WorkoutService.SessionSummary.Lift,
+                                   display: Units, stored: Units) -> String {
+        let loadStr = Format.load(load, units: stored, display: display, mode: l.loadMode)
+        if l.metric == .duration {
+            return load > 0 && l.loadMode != .bodyweight ? "\(loadStr) · \(Format.hold(value))" : Format.hold(value)
+        }
+        return "\(loadStr) × \(value)"
+    }
+}
+
+/// Post-session review ("bookend"): on completing ANY workout, assess overall progress + quality and,
+/// only when a note or the data clearly warrants it, propose PROGRAMME/injury changes (never touching
+/// the finished session). Shares the tool core with the live coach; every proposal is confirm-gated.
 @MainActor
 final class PostSessionReflector: ObservableObject {
     @Published private(set) var thinking = false
@@ -545,17 +607,25 @@ final class PostSessionReflector: ObservableObject {
     private let swapMenu: String
     private let namesByOrder: [Int: String]
     private let units: Units
+    /// Rendered progress block (loads/reps moved, PRs, completion) so the review can assess real progress.
+    private let sessionResult: String
+    /// Deterministic bookend rendered from the summary — persisted up front and used verbatim when the
+    /// AI is unavailable or errors, so a review always lands (offline included).
+    private let deterministicBookend: String
     private let applyHandler: @MainActor (ProposedAction) -> String
     private let onReflection: (@MainActor (String) -> Void)?
     private var didRun = false
 
     init(grounding: String, swapMenu: String, namesByOrder: [Int: String], units: Units,
+         sessionResult: String = "", deterministicBookend: String = "",
          apply: @escaping @MainActor (ProposedAction) -> String,
          onReflection: (@MainActor (String) -> Void)? = nil) {
         self.grounding = grounding
         self.swapMenu = swapMenu
         self.namesByOrder = namesByOrder
         self.units = units
+        self.sessionResult = sessionResult
+        self.deterministicBookend = deterministicBookend
         self.applyHandler = apply
         self.onReflection = onReflection
     }
@@ -563,19 +633,34 @@ final class PostSessionReflector: ObservableObject {
     func reflect() async {
         guard !didRun else { return }
         didRun = true
-        guard let endpoint = APIKeyProvider.endpoint else { return }
+        // Persist the deterministic bookend up front so History always has a review — even if the
+        // recap is dismissed before the AI responds (the in-flight Task is then cancelled), or there
+        // is no API key at all. A successful AI review overwrites it below.
+        if !deterministicBookend.isEmpty { onReflection?(deterministicBookend) }
+        guard let endpoint = APIKeyProvider.endpoint else {
+            reflectionText = deterministicBookend.isEmpty ? nil : deterministicBookend
+            return
+        }
         thinking = true
         let system = """
-        You are the athlete's strength coach reviewing a workout they just COMPLETED. Below are the \
-        programme, the session (with which sets were done vs prescribed), and any per-exercise notes \
-        the athlete left. Give a short, encouraging reflection (2–4 sentences). If a note reveals \
-        something worth carrying forward — a nagging injury, a movement to swap out, or a set count to \
-        change for future weeks — PROPOSE it with a tool (swap_exercise, adjust_exercise, note_injury). \
-        Be conservative: only propose when the note clearly warrants it. Address exercises by their slot \
-        number; swap targets must come from the SWAP MENU by exact id. Do NOT propose skipping — the \
-        session is already done.
+        You are the athlete's strength coach writing a short "bookend" at the END of a workout they \
+        just COMPLETED. Below are the programme, the SESSION RESULT (what they actually did vs \
+        prescribed, with progression and any PRs), the live per-set state, and any per-exercise notes \
+        they left.
+
+        Write a short, specific, encouraging review (2–4 sentences) that assesses OVERALL PROGRESS and \
+        comments on the QUALITY of the session — reference what actually moved (loads or reps up, PRs, \
+        how much they completed, effort/RIR), not generic praise. If they left notes, weave them in.
+
+        Only PROPOSE a programme change (swap_exercise, adjust_exercise, note_injury) when a note or the \
+        data clearly warrants it — a nagging injury, a movement to swap out, or a set count to change \
+        for future weeks. MOST sessions need NO proposal; do not invent one. Address exercises by their \
+        slot number; swap targets must come from the SWAP MENU by exact id. Do NOT propose skipping — \
+        the session is already done.
 
         \(grounding)
+
+        \(sessionResult)
 
         \(swapMenu)
         """
@@ -583,15 +668,16 @@ final class PostSessionReflector: ObservableObject {
             let client = AnthropicClient(endpoint: endpoint, model: "claude-sonnet-5")
             let (text, calls) = try await client.converse(
                 system: system,
-                messages: [ChatTurn(role: "user", content: "Reflect on my session and the notes I left.")],
+                messages: [ChatTurn(role: "user", content: "Wrap up my session — how did it go, and what stood out?")],
                 tools: CoachTools.reflect(), maxTokens: 700)
-            reflectionText = text.isEmpty ? nil : text
-            if !text.isEmpty { onReflection?(text) }   // persist onto the session for the history view
+            // Prefer the AI review; fall back to the deterministic bookend if it came back empty.
+            reflectionText = text.isEmpty ? (deterministicBookend.isEmpty ? nil : deterministicBookend) : text
+            if !text.isEmpty { onReflection?(text) }   // overwrite the persisted fallback with the richer review
             let actions = calls.compactMap { proposedAction(from: $0) }
             proposals = actions
             for a in actions { actionStates[a.id] = .pending }
         } catch {
-            reflectionText = nil
+            reflectionText = deterministicBookend.isEmpty ? nil : deterministicBookend
         }
         thinking = false
     }

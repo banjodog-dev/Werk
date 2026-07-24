@@ -1,6 +1,7 @@
 import SwiftUI
 import SwiftData
 import AVFoundation
+import Charts
 #if canImport(UIKit)
 import UIKit
 #endif
@@ -20,13 +21,14 @@ struct TodayView: View {
 
     private var plan: WorkoutService.WeekPlan? { WorkoutService.weekPlan(for: programme, context: context) }
 
-    /// Assemble the post-session coach-review seed: only when notes exist and the AI is configured.
+    /// Assemble the post-session review seed. Built on EVERY completed session now (not just when
+    /// notes exist), so the recap always closes with a short "bookend" assessing progress + quality.
     /// Everything crossing to the async reflector is a Sendable string; the apply closure runs on
-    /// @MainActor with the live environment.
-    private func makeReflectionContext(for session: WorkoutSession) -> ReflectionContext? {
-        guard Features.coachLiveEdits,     // held until the coach's live-edit loop is device-tested
-              APIKeyProvider.endpoint != nil,
-              !session.exerciseNotes.isEmpty || !session.sessionNotes.isEmpty else { return nil }
+    /// @MainActor with the live environment. The deterministic bookend is rendered here from the
+    /// summary so History always shows something — even with no API key, or if the AI call fails.
+    private func makeReflectionContext(for session: WorkoutSession,
+                                       summary: WorkoutService.SessionSummary) -> ReflectionContext {
+        let displayUnits = resolvedDisplayUnits(programme.units, override: displayOverrideRaw)
         let grounding = CoachContext.describe(programme: programme, profile: profiles.first, currentSession: session)
             + "\n\n" + CoachContext.liveState(session, units: programme.units)
         let exclude = Set(session.sortedLogs.map(\.exerciseID))
@@ -37,7 +39,12 @@ struct TodayView: View {
         }
         let dayIndex = session.dayIndex
         return ReflectionContext(grounding: grounding, swapMenu: menu, namesByOrder: names,
-                                 units: programme.units, apply: { action in
+                                 units: programme.units,
+                                 // Grounding matches CoachContext.liveState above (stored units) so the
+                                 // AI prompt is single-unit; the user-facing bookend uses display units.
+                                 sessionResult: SessionBookend.grounding(summary, display: programme.units),
+                                 deterministicBookend: SessionBookend.deterministic(summary, display: displayUnits),
+                                 apply: { action in
             CoachActionDispatch.applyProgramme(action, dayIndex: dayIndex, programme: programme,
                                                profile: profiles.first, input: trainingInput, context: context)
         }, onReflection: { text in
@@ -79,9 +86,10 @@ struct TodayView: View {
                             let finished = session
                             let result = WorkoutService.complete(finished, programme: programme, context: context)
                             Task { await HealthKitManager.shared.save(session: finished) }
-                            // Build the reflection seed BEFORE clearing the session (complete() keeps
-                            // the logs, so the notes are still readable here).
-                            let reflection = makeReflectionContext(for: finished)
+                            // Build the review seed BEFORE clearing the session (complete() keeps the
+                            // logs, so notes stay readable here). Needs the summary for the progress
+                            // bookend, so it's built only when there's a result to show.
+                            let reflection = result.map { makeReflectionContext(for: finished, summary: $0) }
                             self.session = nil
                             self.selectedDayIndex = nil       // snap back to the new recommendation
                             if let result { completion = CompletionResult(summary: result, reflection: reflection) }
@@ -275,6 +283,9 @@ private struct SessionScroll: View {
     }
 
     var body: some View {
+        // ScrollViewReader so tapping the rest bar can scroll the list back to the exercise being
+        // rested for (each ExerciseCard carries an `.id(order)` anchor below).
+        ScrollViewReader { proxy in
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
                 sessionCard
@@ -321,12 +332,14 @@ private struct SessionScroll: View {
                                          case .full:
                                              continuationCue = nil   // a real rest replaces any cue
                                              timer.start(seconds: p.restSeconds, exerciseName: performedName,
+                                                         order: order,
                                                          nextSet: nextSetPreview(afterExercise: performedName))
                                          case .fixed(let seconds):
                                              // Rest-pause bursts: a short fixed rest (15s), not the full
                                              // between-sets timer and not a no-rest continuation.
                                              continuationCue = nil
                                              timer.start(seconds: seconds, exerciseName: performedName,
+                                                         order: order,
                                                          nextSet: nextSetPreview(afterExercise: performedName))
                                          case .none:
                                              // Drop / myo sets continue with no rest.
@@ -339,6 +352,7 @@ private struct SessionScroll: View {
                                          WorkoutService.convertTechnique(order: order, to: tech, in: session,
                                                                          programme: programme, context: context)
                                      })
+                        .id(order)   // scroll anchor for tap-the-rest-bar-to-return
                     }
                 }
 
@@ -381,18 +395,25 @@ private struct SessionScroll: View {
             }
         }
         .safeAreaInset(edge: .bottom) {
-            // Hide these while editing so they don't collide with the keyboard's Done bar.
-            if !keyboardUp {
-                if timer.isActive {
-                    RestTimerBar(timer: timer)
-                } else if let cue = continuationCue {
-                    ContinuationCueBar(label: cue) { continuationCue = nil }
-                        .task(id: cue) {
-                            // Auto-dismiss after a few seconds so it doesn't linger into the next set.
-                            try? await Task.sleep(for: .seconds(6))
-                            if continuationCue == cue { continuationCue = nil }
-                        }
+            // The rest timer / continuation cue only appear on set completion, which already dismisses
+            // the keyboard (toggle() resigns the first responder). The rest bar used to be gated on
+            // !keyboardUp as well, but a dropped or late keyboardWillHide could then leave the timer
+            // running with no visible bar — the intermittent "rest didn't pop up" report. So show the
+            // rest bar whenever the timer is active; only the less-urgent continuation cue stays
+            // keyboard-gated (it would otherwise collide with the number pad's Done bar).
+            if timer.isActive {
+                RestTimerBar(timer: timer) {
+                    // Tap the bar to jump the list back to the exercise you're resting for.
+                    guard let order = timer.exerciseOrder else { return }
+                    withAnimation(.easeInOut(duration: 0.3)) { proxy.scrollTo(order, anchor: .top) }
                 }
+            } else if let cue = continuationCue, !keyboardUp {
+                ContinuationCueBar(label: cue) { continuationCue = nil }
+                    .task(id: cue) {
+                        // Auto-dismiss after a few seconds so it doesn't linger into the next set.
+                        try? await Task.sleep(for: .seconds(6))
+                        if continuationCue == cue { continuationCue = nil }
+                    }
             }
         }
         #if canImport(UIKit)
@@ -443,6 +464,7 @@ private struct SessionScroll: View {
                                               profile: profiles.first, input: trainingInput, context: context)
             }
         }
+        }   // ScrollViewReader
     }
 
     /// Persistent "ask your coach" button, floating over the workout. Lifts above the rest/cue bar
@@ -668,11 +690,18 @@ private struct ExerciseCard: View {
     var onConvertTechnique: (SpecialSet) -> Void = { _ in }
 
     @State private var showNotes = false
-    @State private var showSessionNote = false
     @State private var showHowTo = false
+    @State private var showHistory = false
 
     private var displayName: String {
         logs.first(where: { !$0.isWarmup })?.exerciseName ?? prescription.exerciseName
+    }
+
+    /// The exercise actually being performed (its id survives a this-session swap, where the logs'
+    /// exerciseID differs from the still-original prescription) — the key the history sheet queries by,
+    /// matching the "Last:" caption and the pre-fetched history map.
+    private var performedExerciseID: String {
+        logs.first(where: { !$0.isWarmup })?.exerciseID ?? prescription.exerciseID
     }
 
     /// The prescription summary line under the exercise name — sets × reps (or a hold-time range for
@@ -731,16 +760,18 @@ private struct ExerciseCard: View {
                     Label("How to perform", systemImage: "play.circle")
                 }
             }
+            // Informational: full past-performance + what it takes to PR.
+            Button { showHistory = true } label: {
+                Label("Exercise history", systemImage: "chart.xyaxis.line")
+            }
             Button(action: onSwap) {
                 Label("Swap exercise", systemImage: "arrow.left.arrow.right")
             }
+            // One "Notes" entry holding BOTH the persistent setup reminder and the this-session
+            // "how did it go" note — one clearly-titled sheet instead of two near-identical menu
+            // items that users kept confusing.
             Button { showNotes = true } label: {
-                Label(prescription.setupNotes.isEmpty ? "Add exercise notes" : "Edit exercise notes",
-                      systemImage: "note.text")
-            }
-            Button { showSessionNote = true } label: {
-                Label(sessionNote.wrappedValue.isEmpty ? "How did it go?" : "Edit session note",
-                      systemImage: "text.bubble")
+                Label("Notes", systemImage: "note.text")
             }
             Menu {
                 Picker("Rest between sets", selection: restBinding) {
@@ -776,9 +807,14 @@ private struct ExerciseCard: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .sheet(isPresented: $showNotes) { ExerciseNotesSheet(prescription: prescription) }
-        .sheet(isPresented: $showSessionNote) { SessionNoteSheet(exerciseName: displayName, note: sessionNote) }
+        .sheet(isPresented: $showNotes) {
+            ExerciseNotesSheet(exerciseName: displayName, prescription: prescription, sessionNote: sessionNote)
+        }
         .sheet(isPresented: $showHowTo) { ExerciseHowToSheet(exerciseID: prescription.exerciseID, name: displayName) }
+        .sheet(isPresented: $showHistory) {
+            ExerciseHistorySheet(exerciseID: performedExerciseID, name: displayName,
+                                 prescription: prescription, units: units, displayUnits: displayUnits)
+        }
     }
 
     /// Writes straight onto the prescription (the reusable template), so an adjusted rest carries
@@ -867,7 +903,7 @@ private struct ExerciseCard: View {
                     // The lifter's own setup memo (seat height, grip…) — the whole point is seeing
                     // it at the machine, so it lives on the card, not buried in the menu.
                     if !prescription.setupNotes.isEmpty {
-                        Label(prescription.setupNotes, systemImage: "note.text")
+                        Label(prescription.setupNotes, systemImage: "wrench.and.screwdriver")
                             .font(.caption2).foregroundStyle(Theme.rir)
                             .lineLimit(2)
                     }
@@ -925,62 +961,35 @@ private struct ExerciseCard: View {
     }
 }
 
-/// Editor for the per-exercise setup memo — the "seat height 4, narrow grip" machine-settings
-/// note that's otherwise re-discovered by trial and error every session.
+/// One sheet for BOTH per-exercise notes, clearly separated so they stop being confused for each
+/// other. Two titled fields:
+///  • "Setup reminder" — a persistent memo (seat height, grip) that shows on the card every session.
+///  • "How this session went" — a one-off note for TODAY that the post-workout coach review reads.
+/// Previously these were two near-identical menu items ("exercise notes" vs "how did it go?"), each
+/// opening an indistinguishable single-field sheet.
 private struct ExerciseNotesSheet: View {
-    @Bindable var prescription: ExercisePrescription
-    @Environment(\.dismiss) private var dismiss
-    @FocusState private var focused: Bool
-
-    var body: some View {
-        NavigationStack {
-            VStack(alignment: .leading, spacing: 10) {
-                TextField("e.g. seat height 4, narrow grip", text: $prescription.setupNotes, axis: .vertical)
-                    .lineLimit(3...8)
-                    .focused($focused)
-                    .padding(12)
-                    .background(Theme.card, in: RoundedRectangle(cornerRadius: 12))
-                    .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.cardStroke))
-                Text("Shown on the exercise card — machine settings, grip, anything you'd otherwise forget.")
-                    .font(.caption).foregroundStyle(Theme.secondaryText)
-                Spacer()
-            }
-            .padding(20)
-            .background(Theme.background)
-            .navigationTitle(prescription.exerciseName)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) { Button("Done") { dismiss() }.bold() }
-            }
-        }
-        .presentationDetents([.height(280)])
-        .preferredColorScheme(.dark)
-        .onAppear { focused = true }
-    }
-}
-
-/// Editor for the per-exercise SESSION note — a "how did it go" memo (e.g. "elbow twinged on the
-/// last 2 sets") that the post-workout coach review reads back.
-private struct SessionNoteSheet: View {
     let exerciseName: String
-    @Binding var note: String
+    @Bindable var prescription: ExercisePrescription
+    @Binding var sessionNote: String
     @Environment(\.dismiss) private var dismiss
-    @FocusState private var focused: Bool
+    @FocusState private var focused: Field?
+    private enum Field { case setup, session }
 
     var body: some View {
         NavigationStack {
-            VStack(alignment: .leading, spacing: 10) {
-                TextField("e.g. elbow twinged on the last 2 sets", text: $note, axis: .vertical)
-                    .lineLimit(3...8)
-                    .focused($focused)
-                    .padding(12)
-                    .background(Theme.card, in: RoundedRectangle(cornerRadius: 12))
-                    .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.cardStroke))
-                Text("Shared with your coach for the post-workout review.")
-                    .font(.caption).foregroundStyle(Theme.secondaryText)
-                Spacer()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 24) {
+                    field(title: "Setup reminder",
+                          subtitle: "Saved for this exercise — machine settings, grip, anything you'd otherwise forget. Shows on the card every session.",
+                          placeholder: "e.g. seat height 4, narrow grip",
+                          text: $prescription.setupNotes, which: .setup, icon: "wrench.and.screwdriver")
+                    field(title: "How this session went",
+                          subtitle: "A note for today only — shared with your coach for the post-workout review.",
+                          placeholder: "e.g. elbow twinged on the last 2 sets",
+                          text: $sessionNote, which: .session, icon: "text.bubble")
+                }
+                .padding(20)
             }
-            .padding(20)
             .background(Theme.background)
             .navigationTitle(exerciseName)
             .navigationBarTitleDisplayMode(.inline)
@@ -988,9 +997,24 @@ private struct SessionNoteSheet: View {
                 ToolbarItem(placement: .topBarTrailing) { Button("Done") { dismiss() }.bold() }
             }
         }
-        .presentationDetents([.height(280)])
+        .presentationDetents([.medium, .large])
         .preferredColorScheme(.dark)
-        .onAppear { focused = true }
+    }
+
+    @ViewBuilder private func field(title: String, subtitle: String, placeholder: String,
+                                    text: Binding<String>, which: Field, icon: String) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label(title, systemImage: icon)
+                .font(.subheadline.weight(.semibold)).foregroundStyle(.white)
+            TextField(placeholder, text: text, axis: .vertical)
+                .lineLimit(3...8)
+                .focused($focused, equals: which)
+                .padding(12)
+                .background(Theme.card, in: RoundedRectangle(cornerRadius: 12))
+                .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.cardStroke))
+            Text(subtitle)
+                .font(.caption).foregroundStyle(Theme.secondaryText)
+        }
     }
 }
 
@@ -1406,6 +1430,168 @@ private struct ExerciseHowToSheet: View {
     }
 }
 
+/// All-time history for one exercise, opened from the card menu. Shows the lifetime PR baseline and
+/// what it takes to beat it (backed out through the load mode at the current rep target), an est-1RM
+/// trend, and every past session's sets. All loads run through the same display-unit / plate-rounding
+/// path as the card rows. Loaded once when the sheet opens — off the workout scroll path.
+private struct ExerciseHistorySheet: View {
+    let exerciseID: String
+    let name: String
+    let prescription: ExercisePrescription
+    let units: Units
+    let displayUnits: Units
+    @Environment(\.modelContext) private var context
+    @Environment(\.dismiss) private var dismiss
+    @State private var history: WorkoutService.ExerciseFullHistory?
+    @State private var bodyweight: Double = 80
+
+    /// A logged load, formatted like the card rows (per-hand for dumbbells, plate-rounded).
+    private func fmt(_ load: Double) -> String {
+        Format.load(load, units: units, display: displayUnits,
+                    increment: prescription.loadIncrement, mode: prescription.loadMode)
+    }
+    /// An estimated 1RM — a derived figure, so formatted WITHOUT plate rounding.
+    private func fmtE1RM(_ load: Double) -> String {
+        Format.load(load, units: units, display: displayUnits)
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    if let history {
+                        if history.isEmpty {
+                            ContentUnavailableView("No history yet", systemImage: "chart.xyaxis.line")
+                                .frame(maxWidth: .infinity, minHeight: 220)
+                        } else {
+                            prBanner(history)
+                            if !history.isDuration { trendChart(history) }
+                            pastSessions(history)
+                        }
+                    } else {
+                        ProgressView().tint(Theme.accent).frame(maxWidth: .infinity, minHeight: 220)
+                    }
+                }
+                .padding(20)
+            }
+            .background(Theme.background)
+            .navigationTitle(name)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) { Button("Done") { dismiss() }.bold() }
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .preferredColorScheme(.dark)
+        .task {
+            bodyweight = (try? context.fetch(FetchDescriptor<TrainingProfile>()))?.first?.bodyweight ?? 80
+            history = WorkoutService.exerciseFullHistory(exerciseID: exerciseID, targetUnit: units, context: context)
+        }
+    }
+
+    @ViewBuilder private func prBanner(_ h: WorkoutService.ExerciseFullHistory) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Label("Personal best", systemImage: "trophy.fill")
+                .font(.subheadline.weight(.semibold)).foregroundStyle(Theme.accentGradient)
+            if h.isDuration {
+                if h.bestHoldSeconds > 0 {
+                    Text("Longest hold: \(Format.hold(h.bestHoldSeconds))\(h.bestHoldLoad > 0 ? " · \(fmt(h.bestHoldLoad))" : "")")
+                        .font(.title3.weight(.semibold)).foregroundStyle(.white)
+                } else {
+                    Text("No completed holds yet.").font(.callout).foregroundStyle(Theme.secondaryText)
+                }
+            } else if h.bestE1RM > 0 {
+                Text("Est. 1RM \(fmtE1RM(h.bestE1RM))")
+                    .font(.title3.weight(.semibold)).foregroundStyle(.white)
+                if h.recordReps > 0 {
+                    Text("from \(fmt(h.recordLoad)) × \(h.recordReps)\(h.recordDate.map { " · \(SessionScroll.relativeDay($0))" } ?? "")")
+                        .font(.caption).foregroundStyle(Theme.secondaryText)
+                }
+                if let target = WorkoutService.loadToBeat(e1RM: h.bestE1RM, reps: prescription.currentRepTarget,
+                                                          prescription: prescription, bodyweight: bodyweight) {
+                    Label("To beat it: \(fmt(target)) × \(prescription.currentRepTarget)", systemImage: "target")
+                        .font(.subheadline.weight(.medium)).foregroundStyle(Theme.accent)
+                        .padding(.top, 4)
+                }
+            } else {
+                Text("Log a few sets to set a baseline.").font(.callout).foregroundStyle(Theme.secondaryText)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(16)
+        .werkCard()
+    }
+
+    @ViewBuilder private func trendChart(_ h: WorkoutService.ExerciseFullHistory) -> some View {
+        let conv = UnitConvert(stored: units, display: displayUnits)
+        let points = h.sessions.filter { $0.bestE1RM > 0 }
+            .map { (date: $0.date, e1rm: conv.toDisplay($0.bestE1RM)) }
+            .sorted { $0.date < $1.date }
+        if points.count >= 2 {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Est. 1RM over time").font(.caption).tracking(1.5).foregroundStyle(Theme.secondaryText)
+                Chart(points, id: \.date) { p in
+                    LineMark(x: .value("Date", p.date), y: .value("e1RM", p.e1rm))
+                        .foregroundStyle(Theme.accentGradient)
+                    PointMark(x: .value("Date", p.date), y: .value("e1RM", p.e1rm))
+                        .foregroundStyle(Theme.accentGradient)
+                }
+                .frame(height: 150)
+                .chartYAxisLabel("est. 1RM (\(displayUnits.display.lowercased()))")
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(16)
+            .werkCard()
+        }
+    }
+
+    @ViewBuilder private func pastSessions(_ h: WorkoutService.ExerciseFullHistory) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("History · \(h.sessions.count) session\(h.sessions.count == 1 ? "" : "s")")
+                .font(.caption).tracking(1.5).foregroundStyle(Theme.secondaryText)
+            ForEach(Array(h.sessions.enumerated()), id: \.offset) { index, s in
+                if index > 0 { Rectangle().fill(Theme.cardStroke).frame(height: 1) }
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Text(SessionScroll.relativeDay(s.date))
+                            .font(.subheadline.weight(.medium)).foregroundStyle(.white)
+                        if s.holdsPR { PRBadge() }
+                        if s.isTravel {
+                            Label("Travel", systemImage: "airplane").font(.caption2).foregroundStyle(Theme.rir)
+                                .labelStyle(.titleAndIcon)
+                        }
+                        Spacer()
+                        if s.bestE1RM > 0 {
+                            Text("e1RM \(fmtE1RM(s.bestE1RM))")
+                                .font(.caption2.monospaced()).foregroundStyle(Theme.secondaryText)
+                        }
+                    }
+                    Text(setsLine(s)).font(.caption.monospaced()).foregroundStyle(.white)
+                }
+                .padding(.vertical, 2)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(16)
+        .werkCard()
+    }
+
+    private func setsLine(_ s: WorkoutService.ExerciseFullHistory.Session) -> String {
+        guard !s.sets.isEmpty else { return "—" }
+        let drops = s.drops > 0 ? " · +\(s.drops) drop\(s.drops == 1 ? "" : "s")" : ""
+        if s.isHold {   // key off THIS session's metric, not the current prescription's
+            let holds = s.sets.map { Format.hold($0.reps) }.joined(separator: ", ")
+            let load = s.sets[0].load > 0 ? "\(fmt(s.sets[0].load)) · " : ""
+            return "\(load)\(holds)\(drops)"
+        }
+        let sameLoad = Set(s.sets.map(\.load)).count == 1
+        let body = sameLoad
+            ? "\(fmt(s.sets[0].load)) × " + s.sets.map { "\($0.reps)" }.joined(separator: ", ")
+            : s.sets.map { "\(fmt($0.load))×\($0.reps)" }.joined(separator: ", ")
+        return "\(body)\(drops)"
+    }
+}
+
 #if canImport(UIKit)
 /// A muted, seamlessly-looping video view backed by `AVPlayerLooper` (no gap/flash at the loop
 /// boundary). The imported clips carry no audio track at all (`-an` in import-exercise-media.sh) and
@@ -1445,19 +1631,29 @@ private struct LoopingVideoView: View {
 }
 #endif
 
-/// Bottom rest-timer bar with progress, ±15s and skip.
+/// Bottom rest-timer bar with progress, ±15s and skip. Tapping the header (not the buttons) scrolls
+/// the exercise list back to the lift being rested for.
 private struct RestTimerBar: View {
     let timer: RestTimer
+    /// Fired when the header row is tapped — scrolls the list back to this rest's exercise.
+    var onTap: () -> Void = {}
 
     var body: some View {
         VStack(spacing: 8) {
-            HStack {
-                Image(systemName: "timer").foregroundStyle(Theme.accentGradient)
-                Text("Rest · \(timer.exerciseName)").font(.subheadline).lineLimit(1).foregroundStyle(.white)
-                Spacer()
-                Text(timer.label).font(.title3.monospacedDigit().bold()).foregroundStyle(Theme.accentGradient)
+            // Header is its own tap target (a plain Button) so the ±15s/Skip buttons below keep their
+            // own actions; the chevron hints the row jumps you back to the exercise.
+            Button(action: onTap) {
+                HStack(spacing: 6) {
+                    Image(systemName: "timer").foregroundStyle(Theme.accentGradient)
+                    Text("Rest · \(timer.exerciseName)").font(.subheadline).lineLimit(1).foregroundStyle(.white)
+                    Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).foregroundStyle(Theme.secondaryText)
+                    Spacer()
+                    Text(timer.label).font(.title3.monospacedDigit().bold()).foregroundStyle(Theme.accentGradient)
+                }
+                .contentShape(Rectangle())
             }
-            ProgressView(value: timer.progress).tint(Theme.accent)
+            .buttonStyle(.plain)
+            ProgressView(value: timer.remainingFraction).tint(Theme.accent)
             HStack {
                 Button("−15s") { timer.add(-15) }
                 Spacer()
@@ -1532,6 +1728,11 @@ struct ReflectionContext {
     let swapMenu: String
     let namesByOrder: [Int: String]
     let units: Units
+    /// Rendered progress block appended to the AI grounding so the review can assess real progress.
+    let sessionResult: String
+    /// Offline / fallback bookend rendered deterministically from the summary — persisted immediately
+    /// and shown verbatim when the AI is unavailable or the call errors.
+    let deterministicBookend: String
     let apply: @MainActor (ProposedAction) -> String
     /// Persist the finished review text onto the session so history can show it. Runs on the main
     /// actor the moment the reflection resolves — before the recap sheet can be dismissed.
@@ -1666,18 +1867,19 @@ private struct PostSessionReflectionCard: View {
     init(reflection: ReflectionContext) {
         _reflector = StateObject(wrappedValue: PostSessionReflector(
             grounding: reflection.grounding, swapMenu: reflection.swapMenu,
-            namesByOrder: reflection.namesByOrder, units: reflection.units, apply: reflection.apply,
-            onReflection: reflection.onReflection))
+            namesByOrder: reflection.namesByOrder, units: reflection.units,
+            sessionResult: reflection.sessionResult, deterministicBookend: reflection.deterministicBookend,
+            apply: reflection.apply, onReflection: reflection.onReflection))
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Label("Coach review", systemImage: "sparkles")
+            Label("Session review", systemImage: "sparkles")
                 .font(.subheadline.weight(.semibold)).foregroundStyle(Theme.accentGradient)
             if reflector.thinking {
                 HStack(spacing: 8) {
                     ProgressView().tint(Theme.accent)
-                    Text("Reflecting on your notes…").font(.caption).foregroundStyle(Theme.secondaryText)
+                    Text("Reviewing your session…").font(.caption).foregroundStyle(Theme.secondaryText)
                 }
             }
             if let text = reflector.reflectionText {

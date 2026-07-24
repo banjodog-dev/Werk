@@ -1329,6 +1329,126 @@ enum WorkoutService {
         }
     }
 
+    /// Full, ALL-TIME history for one exercise (across every programme) plus the lifetime PR baseline
+    /// — drives the exercise-history sheet opened from the card menu. Unlike `exerciseHistories`
+    /// (per-programme, latest session only) this keeps every session and drops the programmeID filter,
+    /// so the "best ever" it reports is a true lifetime record. One fetch of all completed sessions;
+    /// called once when the sheet opens (never on the scroll path).
+    struct ExerciseFullHistory: Sendable {
+        struct Session: Sendable {
+            let date: Date
+            let week: Int
+            let isTravel: Bool
+            let isHold: Bool                      // this session logged timed holds (seconds, not reps)
+            let sets: [ExerciseHistory.PastSet]   // completed counting sets, in performed order
+            let drops: Int                        // completed drop sub-sets, summarised as "+N drops"
+            let bestE1RM: Double                  // best e1RM this session (0 for a timed hold)
+            let holdsPR: Bool                     // this session holds the all-time record (e1RM or hold)
+        }
+        let sessions: [Session]        // newest first
+        let bestE1RM: Double           // best e1RM across all history (0 ⇒ none, or a timed hold)
+        let recordLoad: Double         // displayed load of the record set
+        let recordReps: Int
+        let recordDate: Date?
+        let isDuration: Bool           // timed hold — no e1RM PR; use the hold fields instead
+        let bestHoldSeconds: Int
+        let bestHoldLoad: Double
+        var isEmpty: Bool { sessions.isEmpty }
+    }
+
+    /// All loads/e1RMs are normalised to `targetUnit` (the unit the sheet renders in). Sessions can
+    /// belong to programmes stored in DIFFERENT units — a later programme converted to lb leaves an
+    /// earlier kg programme's sessions untouched — so each session's numbers are converted from its
+    /// own programme's stored unit before they're compared or listed.
+    static func exerciseFullHistory(exerciseID: String, targetUnit: Units,
+                                    context: ModelContext) -> ExerciseFullHistory {
+        let sessions = (try? context.fetch(FetchDescriptor<WorkoutSession>(
+            predicate: #Predicate { $0.isComplete }))) ?? []
+        var unitByProgramme: [String: Units] = [:]
+        for p in (try? context.fetch(FetchDescriptor<Programme>())) ?? [] { unitByProgramme[p.uuid] = p.units }
+
+        var rows: [ExerciseFullHistory.Session] = []
+        var bestE1RM = 0.0
+        var record: (load: Double, reps: Int, date: Date)?
+        var isDuration = false
+        var bestHoldSeconds = 0
+        var bestHoldLoad = 0.0
+        var holdRecordDate: Date?
+
+        for s in sessions {
+            let logs = s.sortedLogs.filter { !$0.isWarmup && $0.completed && $0.exerciseID == exerciseID }
+            // Counting sets vs drop sub-sets — same carve-out as exerciseHistories (travel counts).
+            let counting = logs.filter { $0.countsForProgression || s.isTravel }
+            guard !counting.isEmpty else { continue }
+            // Convert this session's numbers from its own programme's unit into the render unit. e1RM
+            // and loads are load-like, so they scale linearly; hold seconds are NOT converted.
+            let conv = UnitConvert(stored: unitByProgramme[s.programmeID] ?? targetUnit, display: targetUnit)
+            let sessionIsHold = counting.contains { $0.metric == .duration }
+
+            var sessionBest = 0.0
+            for log in logs {
+                let e = conv.toDisplay(log.e1RM)
+                if e > sessionBest { sessionBest = e }
+                if e > bestE1RM { bestE1RM = e; record = (conv.toDisplay(log.actualLoad), log.actualReps, s.date) }
+                if log.metric == .duration {
+                    isDuration = true
+                    if log.actualReps > bestHoldSeconds {   // actualReps carries seconds for a hold
+                        bestHoldSeconds = log.actualReps
+                        bestHoldLoad = conv.toDisplay(log.actualLoad)
+                        holdRecordDate = s.date
+                    }
+                }
+            }
+            rows.append(.init(date: s.date, week: s.week, isTravel: s.isTravel, isHold: sessionIsHold,
+                              sets: counting.map { .init(load: conv.toDisplay($0.actualLoad),
+                                                         reps: $0.actualReps, rir: $0.rir) },
+                              drops: logs.count - counting.count, bestE1RM: sessionBest, holdsPR: false))
+        }
+        rows.sort { $0.date > $1.date }   // newest first
+        // Flag the record-holding session so the list can badge it — by e1RM for loaded lifts, by the
+        // longest hold for timed ones (which always have e1RM 0, so the e1RM rule never fires there).
+        let flagged = rows.map { row -> ExerciseFullHistory.Session in
+            let holds: Bool
+            if bestE1RM > 0 {
+                holds = row.bestE1RM >= bestE1RM - 0.0001
+            } else {
+                holds = bestHoldSeconds > 0 && row.date == holdRecordDate
+            }
+            guard holds else { return row }
+            return .init(date: row.date, week: row.week, isTravel: row.isTravel, isHold: row.isHold,
+                         sets: row.sets, drops: row.drops, bestE1RM: row.bestE1RM, holdsPR: true)
+        }
+        return ExerciseFullHistory(sessions: flagged, bestE1RM: bestE1RM,
+                                   recordLoad: record?.load ?? 0, recordReps: record?.reps ?? 0,
+                                   recordDate: record?.date, isDuration: isDuration,
+                                   bestHoldSeconds: bestHoldSeconds, bestHoldLoad: bestHoldLoad)
+    }
+
+    /// The displayed load that, for `reps` clean reps at RIR 0, would MORE THAN match `e1RM` — i.e. the
+    /// number to hit to set a new PR at that rep target. Backed out through the prescription's load mode
+    /// (so weighted / assisted / per-hand-dumbbell lifts read correctly). A PR must STRICTLY beat the
+    /// baseline, so the tie-load is rounded toward "harder" (UP for total/added, DOWN for assisted's
+    /// assistance) to the next loadable step — hitting the shown number then clears the record rather
+    /// than tying it. nil when there's no usable baseline, for pure-bodyweight movements, or timed holds.
+    static func loadToBeat(e1RM: Double, reps: Int, prescription p: ExercisePrescription,
+                           bodyweight: Double) -> Double? {
+        guard e1RM > 0, reps > 0, p.metric == .reps, p.loadMode != .bodyweight else { return nil }
+        let effective = Estimators.loadFor(e1RM: e1RM, reps: reps)
+        guard effective > 0 else { return nil }
+        let combined = p.loadMode.displayed(forEffective: effective, bodyweight: bodyweight, factor: p.bodyweightFactor)
+        let inc = p.loadIncrement > 0 ? p.loadIncrement : Units.kg.smallIncrement
+        let raw = combined / Double(max(1, p.unitCount))
+        switch p.loadMode {
+        case .added, .total:
+            let target = (raw / inc).rounded(.up) * inc          // ceil: more weight = harder
+            return p.loadMode == .added && target < inc ? nil : max(inc, target)
+        case .assisted:
+            return max(0, (raw / inc).rounded(.down) * inc)      // floor: less assistance = harder (0 ⇒ none)
+        case .bodyweight:
+            return nil
+        }
+    }
+
     /// Whether a just-completed set is a personal record: its e1RM strictly beats BOTH the best
     /// historical e1RM for the exercise AND every set already completed for it this session.
     /// `bestHistoricalE1RM == 0` (no history) never flags — a first-ever session would otherwise

@@ -21,6 +21,9 @@ final class RestTimer {
     private(set) var total: Int = 0
     private(set) var isActive = false
     private(set) var exerciseName = ""
+    /// The exercise slot (`SetLog.order`) this rest belongs to, so tapping the in-app bar can scroll
+    /// the list back to the exercise being rested for. nil for the DEBUG auto-rest seed.
+    private(set) var exerciseOrder: Int?
 
     @ObservationIgnored private var endDate: Date?
     @ObservationIgnored private var ticker: Timer?
@@ -61,9 +64,10 @@ final class RestTimer {
         intentObservers.forEach { NotificationCenter.default.removeObserver($0) }
     }
 
-    func start(seconds: Int, exerciseName: String, nextSet: String? = nil) {
+    func start(seconds: Int, exerciseName: String, order: Int? = nil, nextSet: String? = nil) {
         guard seconds > 0 else { return }
         self.exerciseName = exerciseName
+        self.exerciseOrder = order
         self.nextSet = nextSet
         total = seconds
         let end = Date().addingTimeInterval(TimeInterval(seconds))
@@ -94,10 +98,24 @@ final class RestTimer {
     /// Reconcile with the Live Activity after the app returns to the foreground — the user may have
     /// hit ±15s or Skip on the lock screen while we were backgrounded (and the ticker was paused).
     func resync() {
-        guard isActive else { return }
+        guard isActive, let localEnd = endDate else { return }
         guard let state = RestActivityController.liveState() else {
-            // The activity was skipped/ended from the lock screen — stop quietly.
-            finish(playAlert: false)
+            // No Live Activity to reconcile against — but that is NOT evidence the rest was ended.
+            // The activity is absent whenever Live Activities are disabled for the app (one is never
+            // created — see the guard in RestActivityController.start), and briefly whenever the
+            // fire-and-forget create Task hasn't landed yet. The old code called finish() here, so any
+            // incidental foreground blip during a rest (glancing a notification banner, half-opening
+            // Control Centre, a quick lock/unlock) silently killed a still-running rest — chime and
+            // all — for anyone with Live Activities off. Trust our own clock instead: finish only if
+            // the rest genuinely elapsed while we were away; otherwise keep counting. A deliberate
+            // lock-screen Skip is handled deterministically by the `.werkRestSkippedFromActivity`
+            // observer in init, never inferred from a missing activity.
+            if localEnd <= Date() {
+                finish(playAlert: false)
+            } else {
+                RestChime.begin()   // revive the background audio for the remainder if iOS tore it down
+                tick()
+            }
             return
         }
         if state.endDate <= Date() {
@@ -174,9 +192,14 @@ final class RestTimer {
         }
     }
 
-    var progress: Double {
+    /// Fraction of the rest still to go (1 at the start, 0 at the end). The in-app bar binds to this
+    /// so it DRAINS as the rest runs out — the same motion as the lock-screen Live Activity's
+    /// `ProgressView(timerInterval:countsDown: true)`, and in step with the m:ss label counting down.
+    /// (Previously this returned the ELAPSED fraction, so the in-app bar filled while the widget's
+    /// drained — the two surfaces moved in opposite directions.)
+    var remainingFraction: Double {
         guard total > 0 else { return 0 }
-        return 1 - Double(remaining) / Double(total)
+        return Double(remaining) / Double(total)
     }
 
     var label: String {
