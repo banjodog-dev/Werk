@@ -396,18 +396,18 @@ private struct SessionScroll: View {
         }
         .safeAreaInset(edge: .bottom) {
             // The rest timer / continuation cue only appear on set completion, which already dismisses
-            // the keyboard (toggle() resigns the first responder). The rest bar used to be gated on
-            // !keyboardUp as well, but a dropped or late keyboardWillHide could then leave the timer
-            // running with no visible bar — the intermittent "rest didn't pop up" report. So show the
-            // rest bar whenever the timer is active; only the less-urgent continuation cue stays
-            // keyboard-gated (it would otherwise collide with the number pad's Done bar).
+            // the keyboard (toggle() resigns the first responder). Both used to be gated on !keyboardUp,
+            // but a dropped or late keyboardWillHide could leave `keyboardUp` stuck true, hiding a cue
+            // while the timer was genuinely running — the confirmed report was "the in-app rest bar
+            // didn't appear, but the completion notification still fired". So neither depends on the
+            // keyboard flag now; each only shows in response to a set the user just ticked.
             if timer.isActive {
                 RestTimerBar(timer: timer) {
                     // Tap the bar to jump the list back to the exercise you're resting for.
                     guard let order = timer.exerciseOrder else { return }
                     withAnimation(.easeInOut(duration: 0.3)) { proxy.scrollTo(order, anchor: .top) }
                 }
-            } else if let cue = continuationCue, !keyboardUp {
+            } else if let cue = continuationCue {
                 ContinuationCueBar(label: cue) { continuationCue = nil }
                     .task(id: cue) {
                         // Auto-dismiss after a few seconds so it doesn't linger into the next set.
