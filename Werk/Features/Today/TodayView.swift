@@ -1815,6 +1815,15 @@ private struct SessionPreviewCard: View {
     /// The AI "what's on deck" line + its loading state, owned and fetched once by the parent.
     let aiLine: String?
     let aiLoading: Bool
+    @State private var glow = false
+
+    /// A green→teal→blue sweep for the "this is the AI/commentary module" border — cohesive with the
+    /// accent but distinct from the plain hairline cards below.
+    private static let aiBorder = LinearGradient(
+        colors: [Color(red: 0.55, green: 0.95, blue: 0.60),
+                 Color(red: 0.30, green: 0.85, blue: 0.82),
+                 Color(red: 0.42, green: 0.70, blue: 1.00)],
+        startPoint: .topLeading, endPoint: .bottomTrailing)
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -1861,8 +1870,15 @@ private struct SessionPreviewCard: View {
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .werkCard()
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: 16))
+        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Self.aiBorder, lineWidth: 1.5))
+        // A slow breathing glow so the AI/commentary module reads as "alive" and separates itself
+        // from the plain-hairline exercise cards below.
+        .shadow(color: Color(red: 0.35, green: 0.85, blue: 0.72).opacity(glow ? 0.5 : 0.18),
+                radius: glow ? 16 : 8)
+        .animation(.easeInOut(duration: 2.4).repeatForever(autoreverses: true), value: glow)
         .animation(.easeInOut(duration: 0.3), value: aiLine)
+        .onAppear { glow = true }
     }
 
     private var movingUpText: String {

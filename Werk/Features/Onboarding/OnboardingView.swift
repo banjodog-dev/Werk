@@ -44,10 +44,6 @@ struct OnboardingQuestionnaire: View {
     private let stepCount = Step.allCases.count
 
     var body: some View {
-        // Fill top-down explicitly rather than relying on a ZStack centering the content — as a
-        // `.sheet` (the Settings preview) the content was sizing to itself and floating in the lower
-        // half; forcing the frame + expanding the pager anchors the header to the top in both the
-        // full-screen (RootView) and sheet (Settings) presentations.
         VStack(spacing: 0) {
             header
             TabView(selection: $step) {
@@ -60,13 +56,13 @@ struct OnboardingQuestionnaire: View {
                 designStep.tag(Step.design.rawValue)
             }
             .tabViewStyle(.page(indexDisplayMode: .never))
-            .frame(maxHeight: .infinity)
             .animation(.easeInOut, value: step)
             navBar
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Theme.background.ignoresSafeArea())
         .preferredColorScheme(.dark)
+        .presentationDetents([.large])   // full-height when shown as the Settings-preview sheet
         .onChange(of: step) { previewBlueprint = nil }   // don't show a preview that no longer matches edited answers
     }
 
@@ -84,7 +80,10 @@ struct OnboardingQuestionnaire: View {
                 Spacer()
                 Text("WERK").font(.serif(20, .semibold)).tracking(3).foregroundStyle(.white)
                 Spacer()
-                if mode == .preview { Color.clear.frame(width: 18) }
+                // Balance the X button so WERK stays centred. MUST fix the height — a Color with only
+                // its width set is greedy VERTICALLY and would stretch the whole header to fill the
+                // screen (which pushed the questionnaire into the lower half in preview mode).
+                if mode == .preview { Color.clear.frame(width: 18, height: 18) }
             }
             HStack(spacing: 6) {
                 ForEach(0..<stepCount, id: \.self) { i in
