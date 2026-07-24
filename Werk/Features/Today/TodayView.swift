@@ -476,7 +476,10 @@ private struct SessionScroll: View {
         .confirmationDialog(unfinishedWorkingSets > 0 ? "Finish with unfinished sets?" : "Complete this workout?",
                             isPresented: $showCompleteConfirm, titleVisibility: .visible) {
             Button(unfinishedWorkingSets > 0 ? "Complete anyway" : "Complete workout",
-                   role: unfinishedWorkingSets > 0 ? .destructive : nil) { onComplete() }
+                   role: unfinishedWorkingSets > 0 ? .destructive : nil) {
+                timer.skip()   // finishing the workout ends any rest still running (no chime, clears the Live Activity)
+                onComplete()
+            }
             Button("Keep going", role: .cancel) {}
         } message: {
             if unfinishedWorkingSets > 0 {
@@ -494,9 +497,15 @@ private struct SessionScroll: View {
             // keyboard flag now; each only shows in response to a set the user just ticked.
             if timer.isActive {
                 RestTimerBar(timer: timer) {
-                    // Tap the bar to jump the list back to the exercise you're resting for.
+                    // Tap the bar to jump the list back to the exercise you're resting for. An
+                    // ANIMATED scrollTo is ignored while the list is still decelerating from a flick;
+                    // an un-animated one interrupts the momentum and lands immediately. Fire it now to
+                    // stop the glide, then animate on the next runloop so an at-rest tap still eases.
                     guard let order = timer.exerciseOrder else { return }
-                    withAnimation(.easeInOut(duration: 0.3)) { proxy.scrollTo(order, anchor: .top) }
+                    proxy.scrollTo(order, anchor: .top)
+                    DispatchQueue.main.async {
+                        withAnimation(.easeInOut(duration: 0.3)) { proxy.scrollTo(order, anchor: .top) }
+                    }
                 }
             } else if let cue = continuationCue {
                 ContinuationCueBar(label: cue) { continuationCue = nil }
@@ -988,6 +997,13 @@ private struct ExerciseCard: View {
     /// swapped card's preview target matches its log-derived title rather than the stale prescription.
     private var performedTarget: SetLog? { logs.first(where: { !$0.isWarmup }) }
 
+    /// A no-rest continuation sub-set (reduced drop / rest-pause burst / myo set) — grouped flush with
+    /// its working set: no divider above it, and it keeps its Drop/R-P/Myo label rather than "Set".
+    private func isClusterSub(_ log: SetLog) -> Bool {
+        !log.isWarmup && !log.countsForProgression
+            && (log.specialSet == .dropSet || log.specialSet == .restPause || log.specialSet == .myoReps)
+    }
+
     private var targetText: String {
         let load0 = performedTarget?.actualLoad ?? prescription.currentLoad
         let mode = performedTarget?.loadMode ?? prescription.loadMode
@@ -1081,7 +1097,10 @@ private struct ExerciseCard: View {
                     SetColumns.header(timed: prescription.metric == .duration)
                     Keyline().padding(.bottom, 2)
                     ForEach(Array(logs.enumerated()), id: \.element.id) { index, log in
-                        if index > 0 { Rectangle().fill(Theme.cardStroke).frame(height: 1) }
+                        // No divider above a no-rest continuation (reduced drop / rest-pause burst /
+                        // myo set) — it renders flush with the working set it belongs to, so a cluster
+                        // reads as one grouped row rather than separate lines.
+                        if index > 0 && !isClusterSub(log) { Rectangle().fill(Theme.cardStroke).frame(height: 1) }
                         SetRow(log: log, units: units, displayUnits: displayUnits,
                                loadIncrement: prescription.loadIncrement, isActive: isActive,
                                onCompletedWorkingSet: {
@@ -1519,10 +1538,11 @@ private struct SetRow: View {
         case .backoff: return "Back"
         // The top of a drop cluster is performed at full working load — it's really the last
         // working set (you strip weight off it), so label it "Set". Only the reduced-load rows
-        // below it (countsForProgression == false) are true drops.
+        // below it (countsForProgression == false) are true drops. Rest-pause mirrors this: the
+        // anchor is the real working set ("Set"); only the short bursts below it are "R-P".
         case .dropSet: return log.countsForProgression ? "Set" : "Drop"
-        case .myoReps: return "Myo"
-        case .restPause: return "R-P"
+        case .myoReps: return log.countsForProgression ? "Set" : "Myo"
+        case .restPause: return log.countsForProgression ? "Set" : "R-P"
         case .amrapFinisher: return "AMRAP"
         case .none: return "Set"
         }
