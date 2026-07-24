@@ -234,6 +234,11 @@ private struct SessionScroll: View {
     /// Per-exercise "last time" sets + best-ever e1RM, loaded ONCE per session (see `.task` below)
     /// and handed to each card — never fetched inside card/row bodies, which would wreck scrolling.
     @State private var history: [String: WorkoutService.ExerciseHistory] = [:]
+    // Pre-start AI "what's on deck" line, owned by the parent so it fetches once per session AFTER
+    // history loads (so the grounding can cite last loads / PRs) and survives tab-switch task restarts.
+    @State private var onDeckLine: String?
+    @State private var onDeckLoading = false
+    @State private var onDeckFetchedFor: PersistentIdentifier?
 
     /// What the lifter moves to after this rest, formatted for the lock-screen Live Activity
     /// ("82.5 kg × 8", prefixed with the exercise name when the rest crosses into a new movement).
@@ -266,6 +271,87 @@ private struct SessionScroll: View {
     }
     private var pos: BlockPosition { Periodization.position(week: session.week, accumulationWeeks: programme.accumulationWeeks) }
     private var orders: [Int] { Array(Set(session.sortedLogs.map(\.order))).sorted() }
+
+    /// Athlete bodyweight in the programme's stored unit (matches the loads/e1RM math).
+    private var previewBodyweight: Double { profiles.first?.bodyweight ?? 80 }
+
+    /// The exercise actually performed in a slot — a this-session swap rewrites the logs but leaves the
+    /// prescription on the old movement, so history/target keys must follow the log (as the live path does).
+    private func performedExerciseID(order: Int) -> String {
+        session.sortedLogs.first { $0.order == order && !$0.isWarmup }?.exerciseID
+            ?? prescriptionsByOrder[order]?.exerciseID ?? ""
+    }
+
+    /// Rules-based pre-workout preview: block phase, what's moving up, a PR in reach, and the session's
+    /// shape (sets / volume / time / muscles). Computed from data already in memory; pre-start only.
+    private var preview: SessionPreview {
+        let ps = orders.compactMap { prescriptionsByOrder[$0] }.filter { !$0.oneOff }
+        let bw = previewBodyweight
+        var movingUp: [String] = []
+        var totalSets = 0
+        var volume = 0.0
+        var muscles: [Muscle] = []
+        var bestPR: (name: String, text: String, gap: Double)?
+        for p in ps {
+            totalSets += p.sets
+            // Effective load uses the COMBINED implement load (per-hand × unitCount), matching
+            // SetLog.effectiveLoad / e1RM — otherwise two-dumbbell lifts read half-scale, halving the
+            // volume stat and pushing the PR gate permanently out of reach.
+            let combined = p.currentLoad * Double(max(1, p.unitCount))
+            if p.metric == .reps {
+                let mid = Double(p.repMin + p.repMax) / 2
+                let eff = p.loadMode.effectiveLoad(displayed: combined, bodyweight: bw, factor: p.bodyweightFactor)
+                volume += Double(p.sets) * mid * eff
+            }
+            if !muscles.contains(p.primaryMuscle) { muscles.append(p.primaryMuscle) }
+            // Keyed by the PERFORMED exercise id (a this-session swap rewrites the logs, not the
+            // prescription) so the stats match the cards.
+            let h = history[performedExerciseID(order: p.order)]
+            if let lastTop = h?.lastSets.map(\.load).max() {
+                let lastReps = h?.lastSets.map(\.reps).max() ?? 0
+                let heavier = p.currentLoad > lastTop + 0.01
+                let sameLoadMoreReps = abs(p.currentLoad - lastTop) < 0.01 && p.currentRepTarget > lastReps
+                if heavier || sameLoadMoreReps { movingUp.append(p.exerciseName) }   // same rule as the card arrow
+            }
+            if let best = h?.bestE1RM, best > 0, p.metric == .reps {
+                let eff = p.loadMode.effectiveLoad(displayed: combined, bodyweight: bw, factor: p.bodyweightFactor)
+                let gap = Estimators.e1RM(load: eff, reps: p.currentRepTarget, rir: 0) / best
+                if gap >= 0.98,
+                   let toBeat = WorkoutService.loadToBeat(e1RM: best, reps: p.currentRepTarget, prescription: p, bodyweight: bw) {
+                    let text = "\(Format.load(toBeat, units: programme.units, display: displayUnits, increment: p.loadIncrement, mode: p.loadMode)) × \(p.currentRepTarget)"
+                    if bestPR == nil || gap > bestPR!.gap { bestPR = (p.exerciseName, text, gap) }
+                }
+            }
+        }
+        let rir = Format.rir(Periodization.targetRIR(at: pos))
+        let phase = pos.isDeload
+            ? "Deload week — lighter loads, bank some recovery"
+            : "Build week \(pos.accumulationWeek ?? 1) of \(pos.accumulationWeeksInBlock) · target \(rir)"
+        let volDisp = UnitConvert(stored: programme.units, display: displayUnits).toDisplay(volume)
+        let volText = volDisp >= 1000 ? String(format: "%.1fk", volDisp / 1000) : String(format: "%.0f", volDisp)
+        let estMin = ps.reduce(0) { $0 + $1.sets * ($1.restSeconds + 40) } / 60
+        return SessionPreview(phaseLine: phase, isDeload: pos.isDeload, movingUp: movingUp,
+                              prInReach: bestPR.map { "\($0.name): \($0.text)" },
+                              totalSets: totalSets, volumeText: volText,
+                              volumeUnit: displayUnits.display.lowercased(),
+                              estMinutes: max(1, estMin), muscles: muscles.map(\.display))
+    }
+
+    /// Compact grounding for the AI "what's on deck" line — today's day, phase, and each lift's
+    /// last→today. Kept small so the call is cheap.
+    private var previewGrounding: String {
+        let p = preview
+        var lines = ["TODAY: \(session.dayName). \(p.phaseLine)."]
+        for pr in orders.compactMap({ prescriptionsByOrder[$0] }).filter({ !$0.oneOff }).prefix(8) {
+            let target = Format.load(pr.currentLoad, units: programme.units, display: displayUnits,
+                                     increment: pr.loadIncrement, mode: pr.loadMode)
+            let last = history[performedExerciseID(order: pr.order)]?.lastSets.map(\.load).max()
+                .map { "last \(Format.load($0, units: programme.units, display: displayUnits, increment: pr.loadIncrement, mode: pr.loadMode))" } ?? "no history"
+            lines.append("- \(pr.exerciseName): today \(target) × \(pr.currentRepTarget), \(last)")
+        }
+        if let pr = p.prInReach { lines.append("PR in reach — \(pr).") }
+        return lines.joined(separator: "\n")
+    }
     /// Working sets (warm-ups excluded) the lifter hasn't ticked — drives the "finish anyway?" warning.
     private var unfinishedWorkingSets: Int {
         session.sortedLogs.filter { !$0.isWarmup && !$0.completed }.count
@@ -303,6 +389,11 @@ private struct SessionScroll: View {
                           systemImage: "scalemass")
                         .font(.caption).foregroundStyle(Theme.accent)
                         .padding(.horizontal, 4)
+                }
+
+                // Pre-start: an enticing commentary + stat preview above the (tick-mark-free) cards.
+                if session.startedAt == nil {
+                    SessionPreviewCard(preview: preview, aiLine: onDeckLine, aiLoading: onDeckLoading)
                 }
 
                 ForEach(orders, id: \.self) { order in
@@ -428,6 +519,14 @@ private struct SessionScroll: View {
         // stale mid-workout.
         .task(id: session.persistentModelID) {
             history = WorkoutService.exerciseHistories(for: programme, context: context)
+            // Now that history is loaded, generate the pre-start hype line once per session. The
+            // fetchedFor guard means a tab switch (which re-runs this task) never re-issues the call.
+            if session.startedAt == nil, onDeckFetchedFor != session.persistentModelID {
+                onDeckFetchedFor = session.persistentModelID
+                onDeckLoading = true
+                onDeckLine = await SessionPreviewCoach.onDeck(grounding: previewGrounding)
+                onDeckLoading = false
+            }
         }
         #if DEBUG
         .onAppear {
@@ -882,6 +981,64 @@ private struct ExerciseCard: View {
         }
     }
 
+    /// Today's prescribed target for the pre-start preview — load × rep-range · N sets (or a hold-time
+    /// range for a timed exercise). No warm-ups, no tick marks; the "Last:" line above supplies the
+    /// before, this supplies the after.
+    /// The performed working set this session — reads the log (which a this-session swap rewrites), so a
+    /// swapped card's preview target matches its log-derived title rather than the stale prescription.
+    private var performedTarget: SetLog? { logs.first(where: { !$0.isWarmup }) }
+
+    private var targetText: String {
+        let load0 = performedTarget?.actualLoad ?? prescription.currentLoad
+        let mode = performedTarget?.loadMode ?? prescription.loadMode
+        let metric = performedTarget?.metric ?? prescription.metric
+        let load = Format.load(load0, units: units, display: displayUnits,
+                               increment: prescription.loadIncrement, mode: mode)
+        if metric == .duration {
+            let range = "\(Format.hold(prescription.repMin))–\(Format.hold(prescription.repMax))"
+            let l = load0 > 0 && mode != .bodyweight ? "\(load) · " : ""
+            return "\(l)\(range) hold · \(prescription.sets) sets"
+        }
+        let reps = prescription.repMin == prescription.repMax
+            ? "\(prescription.repMin)" : "\(prescription.repMin)–\(prescription.repMax)"
+        let loadStr = mode == .bodyweight ? "BW" : load
+        return "\(loadStr) × \(reps) · \(prescription.sets) sets"
+    }
+
+    /// Whether today asks for more than last time (heavier, or same load for more reps) — drives the
+    /// green "moving up" arrow on the preview.
+    private var targetProgressed: Bool {
+        let target = performedTarget?.actualLoad ?? prescription.currentLoad
+        guard let history, let lastTop = history.lastSets.map(\.load).max() else { return false }
+        if target > lastTop + 0.01 { return true }
+        if abs(target - lastTop) < 0.01, let lastReps = history.lastSets.map(\.reps).max() {
+            return prescription.currentRepTarget > lastReps
+        }
+        return false
+    }
+
+    private var previewBody: some View {
+        HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 5) {
+                    Text("Today").font(.caption2.bold()).tracking(1.5).foregroundStyle(Theme.secondaryText)
+                    if targetProgressed {
+                        Image(systemName: "arrow.up.right").font(.caption2.weight(.bold)).foregroundStyle(Theme.accent)
+                    }
+                }
+                Text(targetText)
+                    .font(.title3.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(targetProgressed ? AnyShapeStyle(Theme.accentGradient) : AnyShapeStyle(.white))
+            }
+            Spacer()
+            Text(prescription.primaryMuscle.display)
+                .font(.caption2).foregroundStyle(Theme.secondaryText)
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .werkCard()
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .top) {
@@ -918,26 +1075,31 @@ private struct ExerciseCard: View {
                 Spacer()
             }
 
-            VStack(spacing: 0) {
-                SetColumns.header(timed: prescription.metric == .duration)
-                Keyline().padding(.bottom, 2)
-                ForEach(Array(logs.enumerated()), id: \.element.id) { index, log in
-                    if index > 0 { Rectangle().fill(Theme.cardStroke).frame(height: 1) }
-                    SetRow(log: log, units: units, displayUnits: displayUnits,
-                           loadIncrement: prescription.loadIncrement, isActive: isActive,
-                           onCompletedWorkingSet: {
-                               stampPR(log)   // before the row's haptic fires — PR replaces it
-                               onSetCompleted(restCue(after: log))
-                               if let cue = continuationAfter(log) { onContinuationNext(cue) }
-                           },
-                           onUncompleted: onSetUncompleted,
-                           onLoadEdited: { propagateLoad(from: log) },
-                           onRepsEdited: { propagateReps(from: log) })
+            if isActive {
+                // Live workout: the tickable set table.
+                VStack(spacing: 0) {
+                    SetColumns.header(timed: prescription.metric == .duration)
+                    Keyline().padding(.bottom, 2)
+                    ForEach(Array(logs.enumerated()), id: \.element.id) { index, log in
+                        if index > 0 { Rectangle().fill(Theme.cardStroke).frame(height: 1) }
+                        SetRow(log: log, units: units, displayUnits: displayUnits,
+                               loadIncrement: prescription.loadIncrement, isActive: isActive,
+                               onCompletedWorkingSet: {
+                                   stampPR(log)   // before the row's haptic fires — PR replaces it
+                                   onSetCompleted(restCue(after: log))
+                                   if let cue = continuationAfter(log) { onContinuationNext(cue) }
+                               },
+                               onUncompleted: onSetUncompleted,
+                               onLoadEdited: { propagateLoad(from: log) },
+                               onRepsEdited: { propagateReps(from: log) })
+                    }
                 }
+                .padding(14)
+                .werkCard()
+            } else {
+                // Pre-start: an enticing preview of today's target — no tick marks, no fields.
+                previewBody
             }
-            .padding(14)
-            .werkCard()
-            .opacity(isActive ? 1 : 0.55)
         }
     }
 
@@ -1630,6 +1792,93 @@ private struct LoopingVideoView: View {
     var body: some View { Color.black }   // non-UIKit fallback (unused on iOS)
 }
 #endif
+
+// MARK: - Pre-start preview
+
+/// Rules-based pre-workout preview model (computed in SessionScroll from in-memory data).
+private struct SessionPreview {
+    let phaseLine: String
+    let isDeload: Bool
+    let movingUp: [String]
+    let prInReach: String?
+    let totalSets: Int
+    let volumeText: String
+    let volumeUnit: String
+    let estMinutes: Int
+    let muscles: [String]
+}
+
+/// The enticing pre-start commentary shown above the (tick-mark-free) preview cards: block phase,
+/// what's moving up, a PR in reach, an AI "what's on deck" line, and a stat strip.
+private struct SessionPreviewCard: View {
+    let preview: SessionPreview
+    /// The AI "what's on deck" line + its loading state, owned and fetched once by the parent.
+    let aiLine: String?
+    let aiLoading: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 8) {
+                Label(preview.phaseLine, systemImage: preview.isDeload ? "leaf" : "flame")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(preview.isDeload ? AnyShapeStyle(Theme.rir) : AnyShapeStyle(Theme.accentGradient))
+                if !preview.movingUp.isEmpty {
+                    Label(movingUpText, systemImage: "arrow.up.right")
+                        .font(.caption).foregroundStyle(Theme.accent)
+                }
+                if let pr = preview.prInReach {
+                    Label("PR in reach — \(pr)", systemImage: "trophy")
+                        .font(.caption.weight(.medium)).foregroundStyle(Theme.accentGradient)
+                }
+            }
+
+            if aiLoading {
+                HStack(spacing: 8) {
+                    ProgressView().tint(Theme.accent)
+                    Text("Sizing up today…").font(.caption).foregroundStyle(Theme.secondaryText)
+                }
+            } else if let aiLine {
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: "sparkles").font(.caption).foregroundStyle(Theme.accentGradient)
+                    Text(aiLine).font(.callout).foregroundStyle(.white)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .transition(.opacity)
+            }
+
+            Rectangle().fill(Theme.cardStroke).frame(height: 1)
+
+            HStack(spacing: 14) {
+                stat("\(preview.totalSets)", "sets")
+                stat(preview.volumeText, preview.volumeUnit)
+                stat("~\(preview.estMinutes)", "min")
+                stat("\(preview.muscles.count)", preview.muscles.count == 1 ? "muscle" : "muscles")
+            }
+            if !preview.muscles.isEmpty {
+                Text(preview.muscles.prefix(4).joined(separator: " · ") + (preview.muscles.count > 4 ? " · …" : ""))
+                    .font(.caption2).foregroundStyle(Theme.secondaryText)
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .werkCard()
+        .animation(.easeInOut(duration: 0.3), value: aiLine)
+    }
+
+    private var movingUpText: String {
+        preview.movingUp.count <= 2
+            ? "\(preview.movingUp.joined(separator: " & ")) moving up today"
+            : "\(preview.movingUp.count) lifts moving up today"
+    }
+
+    private func stat(_ value: String, _ label: String) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(value).font(.title3.weight(.semibold).monospacedDigit()).foregroundStyle(.white)
+            Text(label).font(.caption2).foregroundStyle(Theme.secondaryText)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
 
 /// Bottom rest-timer bar with progress, ±15s and skip. Tapping the header (not the buttons) scrolls
 /// the exercise list back to the lift being rested for.

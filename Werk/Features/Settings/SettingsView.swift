@@ -23,6 +23,7 @@ struct SettingsView: View {
     @State private var showRestoreConfirm = false
     @State private var backupNote: String?
     @State private var showEditProgramme = false
+    @State private var showDesignPreview = false
 
     var body: some View {
         WerkScreen(title: "Settings") {
@@ -184,9 +185,13 @@ struct SettingsView: View {
                 Text(regenNote).font(.footnote).foregroundStyle(Theme.accent)
             }
             Button("Edit programme") { showEditProgramme = true }
+            Button("Preview a new design") { showDesignPreview = true }
+            Text("Runs the onboarding questionnaire and shows the split it would design — read-only. Never changes your current programme.")
+                .font(.caption2).foregroundStyle(Theme.secondaryText)
             Button("Start a new programme", role: .destructive) { showDeleteConfirm = true }
         }
         .sheet(isPresented: $showEditProgramme) { EditProgrammeView(programme: programme) }
+        .sheet(isPresented: $showDesignPreview) { OnboardingQuestionnaire(mode: .preview) }
     }
 
     private var aboutSection: some View {

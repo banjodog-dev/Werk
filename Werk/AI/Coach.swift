@@ -593,6 +593,34 @@ enum SessionBookend {
     }
 }
 
+/// One punchy pre-workout hype line for the Today preview, grounded in today's plan. A cheap
+/// Sonnet call; returns nil when there's no API key / offline (the preview's rules-based lines stand
+/// on their own). Cached per session by the caller so it fires once per pre-start preview.
+enum SessionPreviewCoach {
+    static func onDeck(grounding: String) async -> String? {
+        guard let endpoint = APIKeyProvider.endpoint else { return nil }
+        let system = """
+        You are the athlete's strength coach hyping them up RIGHT BEFORE a workout. Given today's plan \
+        below, write ONE short, punchy, specific sentence (max ~20 words) about what's exciting today — \
+        name a concrete lift / target / PR when there is one. Second person ("you"). No emoji, no \
+        preamble, no surrounding quotes — just the sentence.
+
+        \(grounding)
+        """
+        do {
+            let client = AnthropicClient(endpoint: endpoint, model: "claude-sonnet-5")
+            let text = try await client.reply(
+                system: system,
+                messages: [ChatTurn(role: "user", content: "What's on deck today?")],
+                maxTokens: 80)
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : trimmed
+        } catch {
+            return nil
+        }
+    }
+}
+
 /// Post-session review ("bookend"): on completing ANY workout, assess overall progress + quality and,
 /// only when a note or the data clearly warrants it, propose PROGRAMME/injury changes (never touching
 /// the finished session). Shares the tool core with the live coach; every proposal is confirm-gated.
