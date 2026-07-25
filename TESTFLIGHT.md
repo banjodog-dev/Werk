@@ -37,6 +37,28 @@ Required on the first external submission — fill these in ASC:
 
 ## 4. "What to Test" (per-build notes — optional but recommended)
 
+**Build 38 (1.0) — type-your-own is readable again, set counts are yours to change, and the app asks before keeping changes:**
+
+> Three things, all follow-ons from build 37.
+>
+> - **You can see what you type again (the obvious one):** Today → **Add exercise** → type a name.
+>   In build 37 the box looked empty while you typed — the text was there, just invisible. Same bug
+>   was on the API-key box in Settings. Both fixed.
+> - **Add or drop sets on any exercise, mid-workout:** tap an exercise's name → **Sets**. Works on
+>   anything, including a plank you typed in yourself. It only changes today — your programme keeps
+>   its own set count. It won't let you go below sets you've already ticked off.
+> - **When you finish, it asks whether to keep what you changed.** Do 4 sets where the plan said 3,
+>   or add a plank, and the summary at the end offers "keep 4 from now on?" / "add it every week?".
+>   Tap it and your programme updates from next session; ignore it and nothing changes. Today's
+>   workout is saved either way.
+> - **Worth checking it does NOT nag:** finish a workout exactly as prescribed and you should see
+>   no "Keep this?" box at all. It should only appear when you genuinely did something different.
+> - **Also worth checking:** if you run out of time and leave sets unticked, it should NOT offer to
+>   cut that exercise permanently — that's meant to be treated as a short session, not a decision.
+>
+> Nothing changed about how the muscle map counts your work, so your colours should look the same
+> as they did on build 37.
+
 **Build 37 (1.0) — added and swapped exercises now count towards your muscle map:**
 
 > If you added an exercise yourself — a plank, say — it was doing nothing to your muscle map. The
