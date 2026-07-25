@@ -1154,6 +1154,18 @@ enum WorkoutService {
         session.sortedLogs.filter { $0.order == order && !$0.isWarmup && !isContinuation($0) }
     }
 
+    /// How many sets the athlete counts on a slot right now — what the card's set-count control
+    /// displays, and the same definition `setSetCount` targets.
+    static func workingSetCount(forOrder order: Int, in session: WorkoutSession) -> Int {
+        primaryWorkingSets(forOrder: order, in: session).count
+    }
+
+    /// The fewest sets a slot can be reduced to: already-logged work is never discarded, so the
+    /// floor is however many working sets are already ticked (minimum 1).
+    static func minimumSetCount(forOrder order: Int, in session: WorkoutSession) -> Int {
+        max(1, primaryWorkingSets(forOrder: order, in: session).filter(\.completed).count)
+    }
+
     /// Reassign contiguous `setIndex` (0,1,2,…) over one slot's rows in their current sorted order.
     /// `setIndex` is slot-local and safe to renumber; `order` is the join key to the prescription and
     /// must NEVER be renumbered.

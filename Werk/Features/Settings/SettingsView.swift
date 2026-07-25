@@ -118,7 +118,9 @@ struct SettingsView: View {
     /// no-config states.
     private var keyEntryField: some View {
         VStack(alignment: .leading, spacing: 8) {
-            SecureField("sk-ant-…", text: $apiKey).textFieldStyle(.roundedBorder).foregroundStyle(.black)
+            // White, not black — same dark-field/black-text invisibility as the add-exercise field.
+            SecureField("sk-ant-…", text: $apiKey)
+                .textFieldStyle(.roundedBorder).foregroundStyle(.white).tint(Theme.accent)
             Button("Save key") {
                 let trimmed = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !trimmed.isEmpty else { return }

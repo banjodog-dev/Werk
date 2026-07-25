@@ -47,8 +47,14 @@ struct AddExerciseView: View {
                     }
 
                     CardSection(title: "Or add your own") {
+                        // White, not black: the app is dark-only, so a `.roundedBorder` field draws a
+                        // DARK background and black text was invisible as you typed it.
                         TextField("Exercise name", text: $customName)
-                            .textFieldStyle(.roundedBorder).foregroundStyle(.black)
+                            .textFieldStyle(.roundedBorder)
+                            .foregroundStyle(.white)
+                            .tint(Theme.accent)
+                            .autocorrectionDisabled()
+                            .textInputAutocapitalization(.words)
                         Button {
                             addCustom()
                         } label: {

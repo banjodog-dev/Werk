@@ -19,6 +19,52 @@ final class CoachMutationTests: XCTestCase {
         return ModelContext(container)
     }
 
+    /// Adding a set to a TIMED hold must keep it timed. `cloneStraightSet` used to drop `metricRaw`,
+    /// which silently turned an added plank row into a reps set — and `SetLog.e1RM` is gated on
+    /// `.reps`, so the row then produced a bogus estimated 1RM and could be stamped as a PR.
+    /// This is also the path the card's new "Sets" control uses, so it must hold for custom holds.
+    func testAddingASetToATimedHoldKeepsItTimed() throws {
+        let context = try makeContext()
+        let (programme, session) = try startedSession(context)
+
+        // Add a plank as a one-off, exactly as the Add-exercise sheet does.
+        let plank = try XCTUnwrap(ExerciseCatalog.shared.named("plank"))
+        XCTAssertEqual(plank.metric, .duration)
+        WorkoutService.addOneOff(plank, role: .isolation, to: session, programme: programme,
+                                 input: input, context: context)
+
+        let order = try XCTUnwrap(session.sortedLogs.first { $0.exerciseID == plank.id }?.order)
+        let before = WorkoutService.workingSetCount(forOrder: order, in: session)
+        XCTAssertGreaterThan(before, 0)
+
+        let after = WorkoutService.setSetCount(order: order, to: before + 1, in: session,
+                                               programme: programme, context: context)
+        XCTAssertEqual(after, before + 1)
+
+        let rows = session.sortedLogs.filter { $0.order == order && !$0.isWarmup }
+        for row in rows {
+            XCTAssertEqual(row.metric, .duration, "an added hold row must stay timed")
+            XCTAssertEqual(row.e1RM, 0, "a timed hold must never produce an e1RM")
+            XCTAssertEqual(row.primaryMuscle, .abs, "muscle attribution must carry to cloned rows")
+        }
+    }
+
+    /// The set count must never drop below work already logged.
+    func testSetCountFloorIsTheAlreadyLoggedSets() throws {
+        let context = try makeContext()
+        let (programme, session) = try startedSession(context)
+        let order = try XCTUnwrap(firstPlainLoadedOrder(session))
+
+        let working = session.workingSets(forOrder: order).sorted { $0.setIndex < $1.setIndex }
+        working[0].completed = true
+        working[1].completed = true
+
+        XCTAssertEqual(WorkoutService.minimumSetCount(forOrder: order, in: session), 2)
+        let after = WorkoutService.setSetCount(order: order, to: 1, in: session,
+                                               programme: programme, context: context)
+        XCTAssertGreaterThanOrEqual(after, 2, "completed sets are never discarded")
+    }
+
     private let input = TrainingInput(
         goal: .hypertrophy, experience: .intermediate, daysPerWeek: 4, sessionMinutes: 60,
         units: .kg, bodyweight: 80, equipment: [.barbell, .dumbbell, .machine, .cable, .pullupBar],

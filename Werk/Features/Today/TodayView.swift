@@ -484,7 +484,13 @@ private struct SessionScroll: View {
                                      onConvertTechnique: { tech in
                                          WorkoutService.convertTechnique(order: order, to: tech, in: session,
                                                                          programme: programme, context: context)
-                                     })
+                                     },
+                                     onSetCountChange: { count in
+                                         _ = WorkoutService.setSetCount(order: order, to: count, in: session,
+                                                                        programme: programme, context: context)
+                                     },
+                                     workingSetCount: WorkoutService.workingSetCount(forOrder: order, in: session),
+                                     minimumSetCount: WorkoutService.minimumSetCount(forOrder: order, in: session))
                         .id(order)   // scroll anchor for tap-the-rest-bar-to-return
                     }
                 }
@@ -858,6 +864,11 @@ private struct ExerciseCard: View {
     /// Change this exercise's intensity technique (straight / drop set / rest-pause) — per-exercise,
     /// applied to the prescription and today's not-yet-worked rows.
     var onConvertTechnique: (SpecialSet) -> Void = { _ in }
+    /// Add or remove working sets on this exercise, for today only.
+    var onSetCountChange: (Int) -> Void = { _ in }
+    /// This slot's current working-set count, and the floor it can't go below (already-logged sets).
+    var workingSetCount: Int = 0
+    var minimumSetCount: Int = 1
 
     @State private var showNotes = false
     @State private var showHowTo = false
@@ -943,6 +954,17 @@ private struct ExerciseCard: View {
             Button { showNotes = true } label: {
                 Label("Notes", systemImage: "note.text")
             }
+            // Add or drop sets on the day. Applies to TODAY only (the template keeps its own set
+            // count) — an extra set because you feel good shouldn't silently re-prescribe the lift.
+            // Works for a typed-in custom exercise exactly like any other, since it operates on the
+            // session's rows rather than on catalog data.
+            Menu {
+                Picker("Sets", selection: setCountBinding) {
+                    ForEach(setCountChoices, id: \.self) { Text("\($0) sets").tag($0) }
+                }
+            } label: {
+                Label("Sets: \(workingSetCount)", systemImage: "square.stack.3d.up")
+            }
             Menu {
                 Picker("Rest between sets", selection: restBinding) {
                     ForEach(restChoices, id: \.self) { Text("\($0) s").tag($0) }
@@ -1009,6 +1031,17 @@ private struct ExerciseCard: View {
     /// the Picker needs the selection present or it shows nothing checked.
     private var restChoices: [Int] {
         Array(Set([45, 60, 90, 120, 150, 180, 240] + [prescription.restSeconds])).sorted()
+    }
+
+    /// Selecting a count routes through `onSetCountChange`, which adds or removes today's rows.
+    private var setCountBinding: Binding<Int> {
+        Binding(get: { workingSetCount }, set: { onSetCountChange($0) })
+    }
+
+    /// Offer 1–8 sets, floored at the number already logged (those rows can't be discarded) and
+    /// always including the current value so the Picker has something to check.
+    private var setCountChoices: [Int] {
+        Array(Set(Array(max(1, minimumSetCount)...8) + [workingSetCount])).sorted()
     }
 
     /// Stamp (or clear) the PR flag, comparing against the pre-fetched best-ever e1RM and the other
