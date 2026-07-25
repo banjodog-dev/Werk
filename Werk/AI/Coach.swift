@@ -292,9 +292,15 @@ enum CoachActionDispatch {
         }
     }
 
+    /// Apply a coach action to the TEMPLATE, after a session has been completed.
+    ///
+    /// `nextIsDeload` must be supplied by the caller: this runs post-completion, so the
+    /// prescription's `sets` already holds the count `complete()` staged for the upcoming week, and
+    /// there is no session in scope here to re-derive that week from.
     @MainActor
     static func applyProgramme(_ a: ProposedAction, dayIndex: Int, programme: Programme,
-                               profile: TrainingProfile?, input: TrainingInput, context: ModelContext) -> String {
+                               profile: TrainingProfile?, input: TrainingInput,
+                               nextIsDeload: Bool, context: ModelContext) -> String {
         switch a.kind {
         case .noteInjury:
             WorkoutService.noteInjury(a.injuryText ?? "", profile: profile, context: context)
@@ -313,7 +319,18 @@ enum CoachActionDispatch {
                 return "Couldn't find that exercise."
             }
             var parts: [String] = []
-            if let sets = a.newSets { p.sets = sets; p.baseSets = sets; parts.append("\(sets) sets") }
+            if let sets = a.newSets {
+                // `baseSets` is the template's full-volume count — the engine reads it
+                // (`prescribedSets:`) and a deload restores from it, so it always takes the change.
+                p.baseSets = sets
+                // `sets` is what the NEXT session is built from, and this runs AFTER `complete()`
+                // has already staged that value — which on the last accumulation week is the
+                // deliberately HALVED deload count. Overwriting it would delete the recovery week
+                // for this lift. Leave the engine's decision alone; `baseSets` carries the change
+                // from the week after, and the deload rescales off the new base next cycle.
+                if !nextIsDeload { p.sets = sets }
+                parts.append("\(sets) sets")
+            }
             if let load = a.newLoad {
                 p.currentLoad = Estimators.round(load, to: p.loadIncrement)
                 p.blockStartLoad = p.currentLoad

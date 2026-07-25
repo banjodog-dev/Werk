@@ -159,6 +159,63 @@ final class CoachMutationTests: XCTestCase {
         XCTAssertEqual(day.sortedPrescriptions.filter { $0.exerciseID == def.id && !$0.oneOff }.count, 1)
     }
 
+    // MARK: - Coach template edits must not cancel a staged deload
+
+    private func adjustSets(_ order: Int, _ sets: Int) -> ProposedAction {
+        ProposedAction(kind: .adjust, title: "", detail: "", applyLabel: "", order: order,
+                       toExerciseID: nil, newSets: sets, newLoad: nil, injuryText: nil,
+                       scope: .futureWeeks)
+    }
+
+    /// `applyProgramme` runs AFTER `complete()`, which has already written next week's count into
+    /// `p.sets` — and when the next week is a deload that value is deliberately halved. A coach
+    /// "make it 5 sets" must update the template's `baseSets` without inflating the recovery week.
+    func testCoachSetChangeDoesNotCancelAStagedDeload() throws {
+        let context = try makeContext()
+        let programme = WorkoutService.insert(ProgrammeFactory.make(input: input), into: context)
+        // Last accumulation week: completing it stages the deload into `sets`.
+        let lastBuild = programme.accumulationWeeks
+        let session = try XCTUnwrap(WorkoutService.session(for: programme, week: lastBuild,
+                                                          dayIndex: 0, context: context))
+        WorkoutService.start(session, context: context)
+        for log in session.sortedLogs where !log.isWarmup { log.completed = true }
+        let order = try XCTUnwrap(firstPlainLoadedOrder(session))
+        WorkoutService.complete(session, programme: programme, context: context)
+
+        let p = try XCTUnwrap(WorkoutService.prescription(forOrder: order, dayIndex: 0, in: programme))
+        let staged = p.sets
+        XCTAssertTrue(Periodization.position(week: lastBuild + 1,
+                                             accumulationWeeks: programme.accumulationWeeks).isDeload,
+                      "precondition: the next week must be a deload")
+        XCTAssertLessThan(staged, p.baseSets, "precondition: complete() staged a reduced deload count")
+
+        _ = CoachActionDispatch.applyProgramme(adjustSets(order, 5), dayIndex: 0, programme: programme,
+                                               profile: nil, input: input,
+                                               nextIsDeload: true, context: context)
+
+        XCTAssertEqual(p.baseSets, 5, "the template must take the change")
+        XCTAssertEqual(p.sets, staged, "the staged deload volume must survive")
+    }
+
+    /// The ordinary case still writes through, so the change takes effect next session.
+    func testCoachSetChangeAppliesWhenNextWeekIsNotADeload() throws {
+        let context = try makeContext()
+        let programme = WorkoutService.insert(ProgrammeFactory.make(input: input), into: context)
+        let session = try XCTUnwrap(WorkoutService.session(for: programme, week: 1, dayIndex: 0, context: context))
+        WorkoutService.start(session, context: context)
+        for log in session.sortedLogs where !log.isWarmup { log.completed = true }
+        let order = try XCTUnwrap(firstPlainLoadedOrder(session))
+        WorkoutService.complete(session, programme: programme, context: context)
+
+        _ = CoachActionDispatch.applyProgramme(adjustSets(order, 5), dayIndex: 0, programme: programme,
+                                               profile: nil, input: input,
+                                               nextIsDeload: false, context: context)
+
+        let p = try XCTUnwrap(WorkoutService.prescription(forOrder: order, dayIndex: 0, in: programme))
+        XCTAssertEqual(p.sets, 5)
+        XCTAssertEqual(p.baseSets, 5)
+    }
+
     private let input = TrainingInput(
         goal: .hypertrophy, experience: .intermediate, daysPerWeek: 4, sessionMinutes: 60,
         units: .kg, bodyweight: 80, equipment: [.barbell, .dumbbell, .machine, .cable, .pullupBar],

@@ -38,6 +38,10 @@ struct TodayView: View {
             names[order] = session.sortedLogs.first { $0.order == order && !$0.isWarmup }?.exerciseName
         }
         let dayIndex = session.dayIndex
+        // The week `complete()` has just staged into every prescription's `sets` — the same
+        // expression it uses. A coach edit here must not overwrite a halved deload count.
+        let nextIsDeload = Periodization.position(week: session.week + 1,
+                                                  accumulationWeeks: programme.accumulationWeeks).isDeload
         return ReflectionContext(grounding: grounding, swapMenu: menu, namesByOrder: names,
                                  units: programme.units,
                                  // Grounding matches CoachContext.liveState above (stored units) so the
@@ -46,7 +50,8 @@ struct TodayView: View {
                                  deterministicBookend: SessionBookend.deterministic(summary, display: displayUnits),
                                  apply: { action in
             CoachActionDispatch.applyProgramme(action, dayIndex: dayIndex, programme: programme,
-                                               profile: profiles.first, input: trainingInput, context: context)
+                                               profile: profiles.first, input: trainingInput,
+                                               nextIsDeload: nextIsDeload, context: context)
         }, onReflection: { text in
             // Capture the finished session (not self.session, which is cleared on completion) and
             // persist the review so the expanded history row can show it later. The session is owned
