@@ -37,6 +37,33 @@ Required on the first external submission — fill these in ASC:
 
 ## 4. "What to Test" (per-build notes — optional but recommended)
 
+**Build 37 (1.0) — added and swapped exercises now count towards your muscle map:**
+
+> If you added an exercise yourself — a plank, say — it was doing nothing to your muscle map. The
+> map only understood movements from the built-in library, so anything you typed in was silently
+> thrown away. This build fixes that, and makes the map pay attention to how hard the set actually
+> was rather than just counting it.
+>
+> - **Add a plank and watch your abs light up (the main thing):** Today → **Add exercise** → type
+>   "plank" → add it, log a set or two, finish the session, then open **Progress → Lifts**. Your abs
+>   (and lower back) should now be coloured on the muscle map. Before this build, nothing happened at
+>   all.
+> - **Your past planks should come back too:** the app repairs old history on launch, so if you added
+>   a plank in the **last 7 days** it should already be showing on the map when you open Progress —
+>   no need to log a new one. (The map only ever shows the last 7 days.)
+> - **Swapped exercises count properly:** swap an exercise for something else — including typing a
+>   movement that isn't in the list — and the map should credit **what you actually did**, not what
+>   was originally programmed. Worth checking with a "just for this session" swap.
+> - **Longer and heavier holds count for more:** a 60-second plank counts for more than a 30-second
+>   one, and a weighted hold more than a bodyweight one. A three-set plank session should push abs
+>   into the red on the day and settle back to normal within about two days.
+> - **If it can't work out what you typed, it now asks.** Type something deliberately obscure while in
+>   aeroplane mode and you should get a **"Which muscle?"** prompt rather than a silent wrong guess.
+>   Previously an unrecognised exercise was quietly filed as chest.
+> - **Please sanity-check the rest of the map:** the way sets are counted changed under the hood. A
+>   normal set of a normal lift should count exactly as before, so your chest/back/legs colours
+>   should look unchanged from last week. Shout if anything looks off.
+
 **Build 34 (1.0 🎉) — timed holds, rest-pause, coach review in history, and a big progression/duplicate fix:**
 
 > This is the 1.0 build. A few new things plus an important data fix.
