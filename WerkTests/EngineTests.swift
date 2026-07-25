@@ -464,3 +464,238 @@ final class SetEditCascadeTests: XCTestCase {
         XCTAssertEqual(s1.actualLoad, 50)
     }
 }
+
+// MARK: - Muscle fatigue model
+
+/// The heat map's credit math. The invariant under test throughout: a credit is a number of
+/// *effective sets*, so it stays commensurate with the MEV/MAV/MRV landmarks — never tonnage.
+final class MuscleFatigueTests: XCTestCase {
+
+    private func credit(metric: SetMetric = .reps, mode: LoadMode = .total, reps: Int, rir: Double = 2,
+                        load: Double = 100, bwBase: Double = 0) -> Double {
+        MuscleFatigue.setCredit(metric: metric, loadMode: mode, reps: reps, rir: rir,
+                                effectiveLoad: load, bodyweightBaseLoad: bwBase)
+    }
+
+    /// The compatibility anchor: a normal rep set at the app's default target RIR must still be
+    /// worth exactly 1.0, or every existing user's map silently shifts on upgrade.
+    func testNormalRepSetIsStillExactlyOneSet() {
+        XCTAssertEqual(credit(reps: 8, rir: 2), 1.0, accuracy: 0.0001)
+        XCTAssertEqual(credit(reps: 3, rir: 0), 1.0, accuracy: 0.0001)
+        XCTAssertEqual(credit(reps: 15, rir: 1), 1.0, accuracy: 0.0001)
+    }
+
+    func testSetsFurtherFromFailureCountLess() {
+        XCTAssertEqual(credit(reps: 10, rir: 4), 0.8, accuracy: 0.0001)
+        XCTAssertLessThan(credit(reps: 10, rir: 6), credit(reps: 10, rir: 4))
+        // Floored — a sandbagged set is still work, and still costs recovery.
+        XCTAssertEqual(credit(reps: 10, rir: 20), 0.5, accuracy: 0.0001)
+    }
+
+    func testZeroRepsEarnsNothing() {
+        XCTAssertEqual(credit(reps: 0), 0, accuracy: 0.0001)
+    }
+
+    // MARK: Timed holds — the plank in the bug report
+
+    func testBodyweightPlankScalesWithHoldTime() {
+        // 80 kg athlete, plank factor 0.6 ⇒ 48 kg of resistance, unweighted.
+        func plank(_ seconds: Int) -> Double {
+            credit(metric: .duration, mode: .bodyweight, reps: seconds, load: 48, bwBase: 48)
+        }
+        XCTAssertEqual(plank(45), 1.0, accuracy: 0.0001)     // the reference hold == one set
+        XCTAssertEqual(plank(60), 60.0 / 45.0, accuracy: 0.0001)
+        XCTAssertLessThan(plank(30), plank(60))
+        // Clamped at both ends so neither a token hold nor a five-minute grind distorts the map.
+        XCTAssertEqual(plank(5), 0.3, accuracy: 0.0001)
+        XCTAssertEqual(plank(300), 1.5, accuracy: 0.0001)
+    }
+
+    func testAPlankEarnsRealCreditRatherThanBeingDropped() {
+        // The actual regression: a 60 s plank must produce a non-trivial abs credit.
+        let c = credit(metric: .duration, mode: .bodyweight, reps: 60, load: 48, bwBase: 48)
+        XCTAssertGreaterThan(c, 0.5)
+    }
+
+    func testWeightedHoldOutscoresBodyweightHold() {
+        let bw = credit(metric: .duration, mode: .added, reps: 60, load: 48, bwBase: 48)
+        let weighted = credit(metric: .duration, mode: .added, reps: 60, load: 68, bwBase: 48)
+        XCTAssertGreaterThan(weighted, bw)
+    }
+
+    /// Regression: `.total` holds (a loaded farmer's carry) must NOT be scored against bodyweight.
+    /// `bodyweightFactor` is an unused sentinel of 1 for `.total`, so a bodyweight-relative ratio
+    /// made credit FALL as the carried weight rose.
+    func testLoadedCarryCreditIsNeverReducedByAddingWeight() {
+        func carry(_ load: Double) -> Double {
+            credit(metric: .duration, mode: .total, reps: 45, load: load, bwBase: 80)
+        }
+        XCTAssertEqual(carry(20), carry(60), accuracy: 0.0001)
+        for load in stride(from: 0.0, through: 240.0, by: 20.0) {
+            XCTAssertGreaterThanOrEqual(carry(load + 20), carry(load),
+                                        "credit must be non-decreasing in load at \(load)")
+        }
+    }
+
+    /// A hold's RIR is stamped from the prescription and has no UI control, so it must not modulate
+    /// credit — otherwise a travel hold (target RIR 1) outscores the same hold in a normal week.
+    func testHoldCreditIgnoresPrescribedRIR() {
+        let travel = credit(metric: .duration, mode: .bodyweight, reps: 45, rir: 1, load: 48, bwBase: 48)
+        let normal = credit(metric: .duration, mode: .bodyweight, reps: 45, rir: 3, load: 48, bwBase: 48)
+        XCTAssertEqual(travel, normal, accuracy: 0.0001)
+    }
+
+    // MARK: Degenerate inputs
+
+    /// A `.bodyweight` row logged before bodyweight was snapshotted reports `effectiveLoad == 0`
+    /// for want of data. It must still count — dropping it would delete real history from the map.
+    func testPreSnapshotBodyweightRowStillCounts() {
+        XCTAssertEqual(credit(mode: .bodyweight, reps: 10, load: 0, bwBase: 0), 1.0, accuracy: 0.0001)
+    }
+
+    /// An assisted movement whose assistance cancels bodyweight genuinely moved no resistance.
+    func testFullyAssistedSetEarnsNothing() {
+        XCTAssertEqual(credit(mode: .assisted, reps: 10, load: 0, bwBase: 80), 0, accuracy: 0.0001)
+    }
+
+    func testCreditIsBounded() {
+        for metric in SetMetric.allCases {
+            for mode in LoadMode.allCases {
+                for reps in [0, 1, 8, 60, 300, 10_000] {
+                    for rir in [0.0, 2, 5, 30] {
+                        let c = MuscleFatigue.setCredit(metric: metric, loadMode: mode, reps: reps, rir: rir,
+                                                        effectiveLoad: 500, bodyweightBaseLoad: 40)
+                        XCTAssertTrue(c >= 0 && c <= MuscleFatigue.maxCredit,
+                                      "\(metric)/\(mode)/\(reps)/\(rir) produced \(c)")
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: Banding
+
+    /// Core MEV is 0 at intermediate, so any abs volume at all lands in (or above) the on-target
+    /// ramp — which is why one plank is visible. Guards the division in the sub-MEV branch too.
+    func testCoreBandsAreOrderedAndSafe() {
+        for experience in Experience.allCases {
+            for muscle in [Muscle.abs, .lowerBack] {
+                let b = MuscleFatigue.bands(for: muscle, experience: experience)
+                XCTAssertLessThanOrEqual(b.mev, b.mav)
+                XCTAssertLessThan(b.mav, b.mrv)
+                XCTAssertGreaterThan(b.mrv, 0)
+            }
+        }
+        let abs = MuscleFatigue.bands(for: .abs, experience: .intermediate)
+        XCTAssertEqual(abs.mev, 0, accuracy: 0.0001)
+        // A single 60 s plank clears the on-target floor — the user must SEE something change.
+        XCTAssertGreaterThan(60.0 / 45.0, abs.mev)
+    }
+
+    func testSharesWithinAGroupSumToOne() {
+        for group in MuscleGroup.allCases {
+            let total = Muscle.allCases.filter { $0.group == group }.map(MuscleFatigue.share).reduce(0, +)
+            XCTAssertEqual(total, 1.0, accuracy: 0.01, "\(group) shares sum to \(total)")
+        }
+    }
+
+    func testStimulusDecaysAsMusclesRecover() {
+        XCTAssertEqual(MuscleFatigue.decay(ageHours: 0, group: .core), 1.0, accuracy: 0.0001)
+        let halfLife = MuscleFatigue.recoveryHalfLifeHours(.core)
+        XCTAssertEqual(MuscleFatigue.decay(ageHours: halfLife, group: .core), 0.5, accuracy: 0.0001)
+        XCTAssertLessThan(MuscleFatigue.decay(ageHours: 96, group: .core),
+                          MuscleFatigue.decay(ageHours: 96, group: .legs))   // core recovers faster
+    }
+}
+
+// MARK: - Custom-exercise muscle attribution
+
+final class CustomExerciseAttributionTests: XCTestCase {
+    private let recommender = ExerciseRecommender()
+    private let input = TrainingInput(goal: .hypertrophy, experience: .intermediate, daysPerWeek: 4,
+                                      sessionMinutes: 60, units: .kg, bodyweight: 80, equipment: [],
+                                      injuries: "", likes: "", dislikes: "")
+
+    /// The root cause of the bug report: "plank" is a real library movement, so a typed "plank"
+    /// must resolve to it rather than minting an attribution-less `custom:plank`.
+    func testTypedCatalogNameResolvesToTheCatalogEntry() {
+        let plank = ExerciseCatalog.shared.named("plank")
+        XCTAssertEqual(plank?.id, "plank")
+        XCTAssertEqual(plank?.primaryMuscle, .abs)
+        XCTAssertEqual(plank?.metric, .duration)
+        XCTAssertTrue(plank?.secondaryMuscles.contains(.lowerBack) ?? false)
+        // Case, spacing and punctuation are all noise.
+        XCTAssertEqual(ExerciseCatalog.shared.named("  Side-Plank ")?.id, "side_plank")
+        XCTAssertEqual(ExerciseCatalog.shared.named("Farmer's Carry")?.id, "farmer_carry")
+        XCTAssertNil(ExerciseCatalog.shared.named("interpretive dance"))
+    }
+
+    func testOfflineFallbackClassifiesAHoldWithItsFullMuscleSet() {
+        let def = recommender.fallbackClassification(name: "front plank", input: input).draft
+        XCTAssertEqual(def.metric, .duration)
+        XCTAssertEqual(def.primaryMuscle, .abs)
+        XCTAssertFalse(def.secondaryMuscles.isEmpty, "a hold must carry indirect volume too")
+    }
+
+    /// Regression: a bare "hang" substring used to capture dynamic movements and mis-file them as
+    /// timed forearm holds — an attribution that is now durable, so it must not be wrong.
+    func testDynamicMovementsAreNotMisreadAsTimedHolds() {
+        for name in ["hanging leg raise", "hang clean", "farmer walk lunges"] {
+            let def = recommender.fallbackClassification(name: name, input: input).draft
+            XCTAssertNotEqual(def.metric, .duration, "\(name) is not a static hold")
+        }
+    }
+
+    func testOfflineFallbackInheritsMusclesFromANearCatalogMatch() {
+        // Previously any unrecognised name became a CHEST dumbbell accessory.
+        let def = recommender.fallbackClassification(name: "goblet squat variation", input: input).draft
+        XCTAssertEqual(def.primaryMuscle.group, .legs)
+    }
+
+    func testCarryIsLoadedNotBodyweight() {
+        let def = recommender.fallbackClassification(name: "suitcase carry", input: input).draft
+        XCTAssertEqual(def.metric, .duration)
+        XCTAssertEqual(def.loadMode, .total)
+        XCTAssertGreaterThan(def.loadIncrementKg, 0, "a carry's weight must be loggable")
+    }
+
+    /// An unrecognisable name must NOT be silently attributed. The old code called it chest, and
+    /// with the snapshot in place that guess would be painted on the athlete's body map forever.
+    func testUnrecognisedNameAsksTheAthleteInsteadOfGuessing() {
+        switch recommender.fallbackClassification(name: "zercher thruster complex", input: input) {
+        case .needsMuscle:
+            break   // expected
+        case .classified(let def):
+            XCTFail("silently attributed an unknown movement to \(def.primaryMuscle)")
+        }
+    }
+
+    /// A name we DO recognise must never nag the athlete.
+    func testRecognisedNamesDoNotAskTheAthlete() {
+        for name in ["front plank", "suitcase carry", "goblet squat variation"] {
+            if case .needsMuscle = recommender.fallbackClassification(name: name, input: input) {
+                XCTFail("\(name) should have been classified without asking")
+            }
+        }
+    }
+
+    func testChosenMuscleIsAppliedToTheDraft() {
+        guard case .needsMuscle(let draft) =
+                recommender.fallbackClassification(name: "zercher thruster complex", input: input) else {
+            return XCTFail("expected to be asked for a muscle")
+        }
+        let final = recommender.applying(primaryMuscle: .glutes, to: draft)
+        XCTAssertEqual(final.primaryMuscle, .glutes)
+        XCTAssertTrue(final.secondaryMuscles.isEmpty)
+        XCTAssertEqual(final.name, draft.name)          // the rest of the scheme is preserved
+        XCTAssertEqual(final.loadIncrementKg, draft.loadIncrementKg)
+        XCTAssertEqual(final.metric, draft.metric)
+    }
+
+    func testMuscleListRoundTrips() {
+        let muscles: [Muscle] = [.abs, .lowerBack, .glutes]
+        XCTAssertEqual(Muscle.decodeList(Muscle.encodeList(muscles)), muscles)
+        XCTAssertEqual(Muscle.decodeList([]), [])
+        XCTAssertEqual(Muscle.decodeList(["abs", "not_a_muscle"]), [.abs])   // degrades, never throws
+    }
+}

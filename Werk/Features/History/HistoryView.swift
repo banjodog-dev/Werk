@@ -305,25 +305,36 @@ private struct WeeklyMuscleHeat {
     init(sessions: [WorkoutSession], programme: Programme, experience: Experience, now: Date = Date()) {
         let windowStart = Calendar.current.date(byAdding: .day, value: -7, to: now) ?? now
 
-        // Custom ("custom:"-prefixed) exercises aren't in the catalog; fall back to the muscle the
-        // programme's prescription declares for that ID. Still-unresolvable sets are skipped.
-        var prescribedMuscle: [String: Muscle] = [:]
+        // Last-resort attribution for rows logged before `SetLog` snapshotted its own muscles and
+        // whose exercise isn't in the catalog either. Note this CANNOT see a one-off custom
+        // movement from a completed session — completing a session deletes its one-off
+        // prescriptions — which is exactly why the snapshot on the log is the primary source now.
+        var prescribed: [String: (primary: Muscle, secondary: [Muscle])] = [:]
         for day in programme.sortedDays {
-            for p in day.sortedPrescriptions { prescribedMuscle[p.exerciseID] = p.primaryMuscle }
+            for p in day.sortedPrescriptions where prescribed[p.exerciseID] == nil {
+                prescribed[p.exerciseID] = (p.primaryMuscle, p.secondaryMuscles)
+            }
         }
 
         var sets: [Muscle: Double] = [:]
         for session in sessions where session.isComplete && session.date >= windowStart {
             let ageHours = max(0, now.timeIntervalSince(session.startedAt ?? session.date) / 3600)
-            func credit(_ muscle: Muscle, _ amount: Double) {
-                sets[muscle, default: 0] += amount * exp2(-ageHours / Self.recoveryHalfLifeHours(muscle.group))
-            }
             for log in session.setLogs ?? [] where log.completed && !log.isWarmup {
-                if let def = ExerciseCatalog.shared.exercise(id: log.exerciseID) {
-                    credit(def.primaryMuscle, 1)
-                    for m in def.secondaryMuscles { credit(m, 0.5) }
-                } else if let m = prescribedMuscle[log.exerciseID] {
-                    credit(m, 1)
+                guard let m = Self.muscles(for: log, prescribed: prescribed) else { continue }
+                // Effective-set credit for THIS set: load, effort and hold time all feed in, so a
+                // 60 s weighted plank and a sandbagged set of curls no longer both count as "1".
+                let credit = MuscleFatigue.setCredit(metric: log.metric, loadMode: log.loadMode,
+                                                     reps: log.actualReps, rir: log.rir,
+                                                     effectiveLoad: log.effectiveLoad,
+                                                     bodyweightBaseLoad: log.bodyweightBaseLoad)
+                guard credit > 0 else { continue }
+                sets[m.primary, default: 0] += credit * MuscleFatigue.decay(ageHours: ageHours, group: m.primary.group)
+                // Defensive: a list that repeats the primary (or itself) would credit that muscle
+                // twice for one set. Catalog data doesn't, but AI-classified and restored data can.
+                var credited: Set<Muscle> = [m.primary]
+                for s in m.secondary where credited.insert(s).inserted {
+                    sets[s, default: 0] += credit * MuscleFatigue.secondaryShare
+                        * MuscleFatigue.decay(ageHours: ageHours, group: s.group)
                 }
             }
         }
@@ -336,17 +347,33 @@ private struct WeeklyMuscleHeat {
         fill = fills
     }
 
+    /// Which muscles a logged set worked.
+    ///
+    /// Order matters. The set's OWN snapshot wins: it records what was actually performed, survives
+    /// the one-off prescription being deleted and the programme template being edited, and is right
+    /// even for a this-session swap (where the prescription still names the old movement). The
+    /// catalog is next, for rows logged before the snapshot existed. The programme's prescriptions
+    /// are the last resort. A set that resolves nowhere is skipped — unchanged from before, but it
+    /// is now a genuinely rare case rather than the norm for anything typed in by hand.
+    private static func muscles(for log: SetLog,
+                                prescribed: [String: (primary: Muscle, secondary: [Muscle])])
+    -> (primary: Muscle, secondary: [Muscle])? {
+        if let primary = log.primaryMuscle {
+            return (primary, log.secondaryMuscles)
+        }
+        if let def = ExerciseCatalog.shared.exercise(id: log.exerciseID) {
+            return (def.primaryMuscle, def.secondaryMuscles)
+        }
+        return prescribed[log.exerciseID]
+    }
+
     /// Fill colour for a muscle at a decay-weighted set count. The group landmark is apportioned to
     /// the muscle by `share` so every muscle gets its own MEV/MAV/MRV band, then:
     /// 0 → dim neutral · below MEV → slowly brightening neutral · MEV→MAV → accent-green ramp ·
     /// MAV→MRV → amber ramp · at/above MRV → red. The band jumps are intentional — crossing a
     /// landmark should be readable at a glance, not smoothed away.
     private static func heatColor(sets: Double, muscle: Muscle, experience: Experience) -> Color {
-        let lm = VolumeLandmarks.weekly(for: muscle.group, experience: experience)
-        let s = share(muscle) * steadyStateScale(muscle.group)
-        let mev = Double(lm.mev) * s
-        let mav = Double(lm.mav) * s
-        let mrv = Double(lm.mrv) * s
+        let (mev, mav, mrv) = MuscleFatigue.bands(for: muscle, experience: experience)
         guard sets > 0 else { return dim }
         if sets < mev {   // never entered with mev == 0 (core), so the division is safe
             return Color.white.opacity(0.07 + 0.11 * (sets / mev))
@@ -360,57 +387,6 @@ private struct WeeklyMuscleHeat {
             return lerp((0.98, 0.73, 0.22), (0.99, 0.52, 0.16), f)   // amber → orange
         }
         return over
-    }
-
-    /// How fast a group's trained volume "cools" on the map, as the half-life (hours) of the decay
-    /// weight. Roughly half the classic 48–72 h SRA recovery window — big groups carry fatigue
-    /// longer than arms/core. Display tuning, not physiology gospel: retune here if the map feels
-    /// too hot or too forgetful.
-    private static func recoveryHalfLifeHours(_ group: MuscleGroup) -> Double {
-        switch group {
-        case .legs: return 26
-        case .back: return 24
-        case .chest: return 22
-        case .shoulders: return 18
-        case .arms: return 16
-        case .core: return 14
-        }
-    }
-
-    /// What fraction of a weekly set count survives the decay at steady state, i.e. the expected
-    /// decayed sum when that volume is spread evenly over the trailing week: (τ/T)(1 − e^(−T/τ))
-    /// with τ = halfLife/ln2 and T = one week. Scaling the MEV/MAV/MRV bands by this keeps their
-    /// meaning — an athlete training a muscle at MAV all week still reads "on target".
-    private static func steadyStateScale(_ group: MuscleGroup) -> Double {
-        let tau = recoveryHalfLifeHours(group) / log(2.0)
-        let week = 7.0 * 24.0
-        return (tau / week) * (1 - exp(-week / tau))
-    }
-
-    /// A muscle's typical share of its group's weekly direct volume in a balanced split — used to
-    /// scale the per-GROUP landmarks down to per-muscle bands (lats carry most back work, forearms
-    /// are mostly indirect, …). Shares within a group sum to 1. Rough but honest: judged against
-    /// the whole group landmark instead, every muscle would read permanently undertrained.
-    private static func share(_ muscle: Muscle) -> Double {
-        switch muscle {
-        case .chest: return 1.0
-        case .lats: return 0.45
-        case .back: return 0.35
-        case .traps: return 0.20
-        case .sideDelts: return 0.40
-        case .frontDelts: return 0.30
-        case .rearDelts: return 0.30
-        case .biceps: return 0.40
-        case .triceps: return 0.45
-        case .forearms: return 0.15
-        case .quads: return 0.30
-        case .hamstrings: return 0.25
-        case .glutes: return 0.25
-        case .calves: return 0.12
-        case .adductors: return 0.08
-        case .abs: return 0.65
-        case .lowerBack: return 0.35
-        }
     }
 
     private static func lerp(_ from: (r: Double, g: Double, b: Double),

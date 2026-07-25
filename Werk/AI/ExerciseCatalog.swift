@@ -112,6 +112,7 @@ struct ExerciseDef: Codable, Identifiable, Hashable, Sendable {
 struct ExerciseCatalog {
     let all: [ExerciseDef]
     private let byID: [String: ExerciseDef]
+    private let byName: [String: ExerciseDef]
 
     static let shared = ExerciseCatalog()
 
@@ -119,9 +120,27 @@ struct ExerciseCatalog {
         let loaded = Self.loadBundled()
         all = loaded
         byID = Dictionary(uniqueKeysWithValues: loaded.map { ($0.id, $0) })
+        // Names are unique in the library; `uniquingKeysWith` keeps the first rather than trapping
+        // if a future edit introduces a collision.
+        byName = Dictionary(loaded.map { (Self.nameKey($0.name), $0) }, uniquingKeysWith: { first, _ in first })
     }
 
     func exercise(id: String) -> ExerciseDef? { byID[id] }
+
+    /// A bundled movement whose name matches free text the athlete typed, ignoring case, spacing
+    /// and punctuation ("side-plank", "Farmer's Carry", "hollow body hold"). Exact match only:
+    /// adopting a catalog entry also adopts its load mode, increment and cold-start standard, so a
+    /// loose match here would mis-prescribe. Names in the library are unique.
+    func named(_ text: String) -> ExerciseDef? {
+        let key = Self.nameKey(text)
+        guard !key.isEmpty else { return nil }
+        return byName[key]
+    }
+
+    /// Normalised form used to match a typed name against the library.
+    static func nameKey(_ text: String) -> String {
+        text.lowercased().filter { $0.isLetter || $0.isNumber }
+    }
 
     /// Movements trainable with the available equipment.
     func available(with equipment: Set<Equipment>) -> [ExerciseDef] {

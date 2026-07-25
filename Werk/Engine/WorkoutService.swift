@@ -51,6 +51,7 @@ enum WorkoutService {
                 p.exerciseID = ex.exerciseID
                 p.exerciseName = ex.exerciseName
                 p.primaryMuscleRaw = ex.primaryMuscle.rawValue
+                p.secondaryMusclesRaw = Muscle.encodeList(ex.secondaryMuscles)
                 p.roleRaw = ex.role.rawValue
                 p.sets = ex.sets
                 p.baseSets = ex.sets
@@ -428,6 +429,7 @@ enum WorkoutService {
         p.exerciseID = bp.exerciseID
         p.exerciseName = bp.exerciseName
         p.primaryMuscleRaw = bp.primaryMuscle.rawValue
+        p.secondaryMusclesRaw = Muscle.encodeList(bp.secondaryMuscles)
         p.roleRaw = bp.role.rawValue
         p.sets = bp.sets
         p.baseSets = bp.sets
@@ -457,6 +459,60 @@ enum WorkoutService {
                      bodyweight: input.bodyweight, session: session, context: context)
         try? context.save()
         return true
+    }
+
+    // MARK: - Muscle-attribution backfill
+
+    /// One-time backfill of `SetLog.primaryMuscleRaw`/`secondaryMusclesRaw` for rows logged before
+    /// the attribution snapshot existed, so the muscle heat map reflects the whole history rather
+    /// than only sets logged from now on. Idempotent (skips rows that already have a primary) and
+    /// cheap enough to run every launch alongside the other normalizers.
+    ///
+    /// Resolution order mirrors the heat map's: the bundled catalog by id, then by de-slugged NAME
+    /// (a `custom:plank` row predates the catalog-name lookup in `classifyCustom`, but "plank" is a
+    /// real library movement, so its history IS recoverable), then any surviving prescription for
+    /// the same `exerciseID`. A typed-in movement that matches nothing and whose one-off
+    /// prescription was already deleted on completion is genuinely unrecoverable — nothing records
+    /// what it worked — so those rows stay empty and keep being skipped. That is the honest
+    /// outcome; from now on they are attributed at the moment they are logged.
+    static func backfillMuscleAttribution(_ programme: Programme, context: ModelContext,
+                                          catalog: ExerciseCatalog = .shared) {
+        let id = programme.uuid
+        let sessions = (try? context.fetch(FetchDescriptor<WorkoutSession>(
+            predicate: #Predicate { $0.programmeID == id }))) ?? []
+
+        // Every prescription still on the programme, keyed by exercise (one-offs included).
+        var byExercise: [String: ExercisePrescription] = [:]
+        for day in programme.sortedDays {
+            for p in day.sortedPrescriptions where byExercise[p.exerciseID] == nil {
+                byExercise[p.exerciseID] = p
+            }
+        }
+
+        /// "custom:side_plank" → "side plank"; a non-custom id is returned unchanged.
+        func deslug(_ exerciseID: String) -> String {
+            guard exerciseID.hasPrefix("custom:") else { return exerciseID }
+            return exerciseID.dropFirst("custom:".count).replacingOccurrences(of: "_", with: " ")
+        }
+
+        var changed = false
+        for session in sessions {
+            for log in session.setLogs ?? [] where log.primaryMuscleRaw.isEmpty {
+                // By id, then by de-slugged name (recovers `custom:plank` → the real "Plank" entry,
+                // which is how the reporting user's existing rows come back), then by prescription.
+                let byName = catalog.named(deslug(log.exerciseID)) ?? catalog.named(log.exerciseName)
+                if let def = catalog.exercise(id: log.exerciseID) ?? byName {
+                    log.primaryMuscleRaw = def.primaryMuscle.rawValue
+                    log.secondaryMusclesRaw = Muscle.encodeList(def.secondaryMuscles)
+                    changed = true
+                } else if let p = byExercise[log.exerciseID] {
+                    log.primaryMuscleRaw = p.primaryMuscle.rawValue
+                    log.secondaryMusclesRaw = Muscle.encodeList(p.secondaryMuscles)
+                    changed = true
+                }
+            }
+        }
+        if changed { try? context.save() }
     }
 
     /// Remove any one-off prescriptions from a day (cleanup on resolve).
@@ -587,6 +643,7 @@ enum WorkoutService {
         p.exerciseID = bp.exerciseID
         p.exerciseName = bp.exerciseName
         p.primaryMuscleRaw = bp.primaryMuscle.rawValue
+        p.secondaryMusclesRaw = Muscle.encodeList(bp.secondaryMuscles)
         p.roleRaw = bp.role.rawValue
         // Maintenance scheme: with light, capped loads the stimulus comes from reps and effort, not
         // weight — so higher reps (12–20) taken close to failure (RIR 1), at a modest 3 sets.
@@ -761,6 +818,8 @@ enum WorkoutService {
         let order: Int
         let exerciseID: String
         let exerciseName: String
+        let primaryMuscle: Muscle
+        let secondaryMuscles: [Muscle]
         let role: ExerciseRole
         let currentLoad: Double
         let currentRepTarget: Int
@@ -776,16 +835,28 @@ enum WorkoutService {
         let metric: SetMetric
     }
 
+    /// Muscle attribution for a prescription. Its own snapshot wins; when it has none (a template
+    /// row written before secondary muscles were stored) fall back to the catalog, so existing
+    /// programmes carry indirect volume without needing a migration of their own.
+    private static func muscles(for p: ExercisePrescription) -> (primary: Muscle, secondary: [Muscle]) {
+        let secondary = p.secondaryMuscles
+        if !secondary.isEmpty { return (p.primaryMuscle, secondary) }
+        return (p.primaryMuscle, ExerciseCatalog.shared.exercise(id: p.exerciseID)?.secondaryMuscles ?? [])
+    }
+
     private static func spec(from p: ExercisePrescription) -> SetSpec {
-        SetSpec(order: p.order, exerciseID: p.exerciseID, exerciseName: p.exerciseName, role: p.role,
-                currentLoad: p.currentLoad, currentRepTarget: p.currentRepTarget, repMin: p.repMin,
-                repMax: p.repMax, currentRIR: p.currentRIR, sets: p.sets, loadIncrement: p.loadIncrement,
-                specialSet: p.specialSet, loadMode: p.loadMode, bodyweightFactor: p.bodyweightFactor,
-                unitCount: p.unitCount, metric: p.metric)
+        let m = muscles(for: p)
+        return SetSpec(order: p.order, exerciseID: p.exerciseID, exerciseName: p.exerciseName,
+                       primaryMuscle: m.primary, secondaryMuscles: m.secondary, role: p.role,
+                       currentLoad: p.currentLoad, currentRepTarget: p.currentRepTarget, repMin: p.repMin,
+                       repMax: p.repMax, currentRIR: p.currentRIR, sets: p.sets, loadIncrement: p.loadIncrement,
+                       specialSet: p.specialSet, loadMode: p.loadMode, bodyweightFactor: p.bodyweightFactor,
+                       unitCount: p.unitCount, metric: p.metric)
     }
 
     private static func spec(from bp: PrescriptionBlueprint, order: Int) -> SetSpec {
-        SetSpec(order: order, exerciseID: bp.exerciseID, exerciseName: bp.exerciseName, role: bp.role,
+        SetSpec(order: order, exerciseID: bp.exerciseID, exerciseName: bp.exerciseName,
+                primaryMuscle: bp.primaryMuscle, secondaryMuscles: bp.secondaryMuscles, role: bp.role,
                 currentLoad: bp.initialLoad, currentRepTarget: bp.repMin, repMin: bp.repMin,
                 repMax: bp.repMax, currentRIR: bp.targetRIR, sets: bp.sets, loadIncrement: bp.loadIncrement,
                 specialSet: bp.specialSet, loadMode: bp.loadMode, bodyweightFactor: bp.bodyweightFactor,
@@ -875,6 +946,10 @@ enum WorkoutService {
             log.order = s.order
             log.exerciseID = s.exerciseID
             log.exerciseName = s.exerciseName
+            // Durable muscle attribution — the heat map reads this rather than re-deriving from the
+            // catalog/prescription, both of which can be gone by the time it looks (see SetLog).
+            log.primaryMuscleRaw = s.primaryMuscle.rawValue
+            log.secondaryMusclesRaw = Muscle.encodeList(s.secondaryMuscles)
             log.setIndex = index
             log.isWarmup = warmup
             log.specialSetRaw = special.rawValue
@@ -986,6 +1061,7 @@ enum WorkoutService {
             p.exerciseID = bp.exerciseID
             p.exerciseName = bp.exerciseName
             p.primaryMuscleRaw = bp.primaryMuscle.rawValue
+            p.secondaryMusclesRaw = Muscle.encodeList(bp.secondaryMuscles)
             p.sets = bp.sets
             p.baseSets = bp.sets
             p.repMin = bp.repMin
@@ -1110,6 +1186,11 @@ enum WorkoutService {
         log.bodyweightFactor = template.bodyweightFactor
         log.unitCount = template.unitCount
         log.countsForProgression = template.countsForProgression
+        // `metricRaw` was previously missed here, which silently turned an added plank row into a
+        // reps set — and with it produced a bogus e1RM (SetLog.e1RM is gated on `.reps`).
+        log.metricRaw = template.metricRaw
+        log.primaryMuscleRaw = template.primaryMuscleRaw
+        log.secondaryMusclesRaw = template.secondaryMusclesRaw
         log.session = session
         context.insert(log)
         return log

@@ -126,6 +126,21 @@ enum Muscle: String, Codable, CaseIterable, Identifiable, Sendable {
     }
 }
 
+extension Muscle {
+    /// SwiftData (and therefore CloudKit) cannot store `[Muscle]` directly, so multi-muscle
+    /// attribution is persisted as `[String]` of raw values — the same idiom already in the schema
+    /// for `TrainingDay.targetMusclesRaw` and `TrainingProfile.equipmentRaw`.
+    /// Unknown raw values are dropped rather than throwing, so a list written by a newer build
+    /// degrades gracefully on an older one.
+    static func encodeList(_ muscles: [Muscle]) -> [String] {
+        muscles.map(\.rawValue)
+    }
+
+    static func decodeList(_ raw: [String]) -> [Muscle] {
+        raw.compactMap(Muscle.init(rawValue:))
+    }
+}
+
 enum MuscleGroup: String, Codable, CaseIterable, Sendable {
     case chest, back, shoulders, arms, legs, core
 }

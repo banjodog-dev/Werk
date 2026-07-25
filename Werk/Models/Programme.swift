@@ -109,6 +109,11 @@ final class ExercisePrescription {
     var exerciseID: String = ""        // references the bundled catalog
     var exerciseName: String = ""      // denormalized for display & offline
     var primaryMuscleRaw: String = Muscle.chest.rawValue
+    /// `Muscle` raw values the movement also works (see `Muscle.encodeList`). Carried so a
+    /// custom/AI-classified movement — which has no catalog entry to look up — still contributes
+    /// indirect volume when its rows are regenerated. Additive default-valued field = safe
+    /// lightweight migration, matching `TrainingDay.targetMusclesRaw`.
+    var secondaryMusclesRaw: [String] = []
     var roleRaw: String = ExerciseRole.accessory.rawValue
     var sets: Int = 3          // current week's working-set count (engine may halve on deload)
     var baseSets: Int = 3      // full-volume set count, restored after deloads / new blocks
@@ -147,6 +152,7 @@ final class ExercisePrescription {
 
     var role: ExerciseRole { ExerciseRole(rawValue: roleRaw) ?? .accessory }
     var primaryMuscle: Muscle { Muscle(rawValue: primaryMuscleRaw) ?? .chest }
+    var secondaryMuscles: [Muscle] { Muscle.decodeList(secondaryMusclesRaw) }
     var specialSet: SpecialSet { SpecialSet(rawValue: specialSetRaw) ?? .none }
     var progressionRule: ProgressionRule { ProgressionRule(rawValue: progressionRuleRaw) ?? .doubleProgression }
     var loadMode: LoadMode { LoadMode(rawValue: loadModeRaw) ?? .total }

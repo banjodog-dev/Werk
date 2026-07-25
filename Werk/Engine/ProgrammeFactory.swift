@@ -24,6 +24,7 @@ struct PrescriptionBlueprint: Sendable {
     var exerciseID: String
     var exerciseName: String
     var primaryMuscle: Muscle
+    var secondaryMuscles: [Muscle] = []   // indirect volume, carried through to the set logs
     var role: ExerciseRole
     var sets: Int
     var repMin: Int
@@ -226,6 +227,7 @@ enum ProgrammeFactory {
             exerciseID: def.id,
             exerciseName: def.name,
             primaryMuscle: def.primaryMuscle,
+            secondaryMuscles: def.secondaryMuscles,
             role: role,
             sets: sets,
             repMin: range.min,

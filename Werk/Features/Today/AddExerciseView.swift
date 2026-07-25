@@ -14,6 +14,8 @@ struct AddExerciseView: View {
     @State private var excluded: Set<String> = []
     @State private var customName = ""
     @State private var isClassifying = false
+    /// Set when a typed name couldn't be classified — drives the "which muscle?" prompt.
+    @State private var pendingDraft: ExerciseDef?
 
     private let recommender = ExerciseRecommender()
 
@@ -69,6 +71,12 @@ struct AddExerciseView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
             .task { await load() }
+            .sheet(item: $pendingDraft) { draft in
+                MusclePickerSheet(exerciseName: draft.name) { muscle in
+                    onAdd(recommender.applying(primaryMuscle: muscle, to: draft), .accessory)
+                    dismiss()
+                }
+            }
         }
     }
 
@@ -84,9 +92,58 @@ struct AddExerciseView: View {
         guard !name.isEmpty else { return }
         isClassifying = true
         Task {
-            let def = await recommender.classifyCustom(name: name, input: input)
+            let result = await recommender.classifyCustom(name: name, input: input)
             isClassifying = false
-            if let def { onAdd(def, .accessory); dismiss() }
+            switch result {
+            case .classified(let def):
+                onAdd(def, .accessory)
+                dismiss()
+            case .needsMuscle(let draft):
+                // Nothing recognised it. Ask rather than guess — the answer is snapshotted onto
+                // every set and drawn on the muscle map.
+                pendingDraft = draft
+            case nil:
+                break
+            }
+        }
+    }
+}
+
+/// Asks which muscle a typed-in movement works, when nothing could classify it.
+///
+/// Only appears offline (or when the AI call fails) for a name that matches no bundled movement and
+/// no known hold. It exists because the answer is now *durable*: it is snapshotted onto every set
+/// the exercise generates and painted onto the muscle map, so a silent `.chest` guess would show
+/// the athlete a confidently wrong body.
+struct MusclePickerSheet: View {
+    let exerciseName: String
+    let onPick: (Muscle) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    Text("We don't recognise ‘\(exerciseName)’, so we can't tell what it works. Pick the main muscle and it'll count towards your muscle map.")
+                        .font(.subheadline).foregroundStyle(Theme.secondaryText)
+                }
+                ForEach(MuscleGroup.allCases, id: \.self) { group in
+                    Section(group.rawValue.capitalized) {
+                        ForEach(Muscle.allCases.filter { $0.group == group }) { muscle in
+                            Button {
+                                onPick(muscle)
+                                dismiss()
+                            } label: {
+                                Text(muscle.display).foregroundStyle(.primary)
+                            }
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Which muscle?")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
         }
     }
 }

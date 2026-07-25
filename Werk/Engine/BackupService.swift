@@ -53,6 +53,7 @@ enum BackupService {
         var unitCount: Int?
         var unilateral: Bool?
         var metricRaw: String?         // added later — optional so older backups still decode
+        var secondaryMusclesRaw: [String]?   // added later — optional so older backups still decode
     }
 
     struct SessionDTO: Codable {
@@ -76,6 +77,8 @@ enum BackupService {
         var unitCount: Int?
         var countsForProgression: Bool?
         var metricRaw: String?         // added later — optional so older backups still decode
+        var primaryMuscleRaw: String?  // muscle attribution snapshot; optional so older backups decode
+        var secondaryMusclesRaw: [String]?
     }
 
     // MARK: - Export
@@ -149,7 +152,7 @@ enum BackupService {
                         currentRIR: p.currentRIR, blockStartLoad: p.blockStartLoad, oneOff: p.oneOff,
                         loadModeRaw: p.loadModeRaw, bodyweightFactor: p.bodyweightFactor,
                         loadEstimated: p.loadEstimated, unitCount: p.unitCount, unilateral: p.unilateral,
-                        metricRaw: p.metricRaw)
+                        metricRaw: p.metricRaw, secondaryMusclesRaw: p.secondaryMusclesRaw)
     }
 
     private static func sessionDTO(_ s: WorkoutSession) -> SessionDTO {
@@ -168,7 +171,8 @@ enum BackupService {
                   actualLoad: l.actualLoad, rir: l.rir, loadModeRaw: l.loadModeRaw,
                   bodyweightAtTime: l.bodyweightAtTime, bodyweightFactor: l.bodyweightFactor,
                   unitCount: l.unitCount, countsForProgression: l.countsForProgression,
-                  metricRaw: l.metricRaw)
+                  metricRaw: l.metricRaw, primaryMuscleRaw: l.primaryMuscleRaw,
+                  secondaryMusclesRaw: l.secondaryMusclesRaw)
     }
 
     // MARK: - DTO → Model
@@ -213,6 +217,7 @@ enum BackupService {
                 e.loadEstimated = pd.loadEstimated ?? false
                 e.unitCount = pd.unitCount ?? 1
                 e.unilateral = pd.unilateral ?? false
+                e.secondaryMusclesRaw = pd.secondaryMusclesRaw ?? []
                 e.day = day
                 context.insert(e)
                 rx.append(e)
@@ -244,6 +249,9 @@ enum BackupService {
             l.unitCount = ld.unitCount ?? 1
             l.countsForProgression = ld.countsForProgression ?? true
             l.metricRaw = ld.metricRaw ?? SetMetric.reps.rawValue
+            // Empty primary ⇒ pre-snapshot row; backfillMuscleAttribution re-derives it on launch.
+            l.primaryMuscleRaw = ld.primaryMuscleRaw ?? ""
+            l.secondaryMusclesRaw = ld.secondaryMusclesRaw ?? []
             l.session = s
             context.insert(l)
             logs.append(l)

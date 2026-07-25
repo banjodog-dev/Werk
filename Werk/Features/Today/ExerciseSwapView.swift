@@ -14,6 +14,8 @@ struct ExerciseSwapView: View {
     @State private var scope: WorkoutService.SwapScope = .futureWeeks
     @State private var customName = ""
     @State private var isClassifying = false
+    /// Set when a typed name couldn't be classified — drives the "which muscle?" prompt.
+    @State private var pendingDraft: ExerciseDef?
 
     private let recommender = ExerciseRecommender()
 
@@ -83,6 +85,12 @@ struct ExerciseSwapView: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
             }
+            .sheet(item: $pendingDraft) { draft in
+                MusclePickerSheet(exerciseName: draft.name) { muscle in
+                    onSelect(recommender.applying(primaryMuscle: muscle, to: draft), scope)
+                    dismiss()
+                }
+            }
         }
     }
 
@@ -90,11 +98,20 @@ struct ExerciseSwapView: View {
         let name = customName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { return }
         isClassifying = true
-        let chosenScope = scope
         Task {
-            let def = await recommender.classifyCustom(name: name, input: input)
+            let result = await recommender.classifyCustom(name: name, input: input)
             isClassifying = false
-            if let def { onSelect(def, chosenScope); dismiss() }
+            switch result {
+            case .classified(let def):
+                onSelect(def, scope)
+                dismiss()
+            case .needsMuscle(let draft):
+                // Ask rather than guess: the answer is snapshotted onto every set the swap
+                // generates, and drawn on the muscle map.
+                pendingDraft = draft
+            case nil:
+                break
+            }
         }
     }
 }

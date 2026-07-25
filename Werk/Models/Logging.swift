@@ -119,6 +119,22 @@ final class SetLog {
     /// Additive default-valued field — a safe lightweight SwiftData/CloudKit migration.
     var metricRaw: String = SetMetric.reps.rawValue
 
+    /// Which muscles this set actually worked, snapshotted when the row is generated.
+    ///
+    /// The muscle heat map cannot reliably re-derive this later: a typed-in movement
+    /// ("custom:plank") is not in the bundled catalog, and its one-off prescription is DELETED when
+    /// the session completes — so the attribution vanished and the set was silently dropped from
+    /// the map. Holding it on the log (the immutable historical record) also means a this-session
+    /// swap credits the movement actually performed rather than the one the prescription still
+    /// names, and editing the catalog or the programme template never rewrites history.
+    ///
+    /// `primaryMuscleRaw` empty ⇒ never snapshotted (a pre-migration row); see
+    /// `WorkoutService.backfillMuscleAttribution`. Additive default-valued fields — a safe
+    /// lightweight SwiftData/CloudKit migration.
+    var primaryMuscleRaw: String = ""
+    /// `Muscle` raw values worked indirectly — see `Muscle.encodeList`.
+    var secondaryMusclesRaw: [String] = []
+
     var session: WorkoutSession?
 
     init() {}
@@ -126,6 +142,15 @@ final class SetLog {
     var specialSet: SpecialSet { SpecialSet(rawValue: specialSetRaw) ?? .none }
     var loadMode: LoadMode { LoadMode(rawValue: loadModeRaw) ?? .total }
     var metric: SetMetric { SetMetric(rawValue: metricRaw) ?? .reps }
+
+    /// Snapshotted primary muscle, or nil when this row predates the snapshot (or carries an
+    /// unrecognised value). Nil is meaningful — callers fall back to the catalog/prescription.
+    var primaryMuscle: Muscle? { Muscle(rawValue: primaryMuscleRaw) }
+    var secondaryMuscles: [Muscle] { Muscle.decodeList(secondaryMusclesRaw) }
+
+    /// Bodyweight component of this set's resistance (0 for a pure `.total` movement, and 0 on old
+    /// rows that never snapshotted a bodyweight). Used to judge how loaded a timed hold was.
+    var bodyweightBaseLoad: Double { max(0, bodyweightAtTime * bodyweightFactor) }
 
     /// Total resistance actually moved — for a weighted dip this is bodyweight + the +kg on the belt;
     /// for two dumbbells it's both of them (entered weight × 2). This is what 1RM and progression

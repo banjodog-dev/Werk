@@ -23,6 +23,7 @@ struct RootView: View {
                 WorkoutService.normalizeIncrements(programme, context: context)
                 WorkoutService.normalizeDayCount(programme, context: context)
                 WorkoutService.pruneOrphanedSessions(programme, context: context)
+                WorkoutService.backfillMuscleAttribution(programme, context: context)
             }
         }
         #if DEBUG

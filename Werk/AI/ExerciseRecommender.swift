@@ -91,30 +91,147 @@ struct ExerciseRecommender {
     private struct AICustom: Decodable {
         let primaryMuscle: String; let pattern: String; let equipment: [String]; let loadIncrementKg: Double
         let metric: String?   // "reps" (default) or "duration" for an isometric hold (plank, dead hang)
+        let secondaryMuscles: [String]?   // indirect volume; drives the muscle heat map alongside primary
+    }
+
+    /// What classifying a typed-in exercise name produced.
+    enum Classification {
+        /// Attributes we trust — a bundled movement, an AI classification, or a strong rules match.
+        case classified(ExerciseDef)
+        /// Nothing recognised the name and there was no AI available. `draft` carries a usable
+        /// scheme but its muscles are a guess, so the caller MUST have the athlete pick before
+        /// adding it: that attribution is snapshotted onto every set and painted on the muscle map,
+        /// and a wrong muscle drawn on the body is worse than the old silent gap.
+        case needsMuscle(draft: ExerciseDef)
+
+        /// The def to use once any required choice has been made.
+        var draft: ExerciseDef {
+            switch self {
+            case .classified(let d), .needsMuscle(let d): return d
+            }
+        }
     }
 
     /// Turn a free-text exercise name into catalog-shaped attributes so the engine can prescribe it.
-    func classifyCustom(name: String, input: TrainingInput) async -> ExerciseDef? {
+    func classifyCustom(name: String, input: TrainingInput) async -> Classification? {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
+
+        // A typed name that IS a bundled movement should become that movement, not a `custom:` twin.
+        // "plank" is in the library (abs + lowerBack, timed) — minting `custom:plank` instead threw
+        // away its muscles, its demo clip, and its shared exercise history, and left the muscle map
+        // with nothing to attribute the work to. Catalog first, before spending an API call.
+        if let known = catalog.named(trimmed) { return .classified(known) }
+
         if let endpoint = APIKeyProvider.endpoint, let def = try? await aiClassify(endpoint: endpoint, name: trimmed) {
-            return def
+            return .classified(def)
         }
-        // Fallback (no key / offline): a generic loaded accessory — but recognise the common isometric
-        // holds by name so "plank" doesn't ask for reps even without the AI.
-        let lower = trimmed.lowercased()
-        let isHold = ["plank", "hold", "hang", "wall sit", "l-sit", "l sit", "hollow", "carry", "isometric"]
-            .contains { lower.contains($0) }
-        if isHold {
-            return ExerciseDef(id: customID(trimmed), name: trimmed, primaryMuscle: .abs,
-                               secondaryMuscles: [], equipment: [.bodyweight],
-                               pattern: .isolation, unilateral: false, loadIncrementKg: 0,
-                               loadMode: .bodyweight, bodyweightFactor: 0.6, metric: .duration)
+        return fallbackClassification(name: trimmed, input: input)
+    }
+
+    /// Rebuild a draft with the muscle the athlete chose. Secondaries are left empty — a person
+    /// picking one muscle from a list is a statement about the target, not about indirect volume,
+    /// and inventing secondaries from a single choice would be a guess wearing a fact's clothes.
+    func applying(primaryMuscle: Muscle, to draft: ExerciseDef) -> ExerciseDef {
+        ExerciseDef(id: draft.id, name: draft.name, primaryMuscle: primaryMuscle,
+                    secondaryMuscles: [], equipment: draft.equipment, pattern: draft.pattern,
+                    unilateral: draft.unilateral, loadIncrementKg: draft.loadIncrementKg,
+                    loadMode: draft.loadMode, bodyweightFactor: draft.bodyweightFactor,
+                    metric: draft.metric)
+    }
+
+    /// Rules classification for when there is no API key or the call failed. Tries hardest to get
+    /// the MUSCLES right, because they drive the fatigue map: an unattributed or misattributed
+    /// custom exercise is exactly the bug this path used to cause (a typed "goblet squat" was
+    /// classified as chest).
+    ///
+    /// Order: inherit from the closest catalog movement → known isometric holds → ask the athlete.
+    func fallbackClassification(name: String, input: TrainingInput) -> Classification {
+        let lower = name.lowercased()
+
+        // 1. Nearest bundled movement by name-token overlap. "incline db press" → `db_incline_press`,
+        //    "goblet squat" → `goblet_squat`, inheriting its real primary/secondary muscles.
+        if let match = closestCatalogMatch(to: lower) {
+            return .classified(ExerciseDef(id: customID(name), name: name,
+                               primaryMuscle: match.primaryMuscle, secondaryMuscles: match.secondaryMuscles,
+                               equipment: match.equipment, pattern: match.pattern,
+                               unilateral: match.unilateral, loadIncrementKg: match.loadIncrementKg,
+                               loadMode: match.loadMode, bodyweightFactor: match.bodyweightFactor,
+                               metric: match.metric))
         }
-        return ExerciseDef(id: customID(trimmed), name: trimmed, primaryMuscle: .chest,
-                           secondaryMuscles: [], equipment: [.dumbbell],
-                           pattern: .isolation, unilateral: false, loadIncrementKg: input.units == .lb ? 2.5 : 2.0,
-                           loadMode: .total, bodyweightFactor: 1)
+
+        // 2. Common isometric holds, so "plank" is timed (and credited) even with no AI available.
+        //    Guard first: these are all STATIC holds, and several of the keywords also appear in
+        //    dynamic movements ("hanging leg raise", "hang clean", "farmer walk lunges"). Treating
+        //    one of those as a timed forearm hold would be a durable mis-attribution on the map.
+        let dynamic = ["raise", "clean", "snatch", "pull-up", "pullup", "row", "curl", "press",
+                       "squat", "lunge", "swing", "thrust", "extension", "fly", "flye", "walk"]
+        if !dynamic.contains(where: { lower.contains($0) }) {
+            let holds: [(keyword: String, primary: Muscle, secondary: [Muscle],
+                         equipment: [Equipment], mode: LoadMode, factor: Double, inc: Double)] = [
+                ("side plank", .abs,      [.lowerBack],        [.bodyweight], .bodyweight, 0.5, 0),
+                ("plank",      .abs,      [.lowerBack, .glutes], [.bodyweight], .bodyweight, 0.6, 0),
+                ("hollow",     .abs,      [.quads],            [.bodyweight], .bodyweight, 0.5, 0),
+                ("l-sit",      .abs,      [.quads, .triceps],  [.bodyweight], .bodyweight, 0.6, 0),
+                ("l sit",      .abs,      [.quads, .triceps],  [.bodyweight], .bodyweight, 0.6, 0),
+                ("wall sit",   .quads,    [.glutes],           [.bodyweight], .bodyweight, 0.5, 0),
+                ("dead hang",  .forearms, [.lats, .traps],     [.pullupBar, .bodyweight], .bodyweight, 1.0, 0),
+                ("bar hang",   .forearms, [.lats, .traps],     [.pullupBar, .bodyweight], .bodyweight, 1.0, 0),
+                // A carry is LOADED — mirror the catalog's `farmer_carry` rather than inventing a
+                // bodyweight version, or the weight actually carried would never reach the map.
+                ("carry",      .forearms, [.traps, .abs],      [.dumbbell],   .total,      1.0, 2),
+                ("hold",       .abs,      [],                  [.bodyweight], .bodyweight, 0.5, 0),
+                ("isometric",  .abs,      [],                  [.bodyweight], .bodyweight, 0.5, 0),
+            ]
+            if let hold = holds.first(where: { lower.contains($0.keyword) }) {
+                return .classified(ExerciseDef(id: customID(name), name: name, primaryMuscle: hold.primary,
+                                   secondaryMuscles: hold.secondary, equipment: hold.equipment,
+                                   pattern: .isolation, unilateral: false, loadIncrementKg: hold.inc,
+                                   loadMode: hold.mode, bodyweightFactor: hold.factor, metric: .duration))
+            }
+        }
+
+        // 3. Nothing recognised it. The scheme below is a fine default, but the MUSCLE is not
+        //    guessable — and it is about to be written onto every set and drawn on the body map.
+        //    Hand it back for the athlete to pick rather than inventing an attribution.
+        let draft = ExerciseDef(id: customID(name), name: name, primaryMuscle: .chest,
+                                secondaryMuscles: [], equipment: [.dumbbell],
+                                pattern: .isolation, unilateral: false,
+                                loadIncrementKg: input.units == .lb ? 2.5 : 2.0,
+                                loadMode: .total, bodyweightFactor: 1)
+        return .needsMuscle(draft: draft)
+    }
+
+    /// Best bundled movement for a typed name, by shared significant word. Deliberately strict —
+    /// inheriting the WRONG movement's muscles is worse than falling through to the keyword rules,
+    /// so a match needs either a full-name containment or two overlapping significant tokens.
+    private func closestCatalogMatch(to lower: String) -> ExerciseDef? {
+        // Equipment/filler words carry no signal about which muscle is worked.
+        let noise: Set<String> = ["the", "a", "with", "and", "machine", "cable", "barbell", "dumbbell",
+                                  "db", "bb", "kettlebell", "kb", "smith", "band", "bands", "weighted",
+                                  "seated", "standing", "single", "one", "arm", "leg", "grip", "bar"]
+        func tokens(_ s: String) -> Set<String> {
+            Set(s.lowercased()
+                .split(whereSeparator: { !$0.isLetter && !$0.isNumber })
+                .map(String.init)
+                .filter { $0.count > 2 && !noise.contains($0) })
+        }
+        let want = tokens(lower)
+        guard !want.isEmpty else { return nil }
+
+        var best: (def: ExerciseDef, score: Int)?
+        for def in catalog.all {
+            let defName = def.name.lowercased()
+            let overlap = tokens(def.name).intersection(want).count
+            // Containment ("plank hold" typed, catalog "Plank") is the strongest signal — but only
+            // for a distinctive name. Without the length floor, short entries like "Dip" or "Row"
+            // would swallow unrelated text ("rowing machine" → Barbell Row).
+            let contained = defName.count >= 5 && lower.contains(defName)
+            let score = contained ? overlap + 3 : overlap
+            guard score >= 2, score > (best?.score ?? 1) else { continue }
+            best = (def, score)
+        }
+        return best?.def
     }
 
     private func aiClassify(endpoint: AnthropicClient.Endpoint, name: String) async throws -> ExerciseDef? {
@@ -131,6 +248,14 @@ struct ExerciseRecommender {
         counted in reps — a plank, side plank, dead hang, wall sit, L-sit, hollow hold, or a \
         carry/hold for time. Use "reps" for everything else. A held exercise can still be loaded \
         (weighted plank), so give it a normal loadIncrementKg; use 0 only for a pure-bodyweight move.
+
+        secondaryMuscles lists the muscles that do MEANINGFUL supporting work but are not the \
+        target — they receive half credit in the athlete's muscle-fatigue map, so getting them \
+        right matters. Include only genuine contributors, typically 1-3 (a bench press: frontDelts \
+        and triceps; a barbell row: lats, biceps, rearDelts; a standard plank: lowerBack and \
+        glutes). Return an empty list for a true single-joint isolation such as a leg extension. \
+        Never repeat primaryMuscle in the list, and never pad it with muscles that are merely \
+        stabilising isometrically at a trivial intensity.
         """
         let user = """
         Exercise: "\(name)".
@@ -142,12 +267,14 @@ struct ExerciseRecommender {
             "type": "object",
             "properties": [
                 "primaryMuscle": ["type": "string", "enum": Muscle.allCases.map(\.rawValue)],
+                "secondaryMuscles": ["type": "array",
+                                     "items": ["type": "string", "enum": Muscle.allCases.map(\.rawValue)]],
                 "pattern": ["type": "string", "enum": MovementPattern.allCases.map(\.rawValue)],
                 "equipment": ["type": "array", "items": ["type": "string", "enum": Equipment.allCases.map(\.rawValue)]],
                 "loadIncrementKg": ["type": "number"],
                 "metric": ["type": "string", "enum": SetMetric.allCases.map(\.rawValue)]
             ],
-            "required": ["primaryMuscle", "pattern", "equipment", "loadIncrementKg", "metric"]
+            "required": ["primaryMuscle", "secondaryMuscles", "pattern", "equipment", "loadIncrementKg", "metric"]
         ]
         let tool = ToolSpec(name: "classify_exercise", description: "Classify a custom exercise.", inputSchema: schema)
         let r: AICustom = try await AnthropicClient(endpoint: endpoint)
@@ -158,11 +285,16 @@ struct ExerciseRecommender {
         let inc = max(0, r.loadIncrementKg)
         let mode = ExerciseDef.derivedLoadMode(equipment: resolvedEquip, loadIncrementKg: inc)
         let metric = SetMetric(rawValue: r.metric ?? "") ?? .reps
+        let primary = Muscle(rawValue: r.primaryMuscle) ?? .chest
+        // Drop anything unrecognised, the primary echoed back, and duplicates — the heat map credits
+        // each listed muscle 0.5, so a repeat would silently double-count it.
+        var seen: Set<Muscle> = [primary]
+        let secondary = (r.secondaryMuscles ?? []).compactMap(Muscle.init(rawValue:)).filter { seen.insert($0).inserted }
         return ExerciseDef(
             id: customID(name),
             name: name,
-            primaryMuscle: Muscle(rawValue: r.primaryMuscle) ?? .chest,
-            secondaryMuscles: [],
+            primaryMuscle: primary,
+            secondaryMuscles: secondary,
             equipment: resolvedEquip,
             pattern: pattern,
             unilateral: false,
