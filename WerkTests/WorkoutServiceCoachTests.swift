@@ -65,6 +65,100 @@ final class CoachMutationTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(after, 2, "completed sets are never discarded")
     }
 
+    // MARK: - Session-summary "keep this?" offers
+
+    /// A session worked exactly as prescribed must produce NO offers — otherwise the summary nags
+    /// after every single workout.
+    func testUnchangedSessionOffersNothing() throws {
+        let context = try makeContext()
+        let (programme, session) = try startedSession(context)
+        for log in session.sortedLogs where !log.isWarmup { log.completed = true }
+
+        let summary = try XCTUnwrap(WorkoutService.complete(session, programme: programme, context: context))
+        XCTAssertTrue(summary.adjustments.isEmpty,
+                      "got: \(summary.adjustments.map(\.exerciseName))")
+    }
+
+    /// An unfinished slot is "ran out of time", not "re-specify my programme". Offering there would
+    /// both nag and contradict the completion dialog's promise that unticked sets aren't logged.
+    func testUnfinishedSlotDoesNotOfferASetChange() throws {
+        let context = try makeContext()
+        let (programme, session) = try startedSession(context)
+        let order = try XCTUnwrap(firstPlainLoadedOrder(session))
+        // Tick everything except one row of the target slot.
+        for log in session.sortedLogs where !log.isWarmup { log.completed = true }
+        let rows = session.workingSets(forOrder: order).sorted { $0.setIndex < $1.setIndex }
+        rows.last?.completed = false
+
+        let summary = try XCTUnwrap(WorkoutService.complete(session, programme: programme, context: context))
+        XCTAssertFalse(summary.adjustments.contains { if case .setCount = $0 { return true } else { return false } })
+    }
+
+    /// Accepting must write `baseSets` — the engine reads it and a deload restores from it, so
+    /// writing only `sets` would silently revert at the next deload.
+    func testAcceptingASetCountWritesBaseSets() throws {
+        let context = try makeContext()
+        let (programme, session) = try startedSession(context)
+        let order = try XCTUnwrap(firstPlainLoadedOrder(session))
+        let originalBase = try XCTUnwrap(
+            WorkoutService.prescription(forOrder: order, dayIndex: session.dayIndex, in: programme)?.baseSets)
+
+        _ = WorkoutService.setSetCount(order: order, to: originalBase + 1, in: session,
+                                       programme: programme, context: context)
+        for log in session.sortedLogs where !log.isWarmup { log.completed = true }
+
+        let summary = try XCTUnwrap(WorkoutService.complete(session, programme: programme, context: context))
+        let offer = try XCTUnwrap(summary.adjustments.first { if case .setCount = $0 { return true } else { return false } })
+        XCTAssertTrue(WorkoutService.apply(offer, programme: programme, context: context))
+
+        let p = try XCTUnwrap(WorkoutService.prescription(forOrder: order, dayIndex: session.dayIndex, in: programme))
+        XCTAssertEqual(p.baseSets, originalBase + 1, "baseSets must carry the change, or deload reverts it")
+    }
+
+    /// Promoting a one-off must seed from the load actually lifted, not the cold-start guess —
+    /// one-offs are skipped by the progression loop, so `currentLoad` is still an estimate.
+    func testPromotingAOneOffKeepsTheLoadActuallyLifted() throws {
+        let context = try makeContext()
+        let (programme, session) = try startedSession(context)
+        let def = try XCTUnwrap(ExerciseCatalog.shared.exercise(id: "db_curl")
+                                ?? ExerciseCatalog.shared.all.first { $0.loadMode == .total && $0.metric == .reps })
+        WorkoutService.addOneOff(def, role: .isolation, to: session, programme: programme,
+                                 input: input, context: context)
+        let order = try XCTUnwrap(session.sortedLogs.first { $0.exerciseID == def.id }?.order)
+
+        for log in session.sortedLogs where !log.isWarmup { log.completed = true }
+        let lifted = 42.5
+        for row in session.workingSets(forOrder: order) { row.actualLoad = lifted }
+
+        let summary = try XCTUnwrap(WorkoutService.complete(session, programme: programme, context: context))
+        let offer = try XCTUnwrap(summary.adjustments.first { if case .promoteOneOff = $0 { return true } else { return false } })
+        XCTAssertTrue(WorkoutService.apply(offer, programme: programme, context: context))
+
+        let day = try XCTUnwrap(programme.sortedDays.first { $0.dayIndex == session.dayIndex })
+        let promoted = try XCTUnwrap(day.sortedPrescriptions.first { $0.exerciseID == def.id && !$0.oneOff })
+        XCTAssertEqual(promoted.currentLoad, lifted, accuracy: 0.001)
+        XCTAssertFalse(promoted.loadEstimated, "a demonstrated load is real data, not an estimate")
+    }
+
+    /// Applying the same promotion twice must not add a duplicate exercise to the day.
+    func testPromotingTwiceDoesNotDuplicate() throws {
+        let context = try makeContext()
+        let (programme, session) = try startedSession(context)
+        let def = try XCTUnwrap(ExerciseCatalog.shared.named("plank"))
+        WorkoutService.addOneOff(def, role: .isolation, to: session, programme: programme,
+                                 input: input, context: context)
+        for log in session.sortedLogs where !log.isWarmup { log.completed = true }
+
+        let summary = try XCTUnwrap(WorkoutService.complete(session, programme: programme, context: context))
+        let offer = try XCTUnwrap(summary.adjustments.first { if case .promoteOneOff = $0 { return true } else { return false } })
+        XCTAssertTrue(WorkoutService.apply(offer, programme: programme, context: context))
+        XCTAssertFalse(WorkoutService.apply(offer, programme: programme, context: context),
+                       "second apply must refuse rather than duplicate")
+
+        let day = try XCTUnwrap(programme.sortedDays.first { $0.dayIndex == session.dayIndex })
+        XCTAssertEqual(day.sortedPrescriptions.filter { $0.exerciseID == def.id && !$0.oneOff }.count, 1)
+    }
+
     private let input = TrainingInput(
         goal: .hypertrophy, experience: .intermediate, daysPerWeek: 4, sessionMinutes: 60,
         units: .kg, bodyweight: 80, equipment: [.barbell, .dumbbell, .machine, .cable, .pullupBar],

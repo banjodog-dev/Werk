@@ -170,7 +170,9 @@ struct TodayView: View {
                  ? "Discards this travel session and drops you back to your programmed workout. Nothing is logged or progressed."
                  : "Discards the sets you've logged and resets the timer. This workout stays next in line and starts fresh — nothing is skipped or progressed.")
         }
-        .sheet(item: $completion) { SessionSummaryView(summary: $0.summary, reflection: $0.reflection) }
+        .sheet(item: $completion) {
+            SessionSummaryView(summary: $0.summary, reflection: $0.reflection, programme: programme)
+        }
         .task(id: reloadToken) { resolveSession() }
     }
 
@@ -2122,9 +2124,16 @@ struct ReflectionContext {
 private struct SessionSummaryView: View {
     let summary: WorkoutService.SessionSummary
     var reflection: ReflectionContext? = nil
+    /// The programme to write an accepted adjustment onto. Nil disables the offers entirely.
+    var programme: Programme? = nil
     @AppStorage(displayUnitsDefaultsKey) private var displayOverrideRaw = DisplayUnitsPreference.follow.rawValue
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.modelContext) private var context
     @State private var celebrate = false
+    /// Offers the athlete has answered. Accepted rows stay visible as a receipt; declined ones go.
+    /// The summary is transient, so an unanswered offer simply expires with it rather than nagging.
+    @State private var accepted: Set<String> = []
+    @State private var declined: Set<String> = []
 
     private var displayUnits: Units { resolvedDisplayUnits(summary.units, override: displayOverrideRaw) }
 
@@ -2177,6 +2186,10 @@ private struct SessionSummaryView: View {
                     .padding(16)
                     .werkCard()
 
+                    if !pendingAdjustments.isEmpty {
+                        adjustmentsCard
+                    }
+
                     if let reflection {
                         PostSessionReflectionCard(reflection: reflection)
                     }
@@ -2201,6 +2214,85 @@ private struct SessionSummaryView: View {
             // Let the burst play, then tear it down so no invisible pieces linger over the recap.
             try? await Task.sleep(for: .seconds(3))
             celebrate = false
+        }
+    }
+
+    /// Offers still awaiting an answer. Empty (and the card hidden) when the session matched plan.
+    private var pendingAdjustments: [WorkoutService.SessionSummary.Adjustment] {
+        guard programme != nil else { return [] }
+        return summary.adjustments.filter { !declined.contains($0.id) }
+    }
+
+    /// "You did this differently — keep it?" Deliberately a set of dismissible rows rather than a
+    /// dialog: completing a workout shouldn't sprout a new gate before the confetti, and declining
+    /// should cost nothing. Anything ignored just expires with the summary.
+    private var adjustmentsCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Keep this?").font(.caption).tracking(1.5).foregroundStyle(Theme.secondaryText)
+            ForEach(pendingAdjustments) { adjustment in
+                VStack(alignment: .leading, spacing: 8) {
+                    adjustmentText(adjustment)
+                        .font(.subheadline).foregroundStyle(.white)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if accepted.contains(adjustment.id) {
+                        // A receipt, not a disappearing row: accepting and declining used to look
+                        // identical, and `apply` can legitimately no-op (already in the template).
+                        Label("Updated your plan", systemImage: "checkmark.circle.fill")
+                            .font(.caption.weight(.medium)).foregroundStyle(Theme.accentGradient)
+                    } else {
+                        HStack(spacing: 10) {
+                            Button {
+                                guard let programme else { return }
+                                // Honour the result: `apply` refuses if the slot has moved on since
+                                // the session ended, and a silent failure must not show a receipt.
+                                if WorkoutService.apply(adjustment, programme: programme, context: context) {
+                                    accepted.insert(adjustment.id)
+                                } else {
+                                    declined.insert(adjustment.id)
+                                }
+                            } label: {
+                                adjustmentAccept(adjustment).font(.caption.weight(.semibold))
+                            }
+                            .buttonStyle(.borderedProminent).tint(Theme.accent)
+
+                            Button { declined.insert(adjustment.id) } label: {
+                                Text("No thanks").font(.caption)
+                            }
+                            .buttonStyle(.bordered).tint(Theme.accent)
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            Text("Changes what's planned from next time. Today's workout is already saved either way.")
+                .font(.caption2).foregroundStyle(Theme.secondaryText)
+        }
+        .padding(16)
+        .werkCard()
+    }
+
+    /// Built as inline `Text` interpolation on purpose. Returning a `String` here would bind to
+    /// `Text(_: String)` — the VERBATIM initializer — so the copy would never reach the String
+    /// Catalog and UK spellings like "programme" would ship to US devices. Interpolating inside
+    /// `Text` produces a localizable format key instead. `^[…](inflect: true)` handles "1 set" vs
+    /// "2 sets" rather than hand-rolled pluralisation.
+    @ViewBuilder
+    private func adjustmentText(_ a: WorkoutService.SessionSummary.Adjustment) -> some View {
+        switch a {
+        case .setCount(_, _, let name, let planned, let performed, _):
+            Text("\(name): you did ^[\(performed) set](inflect: true) instead of \(planned). Keep \(performed) from now on?")
+        case .promoteOneOff(_, _, let dayName, let bp, let performedSets):
+            Text("You added \(bp.exerciseName) today — it isn't in your \(dayName) workout. Add it every week at ^[\(performedSets) set](inflect: true)?")
+        }
+    }
+
+    @ViewBuilder
+    private func adjustmentAccept(_ a: WorkoutService.SessionSummary.Adjustment) -> some View {
+        switch a {
+        case .setCount(_, _, _, _, let performed, _):
+            Text("Make it ^[\(performed) set](inflect: true)")
+        case .promoteOneOff:
+            Text("Add it every week")
         }
     }
 

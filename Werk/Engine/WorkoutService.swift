@@ -1578,6 +1578,43 @@ enum WorkoutService {
             let progressed: Bool          // next prescription is heavier or higher-rep
             let isPR: Bool                // a set of this lift was flagged a personal record
         }
+        /// Something the session did differently from the plan that the athlete may want to keep.
+        ///
+        /// Offered on the summary rather than asked at the moment of the change: you often don't
+        /// know mid-set whether an extra set is "felt good today" or "this lift needs four", and
+        /// the summary is already where the session is reconciled against what comes next. Nothing
+        /// here is applied unless the athlete taps it — the session itself stays today-only.
+        ///
+        /// These are value snapshots taken BEFORE `complete()` deletes the day's one-off
+        /// prescriptions, because for a custom add-on that row is the only record of what it was.
+        enum Adjustment: Identifiable, Sendable {
+            /// A template lift worked a different number of sets than its programme calls for.
+            /// `dayIndex` travels with it because `order` is only unique WITHIN a day.
+            /// `nextIsDeload` is captured at completion because `apply` runs later and cannot
+            /// re-derive it — see the guard in `apply`.
+            case setCount(dayIndex: Int, order: Int, exerciseName: String,
+                          planned: Int, performed: Int, nextIsDeload: Bool)
+            /// A typed-in / added exercise that isn't part of the standing programme.
+            case promoteOneOff(dayIndex: Int, order: Int, dayName: String,
+                               blueprint: PrescriptionBlueprint, performedSets: Int)
+
+            var id: String {
+                switch self {
+                case .setCount(let dayIndex, let order, _, _, _, _): return "sets-\(dayIndex)-\(order)"
+                // `order` (not exerciseID) — the same movement can be added twice in a session,
+                // and two rows sharing an id would collapse in the summary's ForEach.
+                case .promoteOneOff(let dayIndex, let order, _, _, _): return "promote-\(dayIndex)-\(order)"
+                }
+            }
+
+            var exerciseName: String {
+                switch self {
+                case .setCount(_, _, let name, _, _, _): return name
+                case .promoteOneOff(_, _, _, let bp, _): return bp.exerciseName
+                }
+            }
+        }
+
         let dayName: String
         let week: Int
         let durationSeconds: Int
@@ -1587,6 +1624,8 @@ enum WorkoutService {
         let units: Units
         let lifts: [Lift]
         let prCount: Int                  // personal-record sets across the whole session
+        /// Optional "keep this?" offers — see `Adjustment`. Empty when the session matched the plan.
+        var adjustments: [Adjustment] = []
     }
 
     /// Whether a session is in a state where "complete" is meaningful: it was started and has at
@@ -1614,6 +1653,7 @@ enum WorkoutService {
         var lifts: [SessionSummary.Lift] = []
         var setsCompleted = 0, totalSets = 0
         var totalVolume = 0.0
+        var adjustments: [SessionSummary.Adjustment] = []
 
         for p in day.sortedPrescriptions where !p.oneOff {
             let working = session.workingSets(forOrder: p.order)
@@ -1634,6 +1674,28 @@ enum WorkoutService {
             // NOT progress off a different exercise's numbers (that would prescribe, say, a machine's
             // load on a barbell). Count the work in the recap totals above, then leave the lift alone.
             if let loggedID = working.first?.exerciseID, loggedID != p.exerciseID { continue }
+
+            // Did this lift work a different number of sets than it was set up for? Deliberately
+            // placed BELOW the swap guard: on a swapped slot the rows describe a substitute, so
+            // their count says nothing about this prescription, and the offer would name the
+            // original (untrained) lift while proposing to rewrite it.
+            //
+            // Gated hard, because accepting rewrites the template:
+            //  - not a deload, and the session was built at full volume (`sets == baseSets`) —
+            //    otherwise the count being compared is a reduced one and "keep it" banks a cut;
+            //  - every row that was set up got ticked, so this was a deliberate re-specification
+            //    rather than running out of time. That also keeps the copy honest: "you did N"
+            //    must never count rows the completion dialog just told the athlete weren't logged.
+            if !completedWeek.isDeload, p.sets == p.baseSets {
+                let rows = primaryWorkingSets(forOrder: p.order, in: session)
+                let performed = rows.filter(\.completed).count
+                if performed > 0, performed == rows.count, performed != p.baseSets {
+                    adjustments.append(.setCount(dayIndex: session.dayIndex, order: p.order,
+                                                 exerciseName: p.exerciseName,
+                                                 planned: p.baseSets, performed: performed,
+                                                 nextIsDeload: nextWeek.isDeload))
+                }
+            }
 
             let progressionSets = working.filter(\.countsForProgression)
             let best = done.filter(\.countsForProgression)
@@ -1696,8 +1758,34 @@ enum WorkoutService {
                                      isPR: done.contains(where: \.isPR)))
         }
 
-        // One-off add-ons are logged into history but don't persist or progress.
-        for p in day.sortedPrescriptions where p.oneOff { context.delete(p) }
+        // One-off add-ons are logged into history but don't persist or progress. Snapshot any that
+        // were actually WORKED before deleting them — the prescription is the only record of what
+        // the exercise was, so the summary's "add this to your programme?" offer has to carry a
+        // full value copy rather than a reference to a row that is about to vanish.
+        for p in day.sortedPrescriptions where p.oneOff {
+            let worked = session.workingSets(forOrder: p.order)
+            let rows = primaryWorkingSets(forOrder: p.order, in: session)
+            let performed = rows.filter(\.completed).count
+            // Same identity guard as the template path: a this-session swap leaves the row
+            // describing a different movement than its logs, so the logs aren't this exercise's.
+            // Never offer to add something the day already has — the copy would be false and
+            // `apply` would refuse it as a duplicate anyway.
+            let alreadyInTemplate = day.sortedPrescriptions.contains {
+                !$0.oneOff && $0.exerciseID == p.exerciseID
+            }
+            if performed > 0, !alreadyInTemplate, worked.first?.exerciseID == p.exerciseID {
+                // Seed from what was ACTUALLY lifted. One-offs are skipped by the progression loop
+                // above, so `p.currentLoad` is still the cold-start guess — promoting on that would
+                // discard today's real numbers, the opposite of what `complete()` does for every
+                // other lift.
+                let lifted = representativeLoad(rows.filter(\.countsForProgression))
+                adjustments.append(.promoteOneOff(dayIndex: session.dayIndex, order: p.order,
+                                                  dayName: session.dayName,
+                                                  blueprint: blueprint(from: p, sets: performed, load: lifted),
+                                                  performedSets: performed))
+            }
+            context.delete(p)
+        }
 
         session.isComplete = true
         try? context.save()
@@ -1709,7 +1797,90 @@ enum WorkoutService {
         return SessionSummary(dayName: session.dayName, week: session.week,
                               durationSeconds: session.durationSeconds, setsCompleted: setsCompleted,
                               totalSets: totalSets, totalVolume: totalVolume, units: programme.units,
-                              lifts: lifts, prCount: prCount)
+                              lifts: lifts, prCount: prCount, adjustments: adjustments)
+    }
+
+    // MARK: - Applying a summary's "keep this?" offers
+
+    /// Sendable value copy of a prescription, so a one-off can be rebuilt as a template row after
+    /// the original has been deleted. `sets` is what was actually performed, not what was planned.
+    private static func blueprint(from p: ExercisePrescription, sets: Int, load: Double?) -> PrescriptionBlueprint {
+        let m = muscles(for: p)
+        return PrescriptionBlueprint(
+            exerciseID: p.exerciseID, exerciseName: p.exerciseName,
+            primaryMuscle: m.primary, secondaryMuscles: m.secondary, role: p.role,
+            sets: sets, repMin: p.repMin, repMax: p.repMax, targetRIR: p.targetRIR,
+            restSeconds: p.restSeconds, specialSet: p.specialSet, progressionRule: p.progressionRule,
+            loadIncrement: p.loadIncrement, initialLoad: load ?? p.currentLoad, loadMode: p.loadMode,
+            bodyweightFactor: p.bodyweightFactor,
+            // A demonstrated load is real data, so the promoted lift must NOT be re-estimated.
+            loadEstimated: load == nil ? p.loadEstimated : false,
+            unitCount: p.unitCount, unilateral: p.unilateral, metric: p.metric)
+    }
+
+    /// Apply one of the summary's offers to the standing programme. Only ever called from an
+    /// explicit tap — nothing here happens on its own.
+    ///
+    /// Deliberately touches the TEMPLATE only. Today's session is already complete and its rows are
+    /// history; rewriting them would change what the athlete is looking at on the summary.
+    @discardableResult
+    static func apply(_ adjustment: SessionSummary.Adjustment, programme: Programme,
+                      context: ModelContext) -> Bool {
+        switch adjustment {
+        case .setCount(let dayIndex, let order, _, _, let performed, let nextIsDeload):
+            guard let day = programme.sortedDays.first(where: { $0.dayIndex == dayIndex }),
+                  let p = day.sortedPrescriptions.first(where: { $0.order == order && !$0.oneOff })
+            else { return false }
+            // `baseSets` is the template's full-volume count — the engine reads it
+            // (`prescribedSets:`) and a deload restores from it, so it must always be updated or
+            // the change would silently revert at the next deload.
+            p.baseSets = performed
+            // `sets` is what the NEXT session is built from, and `complete()` may have just staged
+            // a HALVED deload count there. Overwriting it would delete the recovery week for this
+            // lift. Leave the engine's decision alone; `baseSets` makes it permanent from the week
+            // after, and the deload itself rescales off the new base next cycle.
+            if !nextIsDeload { p.sets = performed }
+            try? context.save()
+            return true
+
+        case .promoteOneOff(let dayIndex, _, _, let bp, _):
+            guard let day = programme.sortedDays.first(where: { $0.dayIndex == dayIndex }) else { return false }
+            // Don't add a second copy if it's already in the template (e.g. the offer was tapped
+            // twice, or the athlete added it by hand in between).
+            guard !day.sortedPrescriptions.contains(where: { $0.exerciseID == bp.exerciseID && !$0.oneOff })
+            else { return false }
+            let p = ExercisePrescription()
+            p.order = (day.sortedPrescriptions.map(\.order).max() ?? -1) + 1
+            p.oneOff = false                     // the whole point: it becomes part of the programme
+            p.exerciseID = bp.exerciseID
+            p.exerciseName = bp.exerciseName
+            p.primaryMuscleRaw = bp.primaryMuscle.rawValue
+            p.secondaryMusclesRaw = Muscle.encodeList(bp.secondaryMuscles)
+            p.roleRaw = bp.role.rawValue
+            p.sets = bp.sets
+            p.baseSets = bp.sets
+            p.repMin = bp.repMin
+            p.repMax = bp.repMax
+            p.targetRIR = bp.targetRIR
+            p.restSeconds = bp.restSeconds
+            p.specialSetRaw = bp.specialSet.rawValue
+            p.progressionRuleRaw = bp.progressionRule.rawValue
+            p.loadIncrement = bp.loadIncrement
+            p.loadModeRaw = bp.loadMode.rawValue
+            p.bodyweightFactor = bp.bodyweightFactor
+            p.loadEstimated = bp.loadEstimated
+            p.unitCount = bp.unitCount
+            p.unilateral = bp.unilateral
+            p.metricRaw = bp.metric.rawValue
+            p.currentLoad = bp.initialLoad
+            p.currentRepTarget = bp.repMin
+            p.currentRIR = bp.targetRIR
+            p.blockStartLoad = bp.initialLoad
+            p.day = day
+            context.insert(p)
+            try? context.save()
+            return true
+        }
     }
 
     /// Complete a travel/maintenance session: record time + volume for credit (history, Health,
