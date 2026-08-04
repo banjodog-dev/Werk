@@ -25,8 +25,11 @@ final class TravelSessionTests: XCTestCase {
 
     private func loadSnapshot(_ programme: Programme) -> [String: Double] {
         Dictionary(uniqueKeysWithValues: programme.sortedDays
-            .flatMap { $0.sortedPrescriptions }
-            .map { ("\($0.exerciseID)#\($0.order)", $0.currentLoad) })
+            .flatMap { day in
+                day.sortedPrescriptions.map {
+                    ("\(day.dayIndex)#\($0.exerciseID)#\($0.order)", $0.currentLoad)
+                }
+            })
     }
 
     /// Logging a travel session — even with absurd loads — must not move a single prescribed load,

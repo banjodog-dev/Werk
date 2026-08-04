@@ -37,6 +37,32 @@ Required on the first external submission — fill these in ASC:
 
 ## 4. "What to Test" (per-build notes — optional but recommended)
 
+**Build 39 (1.1) — trustworthy PRs/progression, history-aware swaps, flexible rest-pause, and a Watch rest banner:**
+
+> This build tightens the full progression loop. Please focus on cases where last week's performance,
+> today's recommendation, and the PB shown in exercise history previously disagreed.
+>
+> - **PR and “To beat” sanity:** open history for pull-ups and a weighted lift. “To beat” should be a
+>   genuinely reachable set that exceeds the displayed estimated 1RM — not an arbitrary jump such as
+>   +12.5 kg when you have only done bodyweight. A load you have never lifted before should earn a
+>   load PB even when changing reps means it does not beat your estimated-1RM PB.
+> - **Weekly progression:** complete every prescribed set, then check the next occurrence of that
+>   workout. It should build from what you actually completed. If you leave part of an exercise
+>   unfinished, that exercise should hold rather than progressing from incomplete evidence. Please
+>   flag any recommendation that goes backwards outside a deliberate deload/backoff.
+> - **Exercise swaps remember history:** swap Machine Leg Press to Leg Press (or another exercise you
+>   have trained before). The replacement should resume from that exact exercise's latest completed
+>   performance instead of returning to its beginner estimate. A previous 200 kg × 6, 6, 8, 8 should
+>   produce a recommendation around 200 kg × 7, not 170 kg × 6.
+> - **Drop set → rest-pause mid-exercise:** after set 1 or set 2, open the exercise menu and change a
+>   drop set to Rest-pause. It should remain available until the third full set is completed, preserve
+>   completed work, label the final full-load row **Set**, and label only the two short-rest bursts
+>   **R-P**.
+> - **Apple Watch while Workout is open:** keep Apple's Workout app frontmost, then tick a set in Werk.
+>   The Watch should show Werk's compact rest countdown at the bottom. Tap or pull it up for the full
+>   card with next-set progress and ±15s / Skip controls. The full Werk card cannot permanently cover
+>   another foreground app, but the banner should now appear at every rest start.
+
 **Build 38 (1.0) — type-your-own is readable again, set counts are yours to change, and the app asks before keeping changes:**
 
 > Three things, all follow-ons from build 37.

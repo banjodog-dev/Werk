@@ -135,6 +135,90 @@ final class IntegrationTests: XCTestCase {
         XCTAssertTrue(working.allSatisfy { $0.exerciseID == unwrapped.id }, "session rows now reference the swapped exercise")
     }
 
+    func testSwapBackToKnownExerciseResumesItsEarnedLoadAndRepStep() throws {
+        let context = try makeContext()
+        let programme = WorkoutService.insert(ProgrammeFactory.make(input: input), into: context)
+        let day = try XCTUnwrap(programme.sortedDays.first)
+        let p = try XCTUnwrap(day.sortedPrescriptions.first { $0.role == .primary })
+        // Mimic the currently-programmed custom/machine variant that is being replaced.
+        p.exerciseID = "custom:machine_leg_press"
+        p.exerciseName = "Machine Leg Press"
+
+        // Exact Leg Press history from the prior week: the 200 kg load was demonstrated and the
+        // 6-rep floor was cleared, so double progression should resume at 200 × 7 — never at the
+        // generic ~170 kg cold-start estimate shown in the regression screenshot.
+        let prior = WorkoutSession()
+        prior.date = Date().addingTimeInterval(-7 * 24 * 60 * 60)
+        prior.week = 3
+        prior.blockNumber = 1
+        prior.dayIndex = day.dayIndex
+        prior.dayName = day.name
+        prior.programmeID = programme.uuid
+        prior.isComplete = true
+        context.insert(prior)
+        var priorRows: [SetLog] = []
+        for (index, reps) in [6, 6, 8, 8].enumerated() {
+            let log = SetLog()
+            log.order = p.order
+            log.setIndex = index
+            log.exerciseID = "leg_press"
+            log.exerciseName = "Leg Press"
+            log.prescribedLoad = 200
+            log.actualLoad = 200
+            log.prescribedReps = 6
+            log.actualReps = reps
+            log.rir = 3
+            log.completed = true
+            log.countsForProgression = true
+            log.loadModeRaw = LoadMode.total.rawValue
+            log.metricRaw = SetMetric.reps.rawValue
+            log.bodyweightAtTime = input.bodyweight
+            log.session = prior
+            context.insert(log)
+            priorRows.append(log)
+        }
+        prior.setLogs = priorRows
+        try context.save()
+
+        let current = try XCTUnwrap(
+            WorkoutService.session(for: programme, week: 4, dayIndex: day.dayIndex, context: context))
+        let legPress = try XCTUnwrap(ExerciseCatalog.shared.exercise(id: "leg_press"))
+        WorkoutService.swap(prescription: p, to: legPress, scope: .futureWeeks, input: input,
+                            session: current, programme: programme, context: context)
+
+        XCTAssertEqual(p.exerciseID, "leg_press")
+        XCTAssertEqual(p.currentLoad, 200, accuracy: 0.001)
+        XCTAssertEqual(p.currentRepTarget, 7)
+        XCTAssertFalse(p.loadEstimated, "history-backed resume is demonstrated data, not an estimate")
+        let currentRows = current.sortedLogs.filter {
+            $0.order == p.order && !$0.isWarmup && $0.countsForProgression
+        }
+        XCTAssertFalse(currentRows.isEmpty)
+        XCTAssertTrue(currentRows.allSatisfy { abs($0.actualLoad - 200) < 0.001 })
+        XCTAssertTrue(currentRows.allSatisfy { $0.actualReps == 7 })
+
+        // Also repair a swap already persisted by the old implementation. Starting the overall
+        // timer is safe; the slot can still be rebuilt because none of its actual sets are complete.
+        p.currentLoad = 170
+        p.currentRepTarget = 6
+        p.blockStartLoad = 170
+        p.loadEstimated = true
+        current.startedAt = Date()
+        for row in current.sortedLogs where row.order == p.order {
+            row.prescribedLoad = 170
+            row.actualLoad = 170
+            if !row.isWarmup { row.prescribedReps = 6; row.actualReps = 6 }
+        }
+        XCTAssertGreaterThanOrEqual(WorkoutService.resumeEstimatedLoadsFromHistory(programme, context: context), 1)
+        XCTAssertEqual(p.currentLoad, 200, accuracy: 0.001)
+        XCTAssertEqual(p.currentRepTarget, 7)
+        let repairedRows = current.sortedLogs.filter {
+            $0.order == p.order && !$0.isWarmup && $0.countsForProgression
+        }
+        XCTAssertTrue(repairedRows.allSatisfy { abs($0.actualLoad - 200) < 0.001 })
+        XCTAssertTrue(repairedRows.allSatisfy { $0.actualReps == 7 })
+    }
+
     func testSwapThisSessionLeavesPrescriptionUnchanged() throws {
         let context = try makeContext()
         let programme = WorkoutService.insert(ProgrammeFactory.make(input: input), into: context)
@@ -395,7 +479,13 @@ final class IntegrationTests: XCTestCase {
         // Find a day with a loaded drop-set exercise and build it.
         var found: (dayIndex: Int, order: Int, load: Double)?
         for day in programme.sortedDays {
-            if let px = day.sortedPrescriptions.first(where: { $0.specialSet == .dropSet && $0.currentLoad > 0 }) {
+            // Very light prescriptions can sit at the smallest available plate increment, where a
+            // 20% reduction rounds back to the same number and a physical drop is impossible.
+            if let px = day.sortedPrescriptions.first(where: {
+                guard $0.specialSet == .dropSet, $0.currentLoad > 0 else { return false }
+                let firstDrop = WorkoutService.nextDropLoad($0.currentLoad, increment: $0.loadIncrement)
+                return firstDrop >= $0.loadIncrement && firstDrop < $0.currentLoad
+            }) {
                 found = (day.dayIndex, px.order, px.currentLoad); break
             }
         }
@@ -429,6 +519,59 @@ final class IntegrationTests: XCTestCase {
         }
         WorkoutService.complete(session, programme: programme, context: context)
         XCTAssertGreaterThan(px.currentLoad, target.load, "cleared ceiling on the top set ⇒ load progresses despite low-rep drops")
+    }
+
+    func testDropSetCanBecomeRestPauseAfterTwoFullSetsWithoutLosingWork() throws {
+        let context = try makeContext()
+        let programme = WorkoutService.insert(ProgrammeFactory.make(input: input), into: context)
+        let day = try XCTUnwrap(programme.sortedDays.first)
+        let px = try XCTUnwrap(day.sortedPrescriptions.first {
+            $0.currentLoad >= max($0.loadIncrement * 2, 5)
+        }, "need a loaded exercise that can form an intensity cluster")
+        px.specialSetRaw = SpecialSet.dropSet.rawValue
+        px.sets = 3
+        px.baseSets = 3
+
+        let session = try XCTUnwrap(
+            WorkoutService.session(for: programme, week: 1, dayIndex: day.dayIndex, context: context))
+        let before = session.sortedLogs.filter { $0.order == px.order && !$0.isWarmup }
+        let fullSets = before.filter(\.countsForProgression)
+        XCTAssertEqual(fullSets.count, 3)
+        XCTAssertEqual(before.filter { $0.specialSet == .dropSet && !$0.countsForProgression }.count, 2)
+
+        // Preserve concrete logged values, not just the fact that these rows were completed.
+        for (index, row) in fullSets.prefix(2).enumerated() {
+            row.completed = true
+            row.actualLoad += Double(index) * px.loadIncrement
+            row.actualReps += index
+        }
+        let completedSnapshot = fullSets.prefix(2).map { ($0.id, $0.actualLoad, $0.actualReps) }
+        XCTAssertTrue(WorkoutService.canConvertTechnique(order: px.order, in: session),
+                      "the picker should remain available while the third full set is unperformed")
+
+        WorkoutService.convertTechnique(order: px.order, to: .restPause, in: session,
+                                        programme: programme, context: context)
+
+        XCTAssertEqual(px.specialSet, .restPause)
+        let after = session.sortedLogs.filter { $0.order == px.order && !$0.isWarmup }
+        for snapshot in completedSnapshot {
+            let preserved = try XCTUnwrap(after.first { $0.id == snapshot.0 })
+            XCTAssertTrue(preserved.completed)
+            XCTAssertEqual(preserved.actualLoad, snapshot.1, accuracy: 0.001)
+            XCTAssertEqual(preserved.actualReps, snapshot.2)
+        }
+
+        let restPauseRows = after.filter { $0.specialSet == .restPause }
+        XCTAssertEqual(restPauseRows.filter(\.countsForProgression).count, 1,
+                       "the final full-load anchor remains a normal Set")
+        XCTAssertEqual(restPauseRows.filter { !$0.countsForProgression }.count, 2,
+                       "only the two short continuation rows are labelled R-P")
+        XCTAssertEqual(after.filter(\.countsForProgression).count, 3,
+                       "conversion must not change the number of full working sets")
+
+        after.last { $0.countsForProgression }?.completed = true
+        XCTAssertFalse(WorkoutService.canConvertTechnique(order: px.order, in: session),
+                       "the picker locks once the final full set has been performed")
     }
 
     func testDeletePastSessionRemovesItAndRewindsSchedule() throws {

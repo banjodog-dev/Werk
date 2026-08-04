@@ -56,14 +56,16 @@ final class PeriodizationTests: XCTestCase {
 final class ProgressionEngineTests: XCTestCase {
     private func input(load: Double = 100, target: Int = 9, repMin: Int = 8, repMax: Int = 12,
                        actual: Int, rir: Double?, rule: ProgressionRule = .doubleProgression,
-                       sets: Int = 4, blockStart: Double = 100) -> ExerciseProgressInput {
+                       sets: Int = 4, blockStart: Double = 100, targetRIR: Double = 0,
+                       loadMode: LoadMode = .total) -> ExerciseProgressInput {
         let results = (0..<sets).map {
             WorkingSetResult(prescribedReps: target, actualReps: actual, load: load, rir: rir,
                              completed: $0 < sets)
         }
         return ExerciseProgressInput(repMin: repMin, repMax: repMax, prescribedSets: sets,
                                      currentLoad: load, currentRepTarget: target, loadIncrement: 2.5,
-                                     rule: rule, results: results, blockStartLoad: blockStart)
+                                     rule: rule, results: results, blockStartLoad: blockStart,
+                                     targetRIR: targetRIR, loadMode: loadMode)
     }
 
     private let normalCompleted = Periodization.position(week: 2, accumulationWeeks: 5)
@@ -112,6 +114,47 @@ final class ProgressionEngineTests: XCTestCase {
         XCTAssertEqual(u.action, .hold)
         XCTAssertEqual(u.newLoad, 100, accuracy: 0.001)
         XCTAssertEqual(u.newRepTarget, 9)
+    }
+
+    func testUntickedPrefilledRowsCannotEarnProgression() {
+        let done = WorkingSetResult(prescribedReps: 9, actualReps: 9, load: 100, rir: 2, completed: true)
+        // Real set rows are prefilled with their targets even while unticked. Those values are not
+        // performance and must not let one completed set progress a four-set prescription.
+        let placeholder = WorkingSetResult(prescribedReps: 9, actualReps: 9, load: 100,
+                                           rir: nil, completed: false)
+        let i = ExerciseProgressInput(repMin: 8, repMax: 12, prescribedSets: 4, currentLoad: 100,
+                                      currentRepTarget: 9, loadIncrement: 2.5,
+                                      rule: .doubleProgression,
+                                      results: [done, placeholder, placeholder, placeholder],
+                                      blockStartLoad: 100)
+        let u = ProgressionEngine.advance(i, completedWeek: normalCompleted, nextWeek: normalNext)
+        XCTAssertEqual(u.action, .hold)
+        XCTAssertEqual(u.newRepTarget, 9)
+        XCTAssertEqual(u.newLoad, 100, accuracy: 0.001)
+    }
+
+    func testHitRepsFarBelowTargetRIRRepeatsInsteadOfProgressing() {
+        let u = ProgressionEngine.advance(
+            input(target: 9, actual: 9, rir: 0, targetRIR: 3),
+            completedWeek: normalCompleted, nextWeek: normalNext)
+        XCTAssertEqual(u.action, .hold)
+        XCTAssertEqual(u.newRepTarget, 9)
+    }
+
+    func testMissingRepsAtZeroRIRUsesReachableBackoffPath() {
+        let u = ProgressionEngine.advance(input(target: 9, actual: 7, rir: 0),
+                                          completedWeek: normalCompleted, nextWeek: normalNext)
+        XCTAssertEqual(u.action, .reduce)
+        XCTAssertEqual(u.newLoad, 95, accuracy: 0.001)
+    }
+
+    func testAssistedProgressionRemovesRatherThanAddsAssistance() {
+        let u = ProgressionEngine.advance(
+            input(load: 20, target: 12, actual: 12, rir: 1, loadMode: .assisted),
+            completedWeek: normalCompleted, nextWeek: normalNext)
+        XCTAssertEqual(u.action, .addLoad)
+        XCTAssertEqual(u.newLoad, 17.5, accuracy: 0.001)
+        XCTAssertEqual(u.newRepTarget, 8)
     }
 
     func testReduceWhenOverreached() {
@@ -220,6 +263,86 @@ final class ProgressionEngineTests: XCTestCase {
         let u = ProgressionEngine.advance(input, completedWeek: normalCompleted, nextWeek: normalNext)
         XCTAssertEqual(u.action, .addLoad)
         XCTAssertEqual(u.newLoad, 102.5, accuracy: 0.001)
+    }
+}
+
+@MainActor
+final class PersonalRecordTests: XCTestCase {
+    private func prescription(mode: LoadMode = .total, increment: Double = 2.5) -> ExercisePrescription {
+        let p = ExercisePrescription()
+        p.exerciseID = mode == .added ? "pullup" : "pendlay_row"
+        p.loadModeRaw = mode.rawValue
+        p.loadIncrement = increment
+        p.bodyweightFactor = 1
+        p.unitCount = 1
+        p.metricRaw = SetMetric.reps.rawValue
+        p.currentRepTarget = 8
+        return p
+    }
+
+    private func set(id: String, load: Double, reps: Int, rir: Double,
+                     mode: LoadMode, index: Int = 0, bodyweight: Double = 80) -> SetLog {
+        let log = SetLog()
+        log.exerciseID = id
+        log.actualLoad = load
+        log.actualReps = reps
+        log.rir = rir
+        log.loadModeRaw = mode.rawValue
+        log.bodyweightAtTime = bodyweight
+        log.bodyweightFactor = 1
+        log.setIndex = index
+        log.completed = true
+        log.countsForProgression = true
+        return log
+    }
+
+    func testFirstWeightedPullUpIsLoadPBEvenBelowBodyweightE1RM() {
+        let baseline = Estimators.e1RM(load: 80, reps: 11, rir: 1)
+        let weighted = set(id: "pullup", load: 2.5, reps: 8, rir: 0, mode: .added)
+        XCTAssertLessThan(weighted.e1RM, baseline, "reproduces the high-rep-BW vs low-rep-weighted case")
+        XCTAssertTrue(WorkoutService.isPersonalRecord(
+            weighted, among: [weighted], bestHistoricalE1RM: baseline, bestHistoricalLoad: 0),
+            "a never-before-used external load is a load PB even when it is not an e1RM PB")
+    }
+
+    func testPendlayRowHeavierLoadIsPBEvenAfterRepReset() {
+        let baseline = Estimators.e1RM(load: 65, reps: 8, rir: 0)
+        let heavier = set(id: "pendlay_row", load: 67.5, reps: 6, rir: 0, mode: .total)
+        XCTAssertLessThan(heavier.e1RM, baseline, "reproduces the load-up/reps-down double progression step")
+        XCTAssertTrue(WorkoutService.isPersonalRecord(
+            heavier, among: [heavier], bestHistoricalE1RM: baseline, bestHistoricalLoad: 65))
+    }
+
+    func testPullUpHistoryOffersSeparateLoadAndE1RMTargets() throws {
+        let p = prescription(mode: .added)
+        let baseline = Estimators.e1RM(load: 80, reps: 11, rir: 1)
+
+        let loadTarget = try XCTUnwrap(
+            WorkoutService.nextLoadPersonalBest(bestHistoricalLoad: 0, prescription: p))
+        XCTAssertEqual(loadTarget, 2.5, accuracy: 0.001)
+        let strengthTarget = try XCTUnwrap(
+            WorkoutService.loadToBeat(e1RM: baseline, reps: 8, prescription: p, bodyweight: 80))
+        XCTAssertGreaterThan(strengthTarget, 2.5,
+                             "the two targets should explain why today's +2.5 is a load PB, not an e1RM PB")
+    }
+
+    func testToBeatTargetStrictlyBeatsInsteadOfRoundingToATie() throws {
+        let p = prescription(mode: .total)
+        // This baseline is exactly the e1RM of a loadable 100 × 8. The target must advance to the
+        // next plate step rather than ceil back to the tying 100.
+        let baseline = Estimators.e1RM(load: 100, reps: 8, rir: 0)
+        let target = try XCTUnwrap(
+            WorkoutService.loadToBeat(e1RM: baseline, reps: 8, prescription: p, bodyweight: 80))
+        XCTAssertEqual(target, 102.5, accuracy: 0.001)
+        XCTAssertGreaterThan(Estimators.e1RM(load: target, reps: 8, rir: 0), baseline)
+    }
+
+    func testAssistedLoadPBUsesLessAssistance() throws {
+        let p = prescription(mode: .assisted)
+        let target = try XCTUnwrap(
+            WorkoutService.nextLoadPersonalBest(bestHistoricalLoad: 20, prescription: p))
+        XCTAssertEqual(target, 17.5, accuracy: 0.001)
+        XCTAssertTrue(WorkoutService.isHarderLoad(17.5, than: 20, mode: .assisted))
     }
 }
 

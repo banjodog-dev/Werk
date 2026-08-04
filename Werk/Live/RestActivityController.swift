@@ -36,6 +36,27 @@ enum RestActivityController {
         activity.attributes.startedAt.addingTimeInterval(RestActivityAttributes.maxDuration)
     }
 
+    /// A normal local ActivityKit update refreshes the Smart Stack, but watchOS doesn't interrupt a
+    /// foreground app to show it. An *alerting* update does: while Apple's Workout app is frontmost,
+    /// watchOS presents Werk's compact Live Activity at the bottom of the display; pulling up or
+    /// tapping it opens the full rest card. Rest start is the useful transition to surface — routine
+    /// working-card reconciles stay silent, so scrolling/editing a workout never spams the wrist.
+    private nonisolated static func restStartedAlert(total: Int, exercise: String, nextSet: String?) -> AlertConfiguration {
+        let minutes = total / 60
+        let seconds = total % 60
+        let duration = String(format: "%d:%02d", minutes, seconds)
+        let title: LocalizedStringResource = "Rest · \(duration)"
+        let body: LocalizedStringResource
+        if let nextSet, !nextSet.isEmpty {
+            body = "Next: \(nextSet)"
+        } else if !exercise.isEmpty {
+            body = "\(exercise) complete"
+        } else {
+            body = "Get ready for your next set"
+        }
+        return AlertConfiguration(title: title, body: body, sound: .default)
+    }
+
     /// Create the workout activity, or reconcile an existing one (relaunch / tab-return / foreground).
     /// Never duplicates, and never *adopts a stale card from a different workout* — an activity
     /// orphaned by a force-quit or a programme delete/regenerate carries immutable `startedAt`/`dayName`
@@ -81,9 +102,10 @@ enum RestActivityController {
         }
     }
 
-    /// Begin a rest overlay (from `RestTimer.start`); preserves the working fields. `staleDate` is the
-    /// rest end so a rest that elapses while the app is suspended greys out — matching the old
-    /// lock-screen behaviour — instead of showing a live-but-frozen 0:00.
+    /// Begin a rest overlay (from `RestTimer.start`); preserves the working fields. This is an alerting
+    /// update so watchOS shows Werk's compact card even while another app (normally Workout) owns the
+    /// foreground. `staleDate` is the rest end so a rest that elapses while the app is suspended greys
+    /// out — matching the old lock-screen behaviour — instead of showing a live-but-frozen 0:00.
     static func enterRest(end: Date, total: Int, exercise: String, nextSet: String?) {
         enqueue {
             guard let activity = current else { return }   // no workout card yet ⇒ nothing to overlay
@@ -92,7 +114,9 @@ enum RestActivityController {
             s.restTotal = max(1, total)
             s.restExercise = exercise
             s.nextSet = nextSet
-            await activity.update(ActivityContent(state: s, staleDate: end))
+            let alert = restStartedAlert(total: s.restTotal, exercise: exercise, nextSet: nextSet)
+            await activity.update(ActivityContent(state: s, staleDate: end, relevanceScore: 100),
+                                  alertConfiguration: alert)
         }
     }
 

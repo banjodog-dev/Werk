@@ -407,10 +407,104 @@ enum WorkoutService {
     /// Most recent completed session's representative working load for an exercise, or nil.
     private static func lastLoggedLoad(exerciseID: String, sessions: [WorkoutSession]) -> Double? {
         for s in sessions.sorted(by: { $0.date > $1.date }) {
-            let working = (s.setLogs ?? []).filter { $0.exerciseID == exerciseID && !$0.isWarmup && $0.countsForProgression }
+            let working = (s.setLogs ?? []).filter {
+                $0.exerciseID == exerciseID && !$0.isWarmup && $0.countsForProgression && $0.completed
+            }
             if let rep = representativeLoad(working) { return rep }
         }
         return nil
+    }
+
+    private struct ExerciseResumeState {
+        let load: Double
+        let repTarget: Int
+        let blockStartLoad: Double
+    }
+
+    /// Reconstruct the prescription state that was lost when an exercise was swapped out. Uses the
+    /// latest completed, non-travel, non-deload session for the exact exercise and runs its results
+    /// through the same within-block progression engine as normal completion. This recovers both
+    /// sides of double progression: load stays put while reps climb, or increases after every set
+    /// clears the ceiling. Historical loads are converted into the active programme's unit first.
+    private static func exerciseResumeState(exerciseID: String, blueprint bp: PrescriptionBlueprint,
+                                            targetUnit: Units, context: ModelContext) -> ExerciseResumeState? {
+        let sessions = (try? context.fetch(FetchDescriptor<WorkoutSession>(
+            predicate: #Predicate { $0.isComplete && !$0.isTravel }))) ?? []
+        let programmes = (try? context.fetch(FetchDescriptor<Programme>())) ?? []
+
+        for session in sessions.sorted(by: { $0.date > $1.date }) {
+            let sourceProgramme = programmes.first { $0.uuid == session.programmeID }
+            let accumulationWeeks = sourceProgramme?.accumulationWeeks ?? 5
+            let sourcePosition = Periodization.position(week: session.week,
+                                                        accumulationWeeks: accumulationWeeks)
+            guard !sourcePosition.isDeload else { continue }
+
+            let rows = session.sortedLogs.filter {
+                $0.exerciseID == exerciseID && !$0.isWarmup && $0.countsForProgression
+            }
+            guard rows.contains(where: { $0.completed && $0.actualReps > 0 }),
+                  let loggedLoad = representativeLoad(rows) else { continue }
+
+            let conv = UnitConvert(stored: sourceProgramme?.units ?? targetUnit, display: targetUnit)
+            let inc = bp.loadIncrement > 0 ? bp.loadIncrement : targetUnit.smallIncrement
+            let currentLoad = Estimators.round(conv.toDisplay(loggedLoad), to: inc)
+            let gating = rows.filter { $0.specialSet != .topSetBackoff }
+            let prescribed = (gating.isEmpty ? rows : gating).map(\.prescribedReps).max() ?? bp.repMin
+            let currentTarget = min(bp.repMax, max(bp.repMin, prescribed))
+            let results = rows.map {
+                WorkingSetResult(prescribedReps: $0.prescribedReps,
+                                 actualReps: $0.actualReps,
+                                 load: conv.toDisplay($0.actualLoad),
+                                 rir: $0.completed ? $0.rir : nil,
+                                 completed: $0.completed,
+                                 gatesProgression: $0.specialSet != .topSetBackoff)
+            }
+            let input = ExerciseProgressInput(
+                repMin: bp.repMin, repMax: bp.repMax, prescribedSets: bp.sets,
+                currentLoad: currentLoad, currentRepTarget: currentTarget,
+                loadIncrement: inc, rule: bp.progressionRule, results: results,
+                blockStartLoad: currentLoad,
+                repStep: bp.metric == .duration ? bp.metric.durationStepSeconds : 1,
+                // Recreate the source week's effort target; `rir` on each row is the reported result.
+                targetRIR: Periodization.targetRIR(at: sourcePosition),
+                loadMode: bp.loadMode)
+            // Neutral adjacent accumulation weeks deliberately avoid applying a scheduled deload or
+            // new-block transition a second time; only the logged performance earns the resume step.
+            let completed = Periodization.position(week: 2, accumulationWeeks: 5)
+            let next = Periodization.position(week: 3, accumulationWeeks: 5)
+            let update = ProgressionEngine.advance(input, completedWeek: completed, nextWeek: next)
+            return ExerciseResumeState(load: update.newLoad, repTarget: update.newRepTarget,
+                                       blockStartLoad: currentLoad)
+        }
+        return nil
+    }
+
+    /// Repair prescriptions created by the old swap path, which marked a known exercise as a fresh
+    /// cold-start estimate. Idempotent: once exact history restores the state, `loadEstimated` is
+    /// cleared. Any materialised session slot with no completed work is rebuilt too—even if the
+    /// overall workout timer has started—because no real set is discarded.
+    @discardableResult
+    static func resumeEstimatedLoadsFromHistory(_ programme: Programme,
+                                                context: ModelContext) -> Int {
+        var repaired = 0
+        for day in programme.sortedDays {
+            for p in day.sortedPrescriptions where !p.oneOff && p.loadEstimated {
+                let bp = blueprint(from: p, sets: p.baseSets, load: nil)
+                guard let state = exerciseResumeState(exerciseID: p.exerciseID, blueprint: bp,
+                                                      targetUnit: programme.units, context: context)
+                else { continue }
+                p.currentLoad = state.load
+                p.currentRepTarget = state.repTarget
+                p.blockStartLoad = state.blockStartLoad
+                p.loadEstimated = false
+                propagateSwapToFutureSessions(order: p.order, spec: spec(from: p), fromWeek: 1,
+                                              dayIndex: day.dayIndex, programme: programme,
+                                              context: context)
+                repaired += 1
+            }
+        }
+        if repaired > 0 { try? context.save() }
+        return repaired
     }
 
     // MARK: - Add an extra exercise for one session
@@ -854,10 +948,11 @@ enum WorkoutService {
                        unitCount: p.unitCount, metric: p.metric)
     }
 
-    private static func spec(from bp: PrescriptionBlueprint, order: Int) -> SetSpec {
+    private static func spec(from bp: PrescriptionBlueprint, order: Int,
+                             load: Double? = nil, repTarget: Int? = nil) -> SetSpec {
         SetSpec(order: order, exerciseID: bp.exerciseID, exerciseName: bp.exerciseName,
                 primaryMuscle: bp.primaryMuscle, secondaryMuscles: bp.secondaryMuscles, role: bp.role,
-                currentLoad: bp.initialLoad, currentRepTarget: bp.repMin, repMin: bp.repMin,
+                currentLoad: load ?? bp.initialLoad, currentRepTarget: repTarget ?? bp.repMin, repMin: bp.repMin,
                 repMax: bp.repMax, currentRIR: bp.targetRIR, sets: bp.sets, loadIncrement: bp.loadIncrement,
                 specialSet: bp.specialSet, loadMode: bp.loadMode, bodyweightFactor: bp.bodyweightFactor,
                 unitCount: bp.unitCount, metric: bp.metric)
@@ -1056,6 +1151,13 @@ enum WorkoutService {
                      input: TrainingInput, session: WorkoutSession?,
                      programme: Programme, context: ModelContext) {
         let bp = ProgrammeFactory.makePrescription(def: def, role: p.role, input: input)
+        // A swap is often a return to a lift already trained in this programme. Reconstruct the
+        // next earned double-progression step from that lift's latest real session instead of
+        // throwing away its history and falling back to a generic cold-start estimate.
+        let resume = exerciseResumeState(exerciseID: def.id, blueprint: bp,
+                                         targetUnit: programme.units, context: context)
+        let resumedLoad = resume?.load ?? bp.initialLoad
+        let resumedRepTarget = resume?.repTarget ?? bp.repMin
         switch scope {
         case .futureWeeks:
             p.exerciseID = bp.exerciseID
@@ -1073,14 +1175,14 @@ enum WorkoutService {
             p.loadIncrement = bp.loadIncrement
             p.loadModeRaw = bp.loadMode.rawValue
             p.bodyweightFactor = bp.bodyweightFactor
-            p.loadEstimated = bp.loadEstimated
+            p.loadEstimated = resume == nil && bp.loadEstimated
             p.unitCount = bp.unitCount
             p.unilateral = bp.unilateral
             p.metricRaw = bp.metric.rawValue
-            p.currentLoad = bp.initialLoad
-            p.currentRepTarget = bp.repMin
+            p.currentLoad = resumedLoad
+            p.currentRepTarget = resumedRepTarget
             p.currentRIR = bp.targetRIR
-            p.blockStartLoad = bp.initialLoad
+            p.blockStartLoad = resume?.blockStartLoad ?? bp.initialLoad
             // The blueprint's RIR is a week-1 value (3); resync the prescription to the session's week
             // so ProgrammeView and the coach grounding match the rows (which rebuildLogs already fixes).
             if let session {
@@ -1096,7 +1198,9 @@ enum WorkoutService {
                                           programme: programme, context: context)
         case .thisSession:
             if let session {
-                rebuildLogs(spec(from: bp, order: p.order), in: session, programme: programme, context: context)
+                rebuildLogs(spec(from: bp, order: p.order, load: resumedLoad,
+                                 repTarget: resumedRepTarget),
+                            in: session, programme: programme, context: context)
             }
         }
         try? context.save()
@@ -1104,31 +1208,91 @@ enum WorkoutService {
 
     // MARK: - Special-set technique (straight ↔ drop set ↔ rest-pause)
 
-    /// Change a slot's intensity technique on the final working set — the per-exercise choice Jordan
-    /// wanted from the card menu (tap to cycle Straight / Drop set / Rest-pause). Writes the choice
-    /// onto the PRESCRIPTION (so it carries into future weeks, and the card subtitle stays in step)
-    /// AND, when the exercise hasn't been worked yet this session, regenerates today's rows so the
-    /// new cluster (and its rests — drop = continuous, rest-pause = 15s bursts) appear immediately.
-    /// Once a working set of the slot is logged the template still updates, but today's rows are left
-    /// intact so nothing already recorded is discarded. `order` (the join key) is never renumbered.
-    /// Whether a slot can still be restyled this session: no working set has been logged yet, so its
-    /// rows can be regenerated with the new technique without discarding real work. The card gates the
-    /// picker on this so a technique change is always atomic (prescription + rows together).
+    /// Change a slot's intensity technique on its final full working set. Completed full sets are
+    /// preserved; only the still-unperformed tail is reshaped. This lets someone finish set two,
+    /// decide they do not want to strip plates, and turn the final drop cluster into rest-pause
+    /// without losing either logged work or edits to the working load.
+    ///
+    /// The full-load anchor remains a progression-bearing row (and is therefore labelled "Set").
+    /// Only the lighter drops / short rest-pause bursts are continuation rows labelled Drop / R-P.
+    /// The prescription is updated too, so the choice carries into future weeks.
     static func canConvertTechnique(order: Int, in session: WorkoutSession) -> Bool {
-        !session.sortedLogs.contains { $0.order == order && !$0.isWarmup && $0.completed }
+        guard !session.isTravel else { return false }
+        let slot = session.sortedLogs.filter { $0.order == order && !$0.isWarmup }
+        // Once any continuation has been performed, changing the cluster would rewrite real work.
+        guard !slot.contains(where: { isContinuation($0) && $0.completed }) else { return false }
+        // Stay editable until the final full set is ticked, not merely until set one is ticked.
+        return slot.last(where: { !isContinuation($0) })?.completed == false
     }
 
     static func convertTechnique(order: Int, to special: SpecialSet, in session: WorkoutSession,
                                  programme: Programme, context: ModelContext) {
         guard let p = prescription(forOrder: order, dayIndex: session.dayIndex, in: programme),
               p.specialSet != special,
-              // Only restyle a slot that hasn't been worked yet — otherwise we'd either discard logged
-              // sets or leave the card's technique label ahead of the rows it describes. Apply the
-              // change and rebuild the rows together, or not at all.
+              special == .none || special == .dropSet || special == .restPause,
               canConvertTechnique(order: order, in: session) else { return }
         p.specialSetRaw = special.rawValue
-        rebuildLogs(spec(from: p), in: session, programme: programme, context: context)
+
+        let slot = session.sortedLogs.filter { $0.order == order }
+        let continuations = slot.filter { !$0.isWarmup && isContinuation($0) }
+        // The guard above guarantees completed continuation work is absent, so these are safe to
+        // replace. Completed full sets and warm-ups remain the same model objects.
+        for row in continuations { context.delete(row) }
+
+        let primary = slot.filter { !$0.isWarmup && !isContinuation($0) }
+        guard let anchor = primary.last, !anchor.completed else { return }
+        for row in primary where !row.completed {
+            row.specialSetRaw = SpecialSet.none.rawValue
+            row.countsForProgression = true
+        }
+
+        let pos = Periodization.position(week: session.week,
+                                          accumulationWeeks: programme.accumulationWeeks)
+        if !pos.isDeload, special != .none, anchor.actualLoad > 0 {
+            // The anchor carries the technique structurally but remains a normal full set for
+            // labelling and progression. Only rows cloned beneath it are continuation work.
+            anchor.specialSetRaw = special.rawValue
+            anchor.countsForProgression = true
+            appendTechniqueContinuations(after: anchor, special: special, prescription: p,
+                                         session: session, context: context)
+        }
         try? context.save()
+    }
+
+    /// Append the non-counting tail of a drop/rest-pause cluster beneath its full-load anchor.
+    /// Kept separate from `makeSets` because an in-session conversion must preserve completed rows
+    /// instead of deleting and regenerating the whole exercise.
+    private static func appendTechniqueContinuations(after anchor: SetLog, special: SpecialSet,
+                                                     prescription p: ExercisePrescription,
+                                                     session: WorkoutSession, context: ModelContext) {
+        switch special {
+        case .dropSet:
+            var load = anchor.actualLoad
+            for offset in 1...dropSetDropCount {
+                load = nextDropLoad(load, increment: p.loadIncrement)
+                guard load >= p.loadIncrement, load < anchor.actualLoad else { break }
+                let row = cloneStraightSet(from: anchor, session: session, context: context)
+                row.setIndex = anchor.setIndex + offset
+                row.specialSetRaw = SpecialSet.dropSet.rawValue
+                row.countsForProgression = false
+                row.prescribedLoad = load
+                row.actualLoad = load
+                row.prescribedReps = p.repMax
+                row.actualReps = p.repMax
+            }
+        case .restPause:
+            let burstReps = max(3, p.repMin / 2)
+            for offset in 1...restPauseBurstCount {
+                let row = cloneStraightSet(from: anchor, session: session, context: context)
+                row.setIndex = anchor.setIndex + offset
+                row.specialSetRaw = SpecialSet.restPause.rawValue
+                row.countsForProgression = false
+                row.prescribedReps = burstReps
+                row.actualReps = burstReps
+            }
+        case .none, .topSetBackoff, .backoff, .myoReps, .amrapFinisher:
+            break
+        }
     }
 
     // MARK: - Coach live-session mutations (skip / set count / load)
@@ -1380,28 +1544,49 @@ enum WorkoutService {
         let lastDrops: Int        // completed drop sub-sets that session, summarised as "+N drops"
         let lastDate: Date        // when that session happened
         let bestE1RM: Double      // best e1RM across ALL completed history; 0 ⇒ no usable history
+        /// Hardest external displayed load in the target unit (nil for pure bodyweight). For
+        /// total/added work higher is harder; for assisted work lower assistance is harder.
+        let bestLoad: Double?
     }
 
-    /// Build the per-exercise history map for a programme in ONE fetch of its completed sessions.
+    /// Build the per-exercise history map in ONE fetch of completed sessions. Records are lifetime,
+    /// matching the exercise-history sheet; values from older programmes are normalised into the
+    /// active programme's unit before comparison.
     /// The Today screen loads this once per session (never inside a card/row body — a workout can
     /// have 100+ set rows and fetching per row would wreck scrolling) and hands each card its entry.
     /// The in-progress session is never `isComplete`, so it excludes itself; travel sessions are
     /// real work and count. "Last time" is the most recent completed session containing completed
     /// working sets for the exercise.
     static func exerciseHistories(for programme: Programme, context: ModelContext) -> [String: ExerciseHistory] {
-        let id = programme.uuid
         let sessions = (try? context.fetch(FetchDescriptor<WorkoutSession>(
-            predicate: #Predicate { $0.programmeID == id && $0.isComplete }))) ?? []
+            predicate: #Predicate { $0.isComplete }))) ?? []
+        var unitByProgramme: [String: Units] = [:]
+        for p in (try? context.fetch(FetchDescriptor<Programme>())) ?? [] { unitByProgramme[p.uuid] = p.units }
 
         var latest: [String: (date: Date, sets: [ExerciseHistory.PastSet], drops: Int)] = [:]
         var best: [String: Double] = [:]
+        var bestLoad: [String: Double] = [:]
         for s in sessions {
+            let conv = UnitConvert(stored: unitByProgramme[s.programmeID] ?? programme.units,
+                                   display: programme.units)
             var byExercise: [String: [SetLog]] = [:]
             for log in s.sortedLogs where !log.isWarmup && log.completed {
                 byExercise[log.exerciseID, default: []].append(log)
                 // The PR baseline is *everything* ever done — including drop sub-sets and travel
                 // work. A new set only earns the badge by beating every set on record.
-                best[log.exerciseID] = max(best[log.exerciseID] ?? 0, log.e1RM)
+                best[log.exerciseID] = max(best[log.exerciseID] ?? 0, conv.toDisplay(log.e1RM))
+                if (log.countsForProgression || s.isTravel), log.loadMode != .bodyweight {
+                    let displayed = conv.toDisplay(log.actualLoad)
+                    if let prior = bestLoad[log.exerciseID] {
+                        if isHarderLoad(displayed, than: prior, mode: log.loadMode) {
+                            bestLoad[log.exerciseID] = displayed
+                        }
+                    } else {
+                        // Optional state matters: +0 is a real baseline for an unweighted `.added`
+                        // pull-up, while nil means the movement has never established a load best.
+                        bestLoad[log.exerciseID] = displayed
+                    }
+                }
             }
             for (exID, sets) in byExercise {
                 // "Last time" lists the counting sets; drop sub-sets are only tallied. A session
@@ -1412,13 +1597,15 @@ enum WorkoutService {
                 guard !counting.isEmpty else { continue }
                 if let current = latest[exID], current.date >= s.date { continue }
                 latest[exID] = (s.date,
-                                counting.map { .init(load: $0.actualLoad, reps: $0.actualReps, rir: $0.rir) },
+                                counting.map { .init(load: conv.toDisplay($0.actualLoad),
+                                                     reps: $0.actualReps, rir: $0.rir) },
                                 sets.count - counting.count)
             }
         }
         return latest.reduce(into: [:]) { out, entry in
             out[entry.key] = ExerciseHistory(lastSets: entry.value.sets, lastDrops: entry.value.drops,
-                                             lastDate: entry.value.date, bestE1RM: best[entry.key] ?? 0)
+                                             lastDate: entry.value.date, bestE1RM: best[entry.key] ?? 0,
+                                             bestLoad: bestLoad[entry.key])
         }
     }
 
@@ -1436,10 +1623,12 @@ enum WorkoutService {
             let sets: [ExerciseHistory.PastSet]   // completed counting sets, in performed order
             let drops: Int                        // completed drop sub-sets, summarised as "+N drops"
             let bestE1RM: Double                  // best e1RM this session (0 for a timed hold)
+            let bestLoad: Double?                  // hardest external load this session
             let holdsPR: Bool                     // this session holds the all-time record (e1RM or hold)
         }
         let sessions: [Session]        // newest first
         let bestE1RM: Double           // best e1RM across all history (0 ⇒ none, or a timed hold)
+        let bestLoad: Double?           // hardest external displayed load; nil for pure bodyweight
         let recordLoad: Double         // displayed load of the record set
         let recordReps: Int
         let recordDate: Date?
@@ -1462,6 +1651,7 @@ enum WorkoutService {
 
         var rows: [ExerciseFullHistory.Session] = []
         var bestE1RM = 0.0
+        var bestLoad: Double?
         var record: (load: Double, reps: Int, date: Date)?
         var isDuration = false
         var bestHoldSeconds = 0
@@ -1477,6 +1667,21 @@ enum WorkoutService {
             // and loads are load-like, so they scale linearly; hold seconds are NOT converted.
             let conv = UnitConvert(stored: unitByProgramme[s.programmeID] ?? targetUnit, display: targetUnit)
             let sessionIsHold = counting.contains { $0.metric == .duration }
+
+            var sessionBestLoad: Double?
+            for log in counting where log.loadMode != .bodyweight {
+                let displayed = conv.toDisplay(log.actualLoad)
+                if let prior = sessionBestLoad {
+                    if isHarderLoad(displayed, than: prior, mode: log.loadMode) { sessionBestLoad = displayed }
+                } else {
+                    sessionBestLoad = displayed
+                }
+                if let prior = bestLoad {
+                    if isHarderLoad(displayed, than: prior, mode: log.loadMode) { bestLoad = displayed }
+                } else {
+                    bestLoad = displayed
+                }
+            }
 
             var sessionBest = 0.0
             for log in logs {
@@ -1495,34 +1700,67 @@ enum WorkoutService {
             rows.append(.init(date: s.date, week: s.week, isTravel: s.isTravel, isHold: sessionIsHold,
                               sets: counting.map { .init(load: conv.toDisplay($0.actualLoad),
                                                          reps: $0.actualReps, rir: $0.rir) },
-                              drops: logs.count - counting.count, bestE1RM: sessionBest, holdsPR: false))
+                              drops: logs.count - counting.count, bestE1RM: sessionBest,
+                              bestLoad: sessionBestLoad, holdsPR: false))
         }
         rows.sort { $0.date > $1.date }   // newest first
         // Flag the record-holding session so the list can badge it — by e1RM for loaded lifts, by the
         // longest hold for timed ones (which always have e1RM 0, so the e1RM rule never fires there).
         let flagged = rows.map { row -> ExerciseFullHistory.Session in
             let holds: Bool
-            if bestE1RM > 0 {
-                holds = row.bestE1RM >= bestE1RM - 0.0001
+            if bestE1RM > 0 || bestLoad != nil {
+                let strengthRecord = bestE1RM > 0 && row.bestE1RM >= bestE1RM - 0.0001
+                let loadRecord = bestLoad.map { best in
+                    row.bestLoad.map { abs($0 - best) < 0.0001 } ?? false
+                } ?? false
+                holds = strengthRecord || loadRecord
             } else {
                 holds = bestHoldSeconds > 0 && row.date == holdRecordDate
             }
             guard holds else { return row }
             return .init(date: row.date, week: row.week, isTravel: row.isTravel, isHold: row.isHold,
-                         sets: row.sets, drops: row.drops, bestE1RM: row.bestE1RM, holdsPR: true)
+                         sets: row.sets, drops: row.drops, bestE1RM: row.bestE1RM,
+                         bestLoad: row.bestLoad, holdsPR: true)
         }
-        return ExerciseFullHistory(sessions: flagged, bestE1RM: bestE1RM,
+        return ExerciseFullHistory(sessions: flagged, bestE1RM: bestE1RM, bestLoad: bestLoad,
                                    recordLoad: record?.load ?? 0, recordReps: record?.reps ?? 0,
                                    recordDate: record?.date, isDuration: isDuration,
                                    bestHoldSeconds: bestHoldSeconds, bestHoldLoad: bestHoldLoad)
     }
 
-    /// The displayed load that, for `reps` clean reps at RIR 0, would MORE THAN match `e1RM` — i.e. the
-    /// number to hit to set a new PR at that rep target. Backed out through the prescription's load mode
-    /// (so weighted / assisted / per-hand-dumbbell lifts read correctly). A PR must STRICTLY beat the
-    /// baseline, so the tie-load is rounded toward "harder" (UP for total/added, DOWN for assisted's
-    /// assistance) to the next loadable step — hitting the shown number then clears the record rather
-    /// than tying it. nil when there's no usable baseline, for pure-bodyweight movements, or timed holds.
+    /// Whether `candidate` is a harder displayed external load than `baseline`. For assistance the
+    /// direction is inverted: 15 kg assistance is a load PB after 20 kg assistance.
+    static func isHarderLoad(_ candidate: Double, than baseline: Double, mode: LoadMode) -> Bool {
+        switch mode {
+        case .total, .added: return candidate > baseline + 0.0001
+        case .assisted:     return candidate < baseline - 0.0001
+        case .bodyweight:   return false
+        }
+    }
+
+    /// Next loadable displayed number that establishes an external-load PB. This is deliberately
+    /// separate from estimated 1RM: +2.5 kg on a first weighted pull-up is a real load PB even when
+    /// a prior high-rep bodyweight set still has the higher e1RM.
+    static func nextLoadPersonalBest(bestHistoricalLoad: Double?,
+                                     prescription p: ExercisePrescription) -> Double? {
+        guard let bestHistoricalLoad, p.metric == .reps, p.loadMode != .bodyweight else { return nil }
+        let inc = p.loadIncrement > 0 ? p.loadIncrement : Units.kg.smallIncrement
+        switch p.loadMode {
+        case .total, .added:
+            var target = (bestHistoricalLoad / inc).rounded(.up) * inc
+            if target <= bestHistoricalLoad + 0.0001 { target += inc }
+            return target
+        case .assisted:
+            var target = max(0, (bestHistoricalLoad / inc).rounded(.down) * inc)
+            if target >= bestHistoricalLoad - 0.0001 { target = max(0, target - inc) }
+            return target < bestHistoricalLoad ? target : nil
+        case .bodyweight: return nil
+        }
+    }
+
+    /// The displayed load that, for `reps` clean reps at RIR 0, STRICTLY beats `e1RM`. The candidate
+    /// is validated through the same effective-load/e1RM pipeline used to stamp a record; this avoids
+    /// an exact increment boundary being rounded to a tie and advertised as a winning target.
     static func loadToBeat(e1RM: Double, reps: Int, prescription p: ExercisePrescription,
                            bodyweight: Double) -> Double? {
         guard e1RM > 0, reps > 0, p.metric == .reps, p.loadMode != .bodyweight else { return nil }
@@ -1531,34 +1769,61 @@ enum WorkoutService {
         let combined = p.loadMode.displayed(forEffective: effective, bodyweight: bodyweight, factor: p.bodyweightFactor)
         let inc = p.loadIncrement > 0 ? p.loadIncrement : Units.kg.smallIncrement
         let raw = combined / Double(max(1, p.unitCount))
+        let beatsBaseline: (Double) -> Bool = { displayed in
+            let combined = displayed * Double(max(1, p.unitCount))
+            let effective = p.loadMode.effectiveLoad(displayed: combined, bodyweight: bodyweight,
+                                                     factor: p.bodyweightFactor)
+            return Estimators.e1RM(load: effective, reps: reps, rir: 0) > e1RM + 0.0001
+        }
+        var target: Double
         switch p.loadMode {
         case .added, .total:
-            let target = (raw / inc).rounded(.up) * inc          // ceil: more weight = harder
-            return p.loadMode == .added && target < inc ? nil : max(inc, target)
+            target = max(p.loadMode == .total ? inc : 0, (raw / inc).rounded(.up) * inc)
+            if !beatsBaseline(target) { target += inc }
         case .assisted:
-            return max(0, (raw / inc).rounded(.down) * inc)      // floor: less assistance = harder (0 ⇒ none)
+            target = max(0, (raw / inc).rounded(.down) * inc)
+            if !beatsBaseline(target) { target = max(0, target - inc) }
         case .bodyweight:
             return nil
         }
+        return beatsBaseline(target) ? target : nil
     }
 
-    /// Whether a just-completed set is a personal record: its e1RM strictly beats BOTH the best
-    /// historical e1RM for the exercise AND every set already completed for it this session.
-    /// `bestHistoricalE1RM == 0` (no history) never flags — a first-ever session would otherwise
-    /// read as wall-to-wall PRs. Reduced drop-set sub-sets never qualify (their `countsForProgression`
-    /// is false), but travel sets — also non-progressing — DO: out-lifting your best in a hotel gym
-    /// is still a personal record, it just doesn't move the programme.
+    /// Whether a just-completed set establishes either a strength PB (best e1RM) OR an external-load
+    /// PB. A first-ever session still establishes the baseline without wall-to-wall badges. Reduced
+    /// drop sub-sets never qualify; travel sets do, even though they do not move the programme.
     static func isPersonalRecord(_ log: SetLog, among exerciseSets: [SetLog],
-                                 bestHistoricalE1RM: Double) -> Bool {
+                                 bestHistoricalE1RM: Double,
+                                 bestHistoricalLoad: Double? = nil) -> Bool {
         guard !log.isWarmup, log.completed, log.actualReps > 0 else { return false }
         guard log.countsForProgression || log.session?.isTravel == true else { return false }
-        guard bestHistoricalE1RM > 0 else { return false }
+        let peers = exerciseSets.filter {
+            $0 !== log && !$0.isWarmup && $0.completed && $0.exerciseID == log.exerciseID
+                && ($0.countsForProgression || $0.session?.isTravel == true)
+        }
+
         let e = log.e1RM
-        guard e > 0, e > bestHistoricalE1RM else { return false }
-        let sessionBest = exerciseSets
-            .filter { $0 !== log && !$0.isWarmup && $0.completed && $0.exerciseID == log.exerciseID }
-            .map(\.e1RM).max() ?? 0
-        return e > sessionBest
+        let isStrengthPB = bestHistoricalE1RM > 0 && e > bestHistoricalE1RM + 0.0001
+            && peers.allSatisfy { peer in
+                if peer.e1RM > e + 0.0001 { return false }
+                if abs(peer.e1RM - e) < 0.0001 { return peer.setIndex > log.setIndex }
+                return true
+            }
+
+        let isLoadPB: Bool
+        if let bestHistoricalLoad, log.loadMode != .bodyweight,
+           isHarderLoad(log.actualLoad, than: bestHistoricalLoad, mode: log.loadMode) {
+            // When several sets use the same new heaviest load, badge the first one rather than all
+            // of them (or none of them after a full-card restamp).
+            isLoadPB = peers.allSatisfy { peer in
+                if isHarderLoad(peer.actualLoad, than: log.actualLoad, mode: log.loadMode) { return false }
+                if abs(peer.actualLoad - log.actualLoad) < 0.0001 { return peer.setIndex > log.setIndex }
+                return true
+            }
+        } else {
+            isLoadPB = false
+        }
+        return isStrengthPB || isLoadPB
     }
 
     // MARK: - Completion + auto-progression
@@ -1575,7 +1840,7 @@ enum WorkoutService {
             let bestReps: Int
             let nextLoad: Double          // displayed load prescribed for next time
             let nextRepTarget: Int
-            let progressed: Bool          // next prescription is heavier or higher-rep
+            let progressed: Bool          // next prescription is harder or higher-rep
             let isPR: Bool                // a set of this lift was flagged a personal record
         }
         /// Something the session did differently from the plan that the athlete may want to keep.
@@ -1746,7 +2011,9 @@ enum WorkoutService {
                 loadIncrement: p.loadIncrement, rule: p.progressionRule,
                 results: results, blockStartLoad: p.blockStartLoad,
                 // A timed hold climbs in seconds, not single reps.
-                repStep: p.metric == .duration ? p.metric.durationStepSeconds : 1
+                repStep: p.metric == .duration ? p.metric.durationStepSeconds : 1,
+                targetRIR: p.currentRIR,
+                loadMode: p.loadMode
             )
             let update = ProgressionEngine.advance(input, completedWeek: completedWeek, nextWeek: nextWeek)
             p.currentLoad = update.newLoad
@@ -1915,18 +2182,22 @@ enum WorkoutService {
             name: p.exerciseName, loadMode: p.loadMode, metric: p.metric,
             bestLoad: best?.actualLoad ?? 0, bestReps: best?.actualReps ?? 0,
             nextLoad: p.currentLoad, nextRepTarget: p.currentRepTarget,
-            progressed: p.currentLoad > oldLoad || p.currentRepTarget > oldRep,
+            progressed: isHarderLoad(p.currentLoad, than: oldLoad, mode: p.loadMode)
+                || p.currentRepTarget > oldRep,
             isPR: isPR)
     }
 
-    /// The load the athlete actually worked at across a set of working sets — the heaviest completed
+    /// The load the athlete actually worked at across a set of working sets — the hardest completed
     /// set (falling back to any set if none were ticked). Used to sync the prescription to reality.
+    /// For assisted work, the smallest number is hardest because it means less assistance.
     /// Returns nil only when there are no sets at all. Note: 0 is a valid result (bodyweight).
     private static func representativeLoad(_ sets: [SetLog]) -> Double? {
         let completed = sets.filter(\.completed)
         let pool = completed.isEmpty ? sets : completed
         guard !pool.isEmpty else { return nil }
-        return pool.map(\.actualLoad).max()
+        return pool.first?.loadMode == .assisted
+            ? pool.map(\.actualLoad).min()
+            : pool.map(\.actualLoad).max()
     }
 
     /// Calibrated next-week displayed load for a just-completed estimated lift, derived purely from

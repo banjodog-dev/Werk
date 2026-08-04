@@ -356,13 +356,19 @@ private struct SessionScroll: View {
             // Keyed by the PERFORMED exercise id (a this-session swap rewrites the logs, not the
             // prescription) so the stats match the cards.
             let h = history[performedExerciseID(order: p.order)]
-            if let lastTop = h?.lastSets.map(\.load).max() {
+            let previousLoads = h?.lastSets.map(\.load) ?? []
+            let lastTop = p.loadMode == .assisted ? previousLoads.min() : previousLoads.max()
+            if let lastTop {
                 let lastReps = h?.lastSets.map(\.reps).max() ?? 0
-                let heavier = p.currentLoad > lastTop + 0.01
+                let harder = WorkoutService.isHarderLoad(p.currentLoad, than: lastTop, mode: p.loadMode)
                 let sameLoadMoreReps = abs(p.currentLoad - lastTop) < 0.01 && p.currentRepTarget > lastReps
-                if heavier || sameLoadMoreReps { movingUp.append(p.exerciseName) }   // same rule as the card arrow
+                if harder || sameLoadMoreReps { movingUp.append(p.exerciseName) }   // same rule as the card arrow
             }
-            if let best = h?.bestE1RM, best > 0, p.metric == .reps {
+            if let loadBest = h?.bestLoad, p.metric == .reps,
+               WorkoutService.isHarderLoad(p.currentLoad, than: loadBest, mode: p.loadMode) {
+                let text = "\(Format.load(p.currentLoad, units: programme.units, display: displayUnits, increment: p.loadIncrement, mode: p.loadMode)) × \(p.currentRepTarget) · load PB"
+                if bestPR == nil || bestPR!.gap < 2 { bestPR = (p.exerciseName, text, 2) }
+            } else if let best = h?.bestE1RM, best > 0, p.metric == .reps {
                 let eff = p.loadMode.effectiveLoad(displayed: combined, bodyweight: bw, factor: p.bodyweightFactor)
                 let gap = Estimators.e1RM(load: eff, reps: p.currentRepTarget, rir: 0) / best
                 if gap >= 0.98,
@@ -492,6 +498,7 @@ private struct SessionScroll: View {
                                          WorkoutService.convertTechnique(order: order, to: tech, in: session,
                                                                          programme: programme, context: context)
                                      },
+                                     canConvertTechnique: WorkoutService.canConvertTechnique(order: order, in: session),
                                      onSetCountChange: { count in
                                          _ = WorkoutService.setSetCount(order: order, to: count, in: session,
                                                                         programme: programme, context: context)
@@ -871,6 +878,9 @@ private struct ExerciseCard: View {
     /// Change this exercise's intensity technique (straight / drop set / rest-pause) — per-exercise,
     /// applied to the prescription and today's not-yet-worked rows.
     var onConvertTechnique: (SpecialSet) -> Void = { _ in }
+    /// Remains true while at least one full working set is unperformed. Completed full sets survive
+    /// a conversion; completed drop/R-P continuation work locks it.
+    var canConvertTechnique: Bool = true
     /// Add or remove working sets on this exercise, for today only.
     var onSetCountChange: (Int) -> Void = { _ in }
     /// This slot's current working-set count, and the floor it can't go below (already-logged sets).
@@ -991,9 +1001,9 @@ private struct ExerciseCard: View {
             } label: {
                 Label("Technique: \(prescription.specialSet.display)", systemImage: "bolt")
             }
-            // Locked once a working set is logged — a restyle regenerates the slot's rows, so it can
-            // only apply before you've started the exercise (or it takes effect next session).
-            .disabled(techniqueLocked)
+            // Available while at least one full set remains. Completed sets are preserved and only
+            // the unfinished tail is reshaped, so deciding on rest-pause after set two is safe.
+            .disabled(!canConvertTechnique)
         } label: {
             // Centre-aligned (not baseline): a caption-sized icon on a 24pt serif baseline sat
             // visually low — centring puts the chevron at the title's optical middle.
@@ -1028,12 +1038,6 @@ private struct ExerciseCard: View {
         Binding(get: { prescription.specialSet }, set: { onConvertTechnique($0) })
     }
 
-    /// A restyle regenerates the slot's not-yet-done rows, so it's disallowed once a working set of
-    /// this exercise has been logged this session (mirrors `WorkoutService.canConvertTechnique`).
-    private var techniqueLocked: Bool {
-        logs.contains { !$0.isWarmup && $0.completed }
-    }
-
     /// Common gym rest lengths, plus the current value when the designer picked something odd —
     /// the Picker needs the selection present or it shows nothing checked.
     private var restChoices: [Int] {
@@ -1051,13 +1055,15 @@ private struct ExerciseCard: View {
         Array(Set(Array(max(1, minimumSetCount)...8) + [workingSetCount])).sorted()
     }
 
-    /// Stamp (or clear) the PR flag, comparing against the pre-fetched best-ever e1RM and the other
-    /// sets already completed on this card. Run at tick AND whenever a completed set's numbers are
-    /// edited afterwards — the recorded load/reps update live (the engine reads them at completion),
-    /// so the PR badge must track those edits too rather than freezing at the tick-time values.
-    private func stampPR(_ log: SetLog) {
-        log.isPR = WorkoutService.isPersonalRecord(log, among: logs,
-                                                   bestHistoricalE1RM: history?.bestE1RM ?? 0)
+    /// Re-stamp the whole card whenever completed work changes. The best qualifying set for each
+    /// record type retains its badge, and unticking an overtaking set restores the earlier badge.
+    private func restampPRs() {
+        for candidate in logs where !candidate.isWarmup {
+            candidate.isPR = WorkoutService.isPersonalRecord(
+                candidate, among: logs,
+                bestHistoricalE1RM: history?.bestE1RM ?? 0,
+                bestHistoricalLoad: history?.bestLoad)
+        }
     }
 
     /// If the working set right after `log` is a NO-rest continuation the lifter should move straight
@@ -1123,12 +1129,15 @@ private struct ExerciseCard: View {
         return "\(loadStr) × \(reps) · \(prescription.sets) sets"
     }
 
-    /// Whether today asks for more than last time (heavier, or same load for more reps) — drives the
+    /// Whether today asks for more than last time (harder, or same load for more reps) — drives the
     /// green "moving up" arrow on the preview.
     private var targetProgressed: Bool {
         let target = performedTarget?.actualLoad ?? prescription.currentLoad
-        guard let history, let lastTop = history.lastSets.map(\.load).max() else { return false }
-        if target > lastTop + 0.01 { return true }
+        guard let history else { return false }
+        let pastLoads = history.lastSets.map(\.load)
+        let lastTop = prescription.loadMode == .assisted ? pastLoads.min() : pastLoads.max()
+        guard let lastTop else { return false }
+        if WorkoutService.isHarderLoad(target, than: lastTop, mode: prescription.loadMode) { return true }
         if abs(target - lastTop) < 0.01, let lastReps = history.lastSets.map(\.reps).max() {
             return prescription.currentRepTarget > lastReps
         }
@@ -1206,13 +1215,17 @@ private struct ExerciseCard: View {
                         SetRow(log: log, units: units, displayUnits: displayUnits,
                                loadIncrement: prescription.loadIncrement, isActive: isActive,
                                onCompletedWorkingSet: {
-                                   stampPR(log)   // before the row's haptic fires — PR replaces it
+                                   restampPRs()   // before the row's haptic fires — PR replaces it
                                    onSetCompleted(restCue(after: log))
                                    if let cue = continuationAfter(log) { onContinuationNext(cue) }
                                },
-                               onUncompleted: onSetUncompleted,
+                               onUncompleted: {
+                                   restampPRs()
+                                   onSetUncompleted()
+                               },
                                onLoadEdited: { propagateLoad(from: log) },
-                               onRepsEdited: { propagateReps(from: log) })
+                               onRepsEdited: { propagateReps(from: log) },
+                               onRIREdited: { restampIfCompleted(log) })
                     }
                 }
                 .padding(14)
@@ -1240,7 +1253,7 @@ private struct ExerciseCard: View {
     /// badge would keep the stale tick-time verdict and the athlete has to untick/retick to fix it.
     private func restampIfCompleted(_ edited: SetLog) {
         guard edited.completed, !edited.isWarmup else { return }
-        stampPR(edited)
+        restampPRs()
     }
 }
 
@@ -1364,6 +1377,7 @@ private struct SetRow: View {
     let onUncompleted: () -> Void
     var onLoadEdited: () -> Void = {}
     var onRepsEdited: () -> Void = {}
+    var onRIREdited: () -> Void = {}
 
     // Completion micro-animation state — all local to the row, so celebrating one set never
     // re-renders its siblings (each row already observes only its own log).
@@ -1578,6 +1592,7 @@ private struct SetRow: View {
         .background(Theme.accent.opacity(rowFlash ? 0.13 : 0), in: RoundedRectangle(cornerRadius: 6))
         .onChange(of: log.actualLoad) { _, _ in onLoadEdited() }
         .onChange(of: log.actualReps) { _, _ in onRepsEdited() }
+        .onChange(of: log.rir) { _, _ in onRIREdited() }
         .onDisappear { holding = false }   // stop any running hold if the row leaves the screen
     }
 
@@ -1791,9 +1806,17 @@ private struct ExerciseHistorySheet: View {
                     Text("from \(fmt(h.recordLoad)) × \(h.recordReps)\(h.recordDate.map { " · \(SessionScroll.relativeDay($0))" } ?? "")")
                         .font(.caption).foregroundStyle(Theme.secondaryText)
                 }
+                if let target = WorkoutService.nextLoadPersonalBest(bestHistoricalLoad: h.bestLoad,
+                                                                    prescription: prescription) {
+                    Label("Next load PB: \(fmt(target)) × \(prescription.currentRepTarget)",
+                          systemImage: "scalemass.fill")
+                        .font(.subheadline.weight(.medium)).foregroundStyle(Theme.accent)
+                        .padding(.top, 4)
+                }
                 if let target = WorkoutService.loadToBeat(e1RM: h.bestE1RM, reps: prescription.currentRepTarget,
                                                           prescription: prescription, bodyweight: bodyweight) {
-                    Label("To beat it: \(fmt(target)) × \(prescription.currentRepTarget)", systemImage: "target")
+                    Label("To beat est. 1RM (at RIR 0): \(fmt(target)) × \(prescription.currentRepTarget)",
+                          systemImage: "target")
                         .font(.subheadline.weight(.medium)).foregroundStyle(Theme.accent)
                         .padding(.top, 4)
                 }

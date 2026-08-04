@@ -21,6 +21,9 @@ struct RootView: View {
             if let programme = activePrograms.first {
                 WorkoutService.migrateLoadModel(programme, context: context)
                 WorkoutService.normalizeIncrements(programme, context: context)
+                // Repairs exercises swapped under the old cold-start-only path, including an
+                // already-materialised slot when no real set has been logged yet.
+                WorkoutService.resumeEstimatedLoadsFromHistory(programme, context: context)
                 WorkoutService.normalizeDayCount(programme, context: context)
                 WorkoutService.pruneOrphanedSessions(programme, context: context)
                 WorkoutService.backfillMuscleAttribution(programme, context: context)

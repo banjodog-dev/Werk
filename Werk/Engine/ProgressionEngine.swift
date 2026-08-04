@@ -34,6 +34,12 @@ struct ExerciseProgressInput: Sendable {
     /// How much one rep-progression step adds to the rep target. 1 for normal reps; larger for a
     /// timed hold, where repMin/repMax/currentRepTarget are SECONDS and we climb in bigger jumps.
     var repStep: Int = 1
+    /// Effort the completed week prescribed. RIR is self-reported/coarse, so only a true RIR-0
+    /// grind blocks a progression when the week called for reps in reserve.
+    var targetRIR: Double = 0
+    /// Display-load direction differs for assisted work: a smaller assistance number is harder.
+    /// Keeping the mode in the pure input prevents "progression" from adding assistance.
+    var loadMode: LoadMode = .total
 }
 
 enum ProgressionAction: String, Equatable, Sendable {
@@ -67,8 +73,7 @@ enum ProgressionEngine {
 
         // 1. Scheduled deload takes priority over performance.
         if nextWeek.isDeload {
-            let load = Estimators.round(input.currentLoad * Periodization.deloadLoadMultiplier(),
-                                        to: input.loadIncrement)
+            let load = deloadLoad(input)
             let sets = max(1, Int((Double(input.prescribedSets) * 0.5).rounded()))
             return PrescriptionUpdate(
                 newLoad: load,
@@ -82,10 +87,20 @@ enum ProgressionEngine {
 
         // 2. New block → wave restart slightly above the *previous* block's starting load.
         if nextWeek.blockNumber > completedWeek.blockNumber {
-            let seed = Estimators.round(input.blockStartLoad * Periodization.newBlockSeedMultiplier(),
+            let seed: Double
+            switch input.loadMode {
+            case .assisted:
+                // Less assistance is harder, so the next block steps the number down.
+                seed = max(0, input.blockStartLoad - input.loadIncrement)
+            case .bodyweight:
+                seed = 0
+            case .total, .added:
+                seed = Estimators.round(input.blockStartLoad * Periodization.newBlockSeedMultiplier(),
                                         to: input.loadIncrement)
+            }
             return PrescriptionUpdate(
-                newLoad: max(seed, input.loadIncrement),
+                newLoad: input.loadMode == .added || input.loadMode == .total
+                    ? max(seed, input.loadIncrement) : seed,
                 newRepTarget: input.repMin,
                 newSets: input.prescribedSets,
                 newTargetRIR: nextRIR,
@@ -104,11 +119,20 @@ enum ProgressionEngine {
         _ input: ExerciseProgressInput,
         nextRIR: Double
     ) -> PrescriptionUpdate {
-        let working = input.results.filter { !($0.actualReps == 0 && !$0.completed) }
+        let working = input.results.filter(\.completed)
         // No usable data (skipped) → repeat the prescription unchanged.
         guard !working.isEmpty else {
             return hold(input, nextRIR: nextRIR,
                         rationale: "No sets logged — repeating this week's prescription.")
+        }
+
+        // Set rows are pre-filled with their prescribed reps before they are ticked. Treating those
+        // placeholder values as performance made an unfinished exercise look fully completed and
+        // could award a progression. Partial work is useful training, but it does not earn the next
+        // step in a double-progression ladder.
+        guard working.count == input.results.count else {
+            return hold(input, nextRIR: nextRIR,
+                        rationale: "Not all working sets were completed — repeating the prescription.")
         }
 
         // The rep gate keys off the sets that actually chase the rep target — a top-set/backoff top
@@ -117,26 +141,37 @@ enum ProgressionEngine {
         // considers every completed set. Fall back to all sets if nothing gates (defensive).
         let gating = working.filter(\.gatesProgression)
         let minReps = (gating.isEmpty ? working : gating).map(\.actualReps).min() ?? 0
-        let avgRIR = averageRIR(working)
+        let minRIR = working.compactMap(\.rir).min()
         let clearedCeiling = minReps >= input.repMax
         let hitTarget = minReps >= input.currentRepTarget
-        let overreached = (avgRIR ?? 1) < 0   // reported negative RIR ⇒ past failure / grinding
+        // RIR is a coarse self-report. Hitting the reps with anything left in reserve still earns
+        // the step; hitting them at failure only earns it when failure was actually prescribed.
+        // This keeps early-block RIR targets advisory without progressing a true RIR-0 grind.
+        let effortOnTarget = minRIR.map { $0 > 0 || input.targetRIR <= 0 } ?? true
+        // Zero is the hardest value the UI can record. Missing reps there is the reachable signal
+        // that the current prescription is too heavy; the former `< 0` gate could never fire.
+        let overreached = !hitTarget && (minRIR ?? 1) <= 0
 
         switch input.rule {
         case .repsOnly:
             // Bodyweight-style: never auto-load; cycle reps up to the ceiling then hold.
-            if clearedCeiling {
+            if clearedCeiling && effortOnTarget {
                 return hold(input, nextRIR: nextRIR,
                             rationale: "At the top of the rep range on bodyweight — add load externally or a set when ready.")
             }
-            if hitTarget {
+            if hitTarget && effortOnTarget {
                 return addReps(input, achievedFloor: minReps, nextRIR: nextRIR)
+            }
+            if overreached { return reduce(input, nextRIR: nextRIR) }
+            if hitTarget {
+                return hold(input, nextRIR: nextRIR,
+                            rationale: "Hit the reps, but below the target RIR — repeating until the effort is owned.")
             }
             return hold(input, nextRIR: nextRIR, rationale: "Missed target reps — repeating to consolidate.")
 
         case .loadOnly:
             let hitAll = (gating.isEmpty ? working : gating).allSatisfy { $0.actualReps >= input.currentRepTarget }
-            if hitAll && !overreached {
+            if hitAll && effortOnTarget {
                 return addLoad(input, nextRIR: nextRIR,
                                rationale: "Hit all prescribed reps — adding load.")
             }
@@ -146,25 +181,36 @@ enum ProgressionEngine {
             return hold(input, nextRIR: nextRIR, rationale: "Short of prescribed reps — repeating the load.")
 
         case .doubleProgression:
-            if clearedCeiling && !overreached {
+            if clearedCeiling && effortOnTarget {
                 return addLoad(input, nextRIR: nextRIR,
                                rationale: "Cleared the top of the rep range on every set — adding load, reps reset to \(input.repMin).")
             }
-            if hitTarget && !overreached {
+            if hitTarget && effortOnTarget {
                 return addReps(input, achievedFloor: minReps, nextRIR: nextRIR)
             }
             if overreached {
                 return reduce(input, nextRIR: nextRIR)
             }
-            return hold(input, nextRIR: nextRIR,
-                        rationale: "Missed \(input.currentRepTarget) reps — repeating to earn the progression.")
+            let rationale = hitTarget
+                ? "Hit the reps, but below the target RIR — repeating until the effort is owned."
+                : "Missed \(input.currentRepTarget) reps — repeating to earn the progression."
+            return hold(input, nextRIR: nextRIR, rationale: rationale)
         }
     }
 
     // MARK: - Actions
 
     private static func addLoad(_ input: ExerciseProgressInput, nextRIR: Double, rationale: String) -> PrescriptionUpdate {
-        let load = Estimators.round(input.currentLoad + input.loadIncrement, to: input.loadIncrement)
+        let load: Double
+        if input.loadMode == .assisted {
+            load = max(0, input.currentLoad - input.loadIncrement)
+            if load == input.currentLoad {
+                return hold(input, nextRIR: nextRIR,
+                            rationale: "No assistance remains — holding full bodyweight at the top of the range.")
+            }
+        } else {
+            load = Estimators.round(input.currentLoad + input.loadIncrement, to: input.loadIncrement)
+        }
         return PrescriptionUpdate(newLoad: load, newRepTarget: input.repMin, newSets: input.prescribedSets,
                                   newTargetRIR: nextRIR, action: .addLoad, rationale: rationale)
     }
@@ -189,15 +235,39 @@ enum ProgressionEngine {
     }
 
     private static func reduce(_ input: ExerciseProgressInput, nextRIR: Double) -> PrescriptionUpdate {
-        let load = Estimators.round(input.currentLoad * 0.95, to: input.loadIncrement)
-        return PrescriptionUpdate(newLoad: max(load, input.loadIncrement), newRepTarget: input.currentRepTarget,
+        let load: Double
+        switch input.loadMode {
+        case .total:
+            let reduced = Estimators.round(input.currentLoad * 0.95, to: input.loadIncrement)
+            load = input.currentLoad > 0 ? max(reduced, input.loadIncrement) : 0
+        case .added:
+            load = max(0, input.currentLoad - input.loadIncrement)
+        case .assisted:
+            load = input.currentLoad + input.loadIncrement
+        case .bodyweight:
+            return hold(input, nextRIR: nextRIR,
+                        rationale: "Missed reps at failure on bodyweight — repeating before adding reps.")
+        }
+        guard abs(load - input.currentLoad) > 0.0001 else {
+            return hold(input, nextRIR: nextRIR,
+                        rationale: "Missed reps at failure, but no lower load is available — repeating to rebuild cleanly.")
+        }
+        return PrescriptionUpdate(newLoad: load, newRepTarget: input.currentRepTarget,
                                   newSets: input.prescribedSets, newTargetRIR: nextRIR, action: .reduce,
-                                  rationale: "Reps reported past failure and short of target — backing off ~5% to resensitise.")
+                                  rationale: "Missed reps at failure — backing off the resistance to rebuild cleanly.")
     }
 
-    private static func averageRIR(_ sets: [WorkingSetResult]) -> Double? {
-        let values = sets.compactMap(\.rir)
-        guard !values.isEmpty else { return nil }
-        return values.reduce(0, +) / Double(values.count)
+    private static func deloadLoad(_ input: ExerciseProgressInput) -> Double {
+        switch input.loadMode {
+        case .total:
+            return Estimators.round(input.currentLoad * Periodization.deloadLoadMultiplier(),
+                                    to: input.loadIncrement)
+        case .added:
+            return max(0, input.currentLoad - input.loadIncrement)
+        case .assisted:
+            return input.currentLoad + input.loadIncrement
+        case .bodyweight:
+            return 0
+        }
     }
 }

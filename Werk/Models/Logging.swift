@@ -105,10 +105,9 @@ final class SetLog {
     /// Whether this set drives auto-progression. Reduced drop-set sub-sets are real work (they count
     /// for volume) but must NOT feed the load decision, or the lighter weight would read as a miss.
     var countsForProgression: Bool = true
-    /// Stamped when the set is ticked (and re-checked if its load/reps are edited afterwards) when
-    /// its e1RM beats everything on record for the exercise (see `WorkoutService.isPersonalRecord`);
-    /// cleared on untick. The exercise card holds the best-ever e1RM in scope, so a post-tick
-    /// correction re-derives the badge instead of leaving the stale tick-time verdict.
+    /// Stamped when the set is ticked (and re-checked if its load/reps/RIR are edited afterwards)
+    /// when it establishes either the best e1RM or the hardest external load on record for the
+    /// exercise (see `WorkoutService.isPersonalRecord`); cleared on untick.
     /// Additive default-valued field, so it's a safe lightweight SwiftData/CloudKit migration.
     var isPR: Bool = false
     /// Per-exercise "how did it go" note, held on the exercise's canonical row (see
