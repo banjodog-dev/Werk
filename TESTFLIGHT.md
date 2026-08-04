@@ -37,6 +37,27 @@ Required on the first external submission — fill these in ASC:
 
 ## 4. "What to Test" (per-build notes — optional but recommended)
 
+**Build 40 (1.1.1) — the Programme tab becomes a live training dashboard, without the history-loading freezes:**
+
+> This build makes the Programme tab useful once you are several weeks into a plan. It now explains
+> where you are in the block, what has changed for your next exposures, and how recent training is
+> affecting the projected finish. It also moves the expensive history work off the interface thread.
+>
+> - **Cold launch stays responsive:** open Werk with several weeks of workout history. While the
+>   Today tab is loading its “on deck” summary, the tab bar and workout controls should remain
+>   responsive—there should be no 10–20 second freeze.
+> - **Programme opens promptly:** switch to Programme and try scrolling or switching straight back.
+>   The dashboard may briefly say it is updating, but the app itself should never lock up.
+> - **“What changed for next time”:** after completing a workout, check this section. It should clearly
+>   show whether each recent lift earned more load/reps, held steady, backed off, or entered a
+>   deload/new block. The date is the workout that caused the change; a skipped workout should not
+>   create an adaptation.
+> - **Week and day status:** the block map and “This week” card should agree with Today. Skipping a
+>   workout advances the programme-wide week/day sequence but does not falsely progress that day’s
+>   loads or reps.
+> - **Evolving targets:** expand each training day and confirm the displayed load, set and rep targets
+>   match what Today serves when that day is selected.
+
 **Build 39 (1.1) — trustworthy PRs/progression, history-aware swaps, flexible rest-pause, and a Watch rest banner:**
 
 > This build tightens the full progression loop. Please focus on cases where last week's performance,

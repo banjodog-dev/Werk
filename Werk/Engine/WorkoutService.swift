@@ -200,20 +200,32 @@ enum WorkoutService {
     /// same slot with a DIFFERENT date or set count are distinct work (a legit re-do), never merged.
     private static func deduplicateSessions(context: ModelContext) {
         let all = (try? context.fetch(FetchDescriptor<WorkoutSession>())) ?? []
-        func key(_ s: WorkoutSession) -> String {
-            "\(s.programmeID)|\(s.week)|\(s.dayIndex)|\(Int(s.date.timeIntervalSince1970))|\((s.setLogs ?? []).count)|\(s.isComplete)"
-        }
-        var seen: [String: WorkoutSession] = [:]
         var changed = false
-        for s in all {
-            let k = key(s)
-            if let kept = seen[k] {
-                let keptDone = (kept.setLogs ?? []).filter(\.completed).count
-                let sDone = (s.setLogs ?? []).filter(\.completed).count
-                if sDone > keptDone { context.delete(kept); seen[k] = s } else { context.delete(s) }
-                changed = true
-            } else {
-                seen[k] = s
+
+        // First group only on scalar columns. The old implementation touched `setLogs` for every
+        // historical session on every launch merely to construct a key; with CloudKit-backed faults
+        // that could stall the first screen for many seconds. Relationships are now materialised only
+        // for the rare timestamp/slot collision that could actually be a duplicate.
+        let candidates = Dictionary(grouping: all) { session in
+            "\(session.programmeID)|\(session.week)|\(session.dayIndex)|\(Int(session.date.timeIntervalSince1970))|\(session.isComplete)"
+        }
+        for group in candidates.values where group.count > 1 {
+            var seenBySetCount: [Int: WorkoutSession] = [:]
+            for session in group {
+                let setCount = (session.setLogs ?? []).count
+                if let kept = seenBySetCount[setCount] {
+                    let keptDone = (kept.setLogs ?? []).filter(\.completed).count
+                    let sessionDone = (session.setLogs ?? []).filter(\.completed).count
+                    if sessionDone > keptDone {
+                        context.delete(kept)
+                        seenBySetCount[setCount] = session
+                    } else {
+                        context.delete(session)
+                    }
+                    changed = true
+                } else {
+                    seenBySetCount[setCount] = session
+                }
             }
         }
         if changed { try? context.save() }
@@ -317,8 +329,11 @@ enum WorkoutService {
                                  catalog: ExerciseCatalog = .shared) {
         guard !programme.loadModelMigrated else { return }
         let id = programme.uuid
-        let sessions = (try? context.fetch(FetchDescriptor<WorkoutSession>(
-            predicate: #Predicate { $0.programmeID == id && $0.isComplete }))) ?? []
+        var descriptor = FetchDescriptor<WorkoutSession>(
+            predicate: #Predicate { $0.programmeID == id && $0.isComplete }
+        )
+        descriptor.relationshipKeyPathsForPrefetching = [\WorkoutSession.setLogs]
+        let sessions = (try? context.fetch(descriptor)) ?? []
         let input = (try? context.fetch(FetchDescriptor<TrainingProfile>()))?.first?.input
         let bw = currentBodyweight(context: context)
 
@@ -427,12 +442,10 @@ enum WorkoutService {
     /// sides of double progression: load stays put while reps climb, or increases after every set
     /// clears the ceiling. Historical loads are converted into the active programme's unit first.
     private static func exerciseResumeState(exerciseID: String, blueprint bp: PrescriptionBlueprint,
-                                            targetUnit: Units, context: ModelContext) -> ExerciseResumeState? {
-        let sessions = (try? context.fetch(FetchDescriptor<WorkoutSession>(
-            predicate: #Predicate { $0.isComplete && !$0.isTravel }))) ?? []
-        let programmes = (try? context.fetch(FetchDescriptor<Programme>())) ?? []
-
-        for session in sessions.sorted(by: { $0.date > $1.date }) {
+                                            targetUnit: Units,
+                                            sessionsNewestFirst: [WorkoutSession],
+                                            programmes: [Programme]) -> ExerciseResumeState? {
+        for session in sessionsNewestFirst {
             let sourceProgramme = programmes.first { $0.uuid == session.programmeID }
             let accumulationWeeks = sourceProgramme?.accumulationWeeks ?? 5
             let sourcePosition = Periodization.position(week: session.week,
@@ -479,6 +492,25 @@ enum WorkoutService {
         return nil
     }
 
+    /// On-demand variant used by an explicit swap. Launch repair batches these fetches once in
+    /// `resumeEstimatedLoadsFromHistory`; a user-initiated single swap only needs one lookup.
+    private static func exerciseResumeState(exerciseID: String, blueprint bp: PrescriptionBlueprint,
+                                            targetUnit: Units,
+                                            context: ModelContext) -> ExerciseResumeState? {
+        var descriptor = FetchDescriptor<WorkoutSession>(
+            predicate: #Predicate { $0.isComplete && !$0.isTravel },
+            sortBy: [SortDescriptor(\WorkoutSession.date, order: .reverse)]
+        )
+        descriptor.relationshipKeyPathsForPrefetching = [\WorkoutSession.setLogs]
+        return exerciseResumeState(
+            exerciseID: exerciseID,
+            blueprint: bp,
+            targetUnit: targetUnit,
+            sessionsNewestFirst: (try? context.fetch(descriptor)) ?? [],
+            programmes: (try? context.fetch(FetchDescriptor<Programme>())) ?? []
+        )
+    }
+
     /// Repair prescriptions created by the old swap path, which marked a known exercise as a fresh
     /// cold-start estimate. Idempotent: once exact history restores the state, `loadEstimated` is
     /// cleared. Any materialised session slot with no completed work is rebuilt too—even if the
@@ -486,12 +518,27 @@ enum WorkoutService {
     @discardableResult
     static func resumeEstimatedLoadsFromHistory(_ programme: Programme,
                                                 context: ModelContext) -> Int {
+        let candidates = programme.sortedDays.flatMap { day in
+            day.sortedPrescriptions.filter { !$0.oneOff && $0.loadEstimated }
+        }
+        guard !candidates.isEmpty else { return 0 }
+
+        var descriptor = FetchDescriptor<WorkoutSession>(
+            predicate: #Predicate { $0.isComplete && !$0.isTravel },
+            sortBy: [SortDescriptor(\WorkoutSession.date, order: .reverse)]
+        )
+        descriptor.relationshipKeyPathsForPrefetching = [\WorkoutSession.setLogs]
+        let sessions = (try? context.fetch(descriptor)) ?? []
+        let programmes = (try? context.fetch(FetchDescriptor<Programme>())) ?? []
+
         var repaired = 0
         for day in programme.sortedDays {
             for p in day.sortedPrescriptions where !p.oneOff && p.loadEstimated {
                 let bp = blueprint(from: p, sets: p.baseSets, load: nil)
                 guard let state = exerciseResumeState(exerciseID: p.exerciseID, blueprint: bp,
-                                                      targetUnit: programme.units, context: context)
+                                                      targetUnit: programme.units,
+                                                      sessionsNewestFirst: sessions,
+                                                      programmes: programmes)
                 else { continue }
                 p.currentLoad = state.load
                 p.currentRepTarget = state.repTarget
@@ -572,8 +619,13 @@ enum WorkoutService {
     static func backfillMuscleAttribution(_ programme: Programme, context: ModelContext,
                                           catalog: ExerciseCatalog = .shared) {
         let id = programme.uuid
-        let sessions = (try? context.fetch(FetchDescriptor<WorkoutSession>(
-            predicate: #Predicate { $0.programmeID == id }))) ?? []
+        // Query the exceptional rows directly. Walking every session and faulting every set-log
+        // relationship on each launch made an already-migrated history pay the migration cost again.
+        let logs = (try? context.fetch(FetchDescriptor<SetLog>(
+            predicate: #Predicate {
+                $0.primaryMuscleRaw == "" && $0.session?.programmeID == id
+            }))) ?? []
+        guard !logs.isEmpty else { return }
 
         // Every prescription still on the programme, keyed by exercise (one-offs included).
         var byExercise: [String: ExercisePrescription] = [:]
@@ -590,20 +642,18 @@ enum WorkoutService {
         }
 
         var changed = false
-        for session in sessions {
-            for log in session.setLogs ?? [] where log.primaryMuscleRaw.isEmpty {
-                // By id, then by de-slugged name (recovers `custom:plank` → the real "Plank" entry,
-                // which is how the reporting user's existing rows come back), then by prescription.
-                let byName = catalog.named(deslug(log.exerciseID)) ?? catalog.named(log.exerciseName)
-                if let def = catalog.exercise(id: log.exerciseID) ?? byName {
-                    log.primaryMuscleRaw = def.primaryMuscle.rawValue
-                    log.secondaryMusclesRaw = Muscle.encodeList(def.secondaryMuscles)
-                    changed = true
-                } else if let p = byExercise[log.exerciseID] {
-                    log.primaryMuscleRaw = p.primaryMuscle.rawValue
-                    log.secondaryMusclesRaw = Muscle.encodeList(p.secondaryMuscles)
-                    changed = true
-                }
+        for log in logs {
+            // By id, then by de-slugged name (recovers `custom:plank` → the real "Plank" entry,
+            // which is how the reporting user's existing rows come back), then by prescription.
+            let byName = catalog.named(deslug(log.exerciseID)) ?? catalog.named(log.exerciseName)
+            if let def = catalog.exercise(id: log.exerciseID) ?? byName {
+                log.primaryMuscleRaw = def.primaryMuscle.rawValue
+                log.secondaryMusclesRaw = Muscle.encodeList(def.secondaryMuscles)
+                changed = true
+            } else if let p = byExercise[log.exerciseID] {
+                log.primaryMuscleRaw = p.primaryMuscle.rawValue
+                log.secondaryMusclesRaw = Muscle.encodeList(p.secondaryMuscles)
+                changed = true
             }
         }
         if changed { try? context.save() }
@@ -1558,17 +1608,31 @@ enum WorkoutService {
     /// real work and count. "Last time" is the most recent completed session containing completed
     /// working sets for the exercise.
     static func exerciseHistories(for programme: Programme, context: ModelContext) -> [String: ExerciseHistory] {
-        let sessions = (try? context.fetch(FetchDescriptor<WorkoutSession>(
-            predicate: #Predicate { $0.isComplete }))) ?? []
+        var descriptor = FetchDescriptor<WorkoutSession>(
+            predicate: #Predicate { $0.isComplete }
+        )
+        descriptor.relationshipKeyPathsForPrefetching = [\WorkoutSession.setLogs]
+        let sessions = (try? context.fetch(descriptor)) ?? []
         var unitByProgramme: [String: Units] = [:]
         for p in (try? context.fetch(FetchDescriptor<Programme>())) ?? [] { unitByProgramme[p.uuid] = p.units }
 
+        return makeExerciseHistories(targetUnits: programme.units, sessions: sessions,
+                                     unitByProgramme: unitByProgramme)
+    }
+
+    /// Pure assembly step shared with the background history reader. All @Model values passed here
+    /// belong to the caller's ModelContext; the returned dictionary is fully Sendable.
+    nonisolated fileprivate static func makeExerciseHistories(
+        targetUnits: Units,
+        sessions: [WorkoutSession],
+        unitByProgramme: [String: Units]
+    ) -> [String: ExerciseHistory] {
         var latest: [String: (date: Date, sets: [ExerciseHistory.PastSet], drops: Int)] = [:]
         var best: [String: Double] = [:]
         var bestLoad: [String: Double] = [:]
         for s in sessions {
-            let conv = UnitConvert(stored: unitByProgramme[s.programmeID] ?? programme.units,
-                                   display: programme.units)
+            let conv = UnitConvert(stored: unitByProgramme[s.programmeID] ?? targetUnits,
+                                   display: targetUnits)
             var byExercise: [String: [SetLog]] = [:]
             for log in s.sortedLogs where !log.isWarmup && log.completed {
                 byExercise[log.exerciseID, default: []].append(log)
@@ -1730,7 +1794,7 @@ enum WorkoutService {
 
     /// Whether `candidate` is a harder displayed external load than `baseline`. For assistance the
     /// direction is inverted: 15 kg assistance is a load PB after 20 kg assistance.
-    static func isHarderLoad(_ candidate: Double, than baseline: Double, mode: LoadMode) -> Bool {
+    nonisolated static func isHarderLoad(_ candidate: Double, than baseline: Double, mode: LoadMode) -> Bool {
         switch mode {
         case .total, .added: return candidate > baseline + 0.0001
         case .assisted:     return candidate < baseline - 0.0001
@@ -2233,5 +2297,33 @@ enum WorkoutService {
     private static func recordDuration(_ session: WorkoutSession) {
         guard let start = session.startedAt else { return }
         session.durationSeconds = max(0, Int(Date().timeIntervalSince(start)))
+    }
+}
+
+/// Reads lifetime set history on SwiftData's model executor instead of the main actor. The Today
+/// screen can remain interactive while a larger CloudKit-backed store materialises its old logs.
+@ModelActor
+actor ExerciseHistoryReader {
+    func read(programmeID: String) -> [String: WorkoutService.ExerciseHistory] {
+        let programmeDescriptor = FetchDescriptor<Programme>(
+            predicate: #Predicate { $0.uuid == programmeID }
+        )
+        guard let programme = try? modelContext.fetch(programmeDescriptor).first else { return [:] }
+
+        var sessionDescriptor = FetchDescriptor<WorkoutSession>(
+            predicate: #Predicate { $0.isComplete }
+        )
+        sessionDescriptor.relationshipKeyPathsForPrefetching = [\WorkoutSession.setLogs]
+        let sessions = (try? modelContext.fetch(sessionDescriptor)) ?? []
+
+        var unitByProgramme: [String: Units] = [:]
+        for item in (try? modelContext.fetch(FetchDescriptor<Programme>())) ?? [] {
+            unitByProgramme[item.uuid] = item.units
+        }
+        return WorkoutService.makeExerciseHistories(
+            targetUnits: programme.units,
+            sessions: sessions,
+            unitByProgramme: unitByProgramme
+        )
     }
 }

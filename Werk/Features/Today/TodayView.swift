@@ -601,7 +601,8 @@ private struct SessionScroll: View {
         // stale mid-workout.
         .task(id: session.persistentModelID) {
             syncWorkoutActivity()   // re-adopt the workout Live Activity if we relaunched mid-session
-            history = WorkoutService.exerciseHistories(for: programme, context: context)
+            let historyReader = ExerciseHistoryReader(modelContainer: context.container)
+            history = await historyReader.read(programmeID: programme.uuid)
             // Pre-start "what's on deck" hype line. Generated ONCE for the upcoming session and cached
             // on the session (session.onDeckPreview), so reopening the app re-presents the saved line
             // instead of paying for a fresh Sonnet call each launch. The in-lifetime fetchedFor guard

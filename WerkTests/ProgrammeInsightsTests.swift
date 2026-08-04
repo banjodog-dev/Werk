@@ -1,0 +1,217 @@
+import XCTest
+import SwiftData
+@testable import Werk
+
+@MainActor
+final class ProgrammeInsightsTests: XCTestCase {
+    private let now = Date(timeIntervalSince1970: 1_785_865_200) // 4 Aug 2026, stable test clock
+
+    private func makeProgramme(dayCount: Int = 2) -> Programme {
+        let programme = Programme()
+        programme.totalWeeks = 12
+        programme.accumulationWeeks = 5
+        programme.daysPerWeek = dayCount
+        programme.startDate = Calendar.current.date(byAdding: .day, value: -14, to: now) ?? now
+
+        programme.days = (0..<dayCount).map { index in
+            let day = TrainingDay()
+            day.dayIndex = index
+            day.name = "Day \(index + 1)"
+            day.programme = programme
+
+            let prescription = ExercisePrescription()
+            prescription.order = 0
+            prescription.exerciseID = "exercise-\(index)"
+            prescription.exerciseName = "Exercise \(index + 1)"
+            prescription.repMin = 8
+            prescription.currentRepTarget = 8
+            prescription.blockStartLoad = 100
+            prescription.currentLoad = 100
+            prescription.loadIncrement = 2.5
+            prescription.day = day
+            day.prescriptions = [prescription]
+            return day
+        }
+        return programme
+    }
+
+    private func makeContainer() throws -> ModelContainer {
+        let schema = Schema([
+            TrainingProfile.self, Programme.self, TrainingDay.self,
+            ExercisePrescription.self, WorkoutSession.self, SetLog.self
+        ])
+        let config = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)
+        return try ModelContainer(for: schema, configurations: [config])
+    }
+
+    private func session(programme: Programme, week: Int, dayIndex: Int,
+                         complete: Bool = true, skipped: Bool = false,
+                         dateOffsetDays: Int = 0, load: Double = 100,
+                         prescribedReps: Int = 8, isPR: Bool = false) -> WorkoutSession {
+        let workout = WorkoutSession()
+        workout.programmeID = programme.uuid
+        workout.week = week
+        workout.blockNumber = Periodization.position(
+            week: week,
+            accumulationWeeks: programme.accumulationWeeks
+        ).blockNumber
+        workout.dayIndex = dayIndex
+        workout.dayName = "Day \(dayIndex + 1)"
+        workout.isComplete = complete
+        workout.isSkipped = skipped
+        workout.date = Calendar.current.date(byAdding: .day, value: dateOffsetDays, to: now) ?? now
+
+        if complete, let prescription = programme.sortedDays
+            .first(where: { $0.dayIndex == dayIndex })?.sortedPrescriptions.first {
+            let log = SetLog()
+            log.order = prescription.order
+            log.exerciseID = prescription.exerciseID
+            log.exerciseName = prescription.exerciseName
+            log.prescribedLoad = load
+            log.actualLoad = load
+            log.prescribedReps = prescribedReps
+            log.actualReps = prescribedReps
+            log.completed = true
+            log.isPR = isPR
+            log.session = workout
+            workout.setLogs = [log]
+        }
+        return workout
+    }
+
+    func testSnapshotFindsFirstUnresolvedSlotAndDoesNotCountDuplicates() {
+        let programme = makeProgramme()
+        var sessions = [
+            session(programme: programme, week: 1, dayIndex: 0, dateOffsetDays: -12),
+            session(programme: programme, week: 1, dayIndex: 1, dateOffsetDays: -10),
+            session(programme: programme, week: 2, dayIndex: 0, dateOffsetDays: -7),
+        ]
+        sessions.append(session(programme: programme, week: 1, dayIndex: 0, dateOffsetDays: -11))
+
+        let snapshot = ProgrammeInsights.snapshot(programme: programme, sessions: sessions, now: now)
+
+        XCTAssertEqual(snapshot.currentWeek, 2)
+        XCTAssertEqual(snapshot.currentDayIndex, 1)
+        XCTAssertEqual(snapshot.currentBlock, 1)
+        XCTAssertEqual(snapshot.resolvedSlots, 3, "duplicate sessions must resolve only one programme slot")
+        XCTAssertEqual(snapshot.totalSlots, 24)
+        XCTAssertEqual(snapshot.sessionsUntilDeload, 7)
+        XCTAssertFalse(snapshot.isComplete)
+    }
+
+    func testSnapshotEntersSecondBlockAfterFirstDeload() {
+        let programme = makeProgramme()
+        var sessions: [WorkoutSession] = []
+        for week in 1...6 {
+            for day in 0..<2 {
+                sessions.append(session(programme: programme, week: week, dayIndex: day,
+                                        dateOffsetDays: -14 + (week * 2 + day)))
+            }
+        }
+
+        let snapshot = ProgrammeInsights.snapshot(programme: programme, sessions: sessions, now: now)
+
+        XCTAssertEqual(snapshot.currentWeek, 7)
+        XCTAssertEqual(snapshot.currentBlock, 2)
+        XCTAssertEqual(snapshot.resolvedSlots, 12)
+        XCTAssertEqual(snapshot.sessionsUntilDeload, 10)
+    }
+
+    func testRecentAdaptationDetectsNextLoadIncrease() throws {
+        let programme = makeProgramme(dayCount: 1)
+        let prescription = try XCTUnwrap(programme.sortedDays.first?.sortedPrescriptions.first)
+        prescription.currentLoad = 102.5
+        prescription.currentRepTarget = 8
+        let workout = session(programme: programme, week: 3, dayIndex: 0,
+                              dateOffsetDays: -1, load: 100, prescribedReps: 12, isPR: true)
+
+        let adaptation = try XCTUnwrap(
+            ProgrammeInsights.recentAdaptations(programme: programme, sessions: [workout]).first
+        )
+
+        XCTAssertEqual(adaptation.kind, .load)
+        XCTAssertEqual(adaptation.nextLoad, 102.5, accuracy: 0.001)
+        XCTAssertTrue(adaptation.isPersonalRecord)
+    }
+
+    func testAssistanceReductionCountsAsAdvancing() throws {
+        let programme = makeProgramme(dayCount: 1)
+        let prescription = try XCTUnwrap(programme.sortedDays.first?.sortedPrescriptions.first)
+        prescription.loadModeRaw = LoadMode.assisted.rawValue
+        prescription.blockStartLoad = 20
+        prescription.currentLoad = 17.5
+        let workout = session(programme: programme, week: 1, dayIndex: 0,
+                              dateOffsetDays: -2, load: 20)
+
+        let snapshot = ProgrammeInsights.snapshot(programme: programme, sessions: [workout], now: now)
+
+        XCTAssertEqual(snapshot.liftsAdvancedInBlock, 1,
+                       "less assistance is harder and should read as programme progress")
+        XCTAssertEqual(snapshot.liftsHeldInBlock, 0)
+    }
+
+    func testRecentAdaptationDistinguishesAutoregulatedBackoffFromHold() throws {
+        let programme = makeProgramme(dayCount: 1)
+        let prescription = try XCTUnwrap(programme.sortedDays.first?.sortedPrescriptions.first)
+        prescription.currentLoad = 95
+        let workout = session(programme: programme, week: 3, dayIndex: 0,
+                              dateOffsetDays: -1, load: 100, prescribedReps: 8)
+
+        let adaptation = try XCTUnwrap(
+            ProgrammeInsights.recentAdaptations(programme: programme, sessions: [workout]).first
+        )
+
+        XCTAssertEqual(adaptation.kind, .backoff)
+    }
+
+    func testDashboardReaderHandlesSeveralWeeksOfSavedSetLogs() async throws {
+        let container = try makeContainer()
+        let context = ModelContext(container)
+        let programme = makeProgramme(dayCount: 4)
+        context.insert(programme)
+
+        // Five complete weeks, with enough rows per workout to exercise relationship prefetching
+        // rather than only the scalar scheduling path.
+        for week in 1...5 {
+            for dayIndex in 0..<4 {
+                let workout = session(
+                    programme: programme,
+                    week: week,
+                    dayIndex: dayIndex,
+                    dateOffsetDays: -40 + week * 4 + dayIndex,
+                    isPR: week == 5
+                )
+                let seed = try XCTUnwrap(workout.setLogs?.first)
+                var logs = [seed]
+                for setIndex in 1..<24 {
+                    let log = SetLog()
+                    log.order = 0
+                    log.setIndex = setIndex
+                    log.exerciseID = seed.exerciseID
+                    log.exerciseName = seed.exerciseName
+                    log.prescribedLoad = seed.prescribedLoad
+                    log.actualLoad = seed.actualLoad
+                    log.prescribedReps = seed.prescribedReps
+                    log.actualReps = seed.actualReps
+                    log.completed = true
+                    log.session = workout
+                    logs.append(log)
+                }
+                workout.setLogs = logs
+                context.insert(workout)
+            }
+        }
+        try context.save()
+
+        let reader = ProgrammeDashboardReader(modelContainer: container)
+        let started = ContinuousClock.now
+        let dashboard = await reader.read(programmeID: programme.uuid, now: now)
+        let elapsed = started.duration(to: .now)
+
+        let unwrapped = try XCTUnwrap(dashboard)
+        XCTAssertEqual(unwrapped.insight.currentWeek, 6)
+        XCTAssertEqual(unwrapped.insight.resolvedSlots, 20)
+        XCTAssertEqual(unwrapped.insight.personalRecordSetsInBlock, 4)
+        XCTAssertLessThan(elapsed, .seconds(5), "a multi-week dashboard should be assembled in one prefetched pass")
+    }
+}
