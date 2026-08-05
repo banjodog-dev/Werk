@@ -1861,27 +1861,32 @@ enum WorkoutService {
                                  bestHistoricalLoad: Double? = nil) -> Bool {
         guard !log.isWarmup, log.completed, log.actualReps > 0 else { return false }
         guard log.countsForProgression || log.session?.isTravel == true else { return false }
-        let peers = exerciseSets.filter {
+        // PR badges record milestones AS THEY HAPPEN. Only sets completed earlier in this exercise
+        // can decide whether this set establishes a new mark; a later improvement must not revoke a
+        // badge already earned (for example two progressively better squat sets can both be PRs).
+        let earlierPeers = exerciseSets.filter {
             $0 !== log && !$0.isWarmup && $0.completed && $0.exerciseID == log.exerciseID
                 && ($0.countsForProgression || $0.session?.isTravel == true)
+                && $0.setIndex < log.setIndex
         }
 
         let e = log.e1RM
         let isStrengthPB = bestHistoricalE1RM > 0 && e > bestHistoricalE1RM + 0.0001
-            && peers.allSatisfy { peer in
-                if peer.e1RM > e + 0.0001 { return false }
-                if abs(peer.e1RM - e) < 0.0001 { return peer.setIndex > log.setIndex }
-                return true
-            }
+            && earlierPeers.allSatisfy { $0.e1RM < e - 0.0001 }
 
         let isLoadPB: Bool
         if let bestHistoricalLoad, log.loadMode != .bodyweight,
            isHarderLoad(log.actualLoad, than: bestHistoricalLoad, mode: log.loadMode) {
-            // When several sets use the same new heaviest load, badge the first one rather than all
-            // of them (or none of them after a full-card restamp).
-            isLoadPB = peers.allSatisfy { peer in
+            // A harder load is a milestone; a later improvement at that SAME new load is another.
+            // Identical or worse repeats are not. This preserves the first badge and lets a later
+            // 92.5 × 10 earn one after 92.5 × 8, without badging an unchanged middle set.
+            let quality = log.metric == .duration ? Double(log.actualReps) : e
+            isLoadPB = earlierPeers.allSatisfy { peer in
                 if isHarderLoad(peer.actualLoad, than: log.actualLoad, mode: log.loadMode) { return false }
-                if abs(peer.actualLoad - log.actualLoad) < 0.0001 { return peer.setIndex > log.setIndex }
+                if abs(peer.actualLoad - log.actualLoad) < 0.0001 {
+                    let peerQuality = peer.metric == .duration ? Double(peer.actualReps) : peer.e1RM
+                    if peerQuality >= quality - 0.0001 { return false }
+                }
                 return true
             }
         } else {

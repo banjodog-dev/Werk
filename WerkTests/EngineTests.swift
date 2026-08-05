@@ -21,6 +21,127 @@ final class EstimatorTests: XCTestCase {
     }
 }
 
+final class StrengthBalanceTests: XCTestCase {
+    private let now = Date(timeIntervalSince1970: 1_700_000_000)
+    private let profile = StrengthBalance.Profile(sex: .male, experience: .intermediate,
+                                                  fallbackBodyweight: 80)
+
+    private func exercise(id: String, name: String, pattern: MovementPattern,
+                          primary: Muscle, secondary: [Muscle] = []) -> ExerciseDef {
+        ExerciseDef(id: id, name: name, primaryMuscle: primary, secondaryMuscles: secondary,
+                    equipment: [.barbell], pattern: pattern, unilateral: false,
+                    loadIncrementKg: 2.5, loadMode: .total, bodyweightFactor: 1)
+    }
+
+    private func observation(id: String, name: String, daysAgo: Int, e1RM: Double,
+                             primary: Muscle, secondary: [Muscle] = []) -> StrengthBalance.Observation {
+        StrengthBalance.Observation(
+            exerciseID: id, exerciseName: name,
+            sessionDate: now.addingTimeInterval(-Double(daysAgo) * 86_400),
+            e1RM: e1RM, bodyweight: 80, primaryMuscle: primary,
+            secondaryMuscles: secondary
+        )
+    }
+
+    func testDifferentExercisesNormalizeToTheSameScale() throws {
+        // At 80 kg, the intermediate male standards are 1.10×BW for bench and 1.00×BW
+        // for row. Their raw e1RMs differ, but each should land exactly at score 100.
+        let bench = exercise(id: "bb_bench", name: "Bench Press", pattern: .horizontalPush,
+                             primary: .chest, secondary: [.triceps, .frontDelts])
+        let row = exercise(id: "barbell_row", name: "Barbell Row", pattern: .horizontalPull,
+                           primary: .back, secondary: [.lats, .biceps])
+        let observations = [
+            observation(id: bench.id, name: bench.name, daysAgo: 21, e1RM: 88,
+                        primary: .chest, secondary: bench.secondaryMuscles),
+            observation(id: bench.id, name: bench.name, daysAgo: 14, e1RM: 88,
+                        primary: .chest, secondary: bench.secondaryMuscles),
+            observation(id: bench.id, name: bench.name, daysAgo: 7, e1RM: 88,
+                        primary: .chest, secondary: bench.secondaryMuscles),
+            observation(id: row.id, name: row.name, daysAgo: 21, e1RM: 80,
+                        primary: .back, secondary: row.secondaryMuscles),
+            observation(id: row.id, name: row.name, daysAgo: 14, e1RM: 80,
+                        primary: .back, secondary: row.secondaryMuscles),
+            observation(id: row.id, name: row.name, daysAgo: 7, e1RM: 80,
+                        primary: .back, secondary: row.secondaryMuscles),
+        ]
+
+        let result = StrengthBalance.assess(observations: observations,
+                                            definitions: [bench, row], profile: profile, now: now)
+        XCTAssertEqual(try XCTUnwrap(result.patternScores[.horizontalPush]).points, 100)
+        XCTAssertEqual(try XCTUnwrap(result.patternScores[.horizontalPull]).points, 100)
+        let pair = try XCTUnwrap(result.pairs.first { $0.id == "horizontalPush-horizontalPull" })
+        XCTAssertEqual(try XCTUnwrap(pair.gap), 0, accuracy: 0.0001)
+        XCTAssertEqual(pair.confidence, .high)
+        XCTAssertFalse(pair.isActionable)
+    }
+
+    func testRepeatedSetsDoNotInflateScoreOrSessionConfidence() throws {
+        let bench = exercise(id: "bb_bench", name: "Bench Press", pattern: .horizontalPush,
+                             primary: .chest)
+        let sameWorkout = [88.0, 86.0, 84.0].map {
+            observation(id: bench.id, name: bench.name, daysAgo: 7, e1RM: $0, primary: .chest)
+        }
+
+        let result = StrengthBalance.assess(observations: sameWorkout,
+                                            definitions: [bench], profile: profile, now: now)
+        let score = try XCTUnwrap(result.patternScores[.horizontalPush])
+        XCTAssertEqual(score.points, 100)
+        XCTAssertEqual(score.evidence.first?.sessionCount, 1)
+        XCTAssertEqual(score.confidence, .low)
+    }
+
+    func testReliableFifteenPercentGapBecomesTrainingOpportunity() throws {
+        let bench = exercise(id: "bb_bench", name: "Bench Press", pattern: .horizontalPush,
+                             primary: .chest)
+        let row = exercise(id: "barbell_row", name: "Barbell Row", pattern: .horizontalPull,
+                           primary: .back)
+        var observations: [StrengthBalance.Observation] = []
+        for day in [21, 14, 7] {
+            observations.append(observation(id: bench.id, name: bench.name, daysAgo: day,
+                                            e1RM: 110, primary: .chest)) // 125% of standard
+            observations.append(observation(id: row.id, name: row.name, daysAgo: day,
+                                            e1RM: 80, primary: .back))   // 100% of standard
+        }
+
+        let result = StrengthBalance.assess(observations: observations,
+                                            definitions: [bench, row], profile: profile, now: now)
+        let pair = try XCTUnwrap(result.pairs.first { $0.id == "horizontalPush-horizontalPull" })
+        XCTAssertEqual(try XCTUnwrap(pair.gap), 0.25, accuracy: 0.0001)
+        XCTAssertEqual(pair.strongerPattern, .horizontalPush)
+        XCTAssertEqual(pair.weakerPattern, .horizontalPull)
+        XCTAssertTrue(pair.isActionable)
+    }
+
+    func testSecondaryMuscleEvidenceCarriesLowerConfidence() throws {
+        let bench = exercise(id: "bb_bench", name: "Bench Press", pattern: .horizontalPush,
+                             primary: .chest, secondary: [.triceps])
+        let observations = [21, 14, 7].map {
+            observation(id: bench.id, name: bench.name, daysAgo: $0, e1RM: 88,
+                        primary: .chest, secondary: [.triceps])
+        }
+        let result = StrengthBalance.assess(observations: observations,
+                                            definitions: [bench], profile: profile, now: now)
+
+        XCTAssertEqual(try XCTUnwrap(result.muscleScores[.chest]).confidence, .high)
+        XCTAssertEqual(try XCTUnwrap(result.muscleScores[.triceps]).confidence, .medium)
+    }
+
+    func testStaleAndUnresolvedExercisesDoNotCreateFalseBalanceScores() {
+        let bench = exercise(id: "bb_bench", name: "Bench Press", pattern: .horizontalPush,
+                             primary: .chest)
+        let observations = [
+            observation(id: bench.id, name: bench.name, daysAgo: 85, e1RM: 100, primary: .chest),
+            observation(id: "custom:mystery", name: "Mystery Press", daysAgo: 7,
+                        e1RM: 100, primary: .chest),
+        ]
+        let result = StrengthBalance.assess(observations: observations,
+                                            definitions: [bench], profile: profile, now: now)
+
+        XCTAssertFalse(result.hasData)
+        XCTAssertEqual(result.ignoredExerciseNames, ["Mystery Press"])
+    }
+}
+
 final class PeriodizationTests: XCTestCase {
     func testAccumulationThenDeload() {
         let p1 = Periodization.position(week: 1, accumulationWeeks: 5)
@@ -311,6 +432,53 @@ final class PersonalRecordTests: XCTestCase {
         XCTAssertLessThan(heavier.e1RM, baseline, "reproduces the load-up/reps-down double progression step")
         XCTAssertTrue(WorkoutService.isPersonalRecord(
             heavier, among: [heavier], bestHistoricalE1RM: baseline, bestHistoricalLoad: 65))
+    }
+
+    func testLaterImprovementAtNewLoadEarnsAnotherPBBadgeWithoutErasingFirst() {
+        // Exact reported case: the historical 90 × 11 @ RIR 1 remains the e1RM record, while 92.5
+        // is a new external-load PB. Set 1 earns the load milestone; an identical set 2 does not;
+        // set 3's 10 reps improve performance at that new load and earn another milestone badge.
+        let historicalE1RM = Estimators.e1RM(load: 90, reps: 11, rir: 1)
+        let first = set(id: "romanian_deadlift", load: 92.5, reps: 8, rir: 0,
+                        mode: .total, index: 0)
+        let second = set(id: "romanian_deadlift", load: 92.5, reps: 8, rir: 0,
+                         mode: .total, index: 1)
+        let third = set(id: "romanian_deadlift", load: 92.5, reps: 10, rir: 0,
+                        mode: .total, index: 2)
+
+        XCTAssertGreaterThan(historicalE1RM, third.e1RM,
+                             "this is a load PB, not a new all-time estimated-1RM PB")
+        XCTAssertTrue(WorkoutService.isPersonalRecord(
+            first, among: [first], bestHistoricalE1RM: historicalE1RM, bestHistoricalLoad: 90))
+
+        let completed = [first, second, third]
+        XCTAssertTrue(WorkoutService.isPersonalRecord(
+            first, among: completed, bestHistoricalE1RM: historicalE1RM, bestHistoricalLoad: 90))
+        XCTAssertFalse(WorkoutService.isPersonalRecord(
+            second, among: completed, bestHistoricalE1RM: historicalE1RM, bestHistoricalLoad: 90))
+        XCTAssertTrue(WorkoutService.isPersonalRecord(
+            third, among: completed, bestHistoricalE1RM: historicalE1RM, bestHistoricalLoad: 90))
+    }
+
+    func testSequentialStrengthPBsEachKeepTheirBadge() {
+        // Matches the reported back-squat behaviour: every chronological improvement above the
+        // pre-workout record is a milestone. A later, better set must not erase the first badge;
+        // an exact repeat of the current mark is not a new milestone.
+        let historicalE1RM = Estimators.e1RM(load: 100, reps: 5, rir: 0)
+        let first = set(id: "back_squat", load: 100, reps: 6, rir: 0,
+                        mode: .total, index: 0)
+        let second = set(id: "back_squat", load: 100, reps: 7, rir: 0,
+                         mode: .total, index: 1)
+        let repeatSet = set(id: "back_squat", load: 100, reps: 7, rir: 0,
+                            mode: .total, index: 2)
+        let completed = [first, second, repeatSet]
+
+        XCTAssertTrue(WorkoutService.isPersonalRecord(
+            first, among: completed, bestHistoricalE1RM: historicalE1RM, bestHistoricalLoad: 100))
+        XCTAssertTrue(WorkoutService.isPersonalRecord(
+            second, among: completed, bestHistoricalE1RM: historicalE1RM, bestHistoricalLoad: 100))
+        XCTAssertFalse(WorkoutService.isPersonalRecord(
+            repeatSet, among: completed, bestHistoricalE1RM: historicalE1RM, bestHistoricalLoad: 100))
     }
 
     func testPullUpHistoryOffersSeparateLoadAndE1RMTargets() throws {

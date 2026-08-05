@@ -37,6 +37,28 @@ Required on the first external submission — fill these in ASC:
 
 ## 4. "What to Test" (per-build notes — optional but recommended)
 
+**Build 41 (1.2) — Strength Balance, clearer Progress navigation, and PR milestones that stay earned:**
+
+> This build adds a long-horizon Strength view beside the existing recovery map and fixes PR badges
+> when several sets improve during one exercise.
+>
+> - **Strength Balance:** open Progress → Lifts → Strength. Confirm the body map uses blue/violet
+>   strength colours rather than recovery colours, and that scores use the most recent 12 weeks.
+>   A score of 100 represents the selected experience standard.
+> - **Clearer navigation:** Lifts/Workouts remains the main segmented control. Recovery and Strength
+>   should appear as two distinct icon cards ("7-day fatigue" and "12-week balance"), making this
+>   choice visually different from the main view switch.
+> - **Balance comparisons:** check horizontal push/pull, vertical push/pull, and knee/hip balance.
+>   Each result should cite its supporting lifts; a missing side should ask for more data.
+>   Recommendations should require repeat recent evidence and a meaningful gap of at least 15%.
+> - **No misleading comparisons:** timed holds, carries, isolation movements, and unresolved custom
+>   exercises should not create a balance score. The view should explain exclusions or low confidence.
+> - **PR milestones:** when set 1 beats history, an identical set 2 repeats it, and set 3 improves
+>   again, sets 1 and 3 should show PR badges while set 2 does not. One useful check is Romanian
+>   Deadlift at 92.5 kg × 8, 8, 10 after a 90 kg history, or an equivalent pattern.
+> - **Regression:** Recovery should still show seven-day decaying muscle fatigue; lift history charts,
+>   recommendations, and normal progression should otherwise be unchanged.
+
 **Build 40 (1.1.1) — the Programme tab becomes a live training dashboard, without the history-loading freezes:**
 
 > This build makes the Programme tab useful once you are several weeks into a plan. It now explains

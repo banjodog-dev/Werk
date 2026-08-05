@@ -16,8 +16,13 @@ struct HistoryView: View {
     @State private var expanded: Set<PersistentIdentifier> = []
     @State private var expandedLifts: Set<String> = []
     @State private var tab: Tab = .lifts
+    @State private var bodyInsight: BodyInsight = .recovery
 
     private enum Tab: String, CaseIterable { case lifts = "Lifts", workouts = "Workouts" }
+    private enum BodyInsight: String, CaseIterable {
+        case recovery = "Recovery"
+        case strength = "Strength"
+    }
 
     init(programme: Programme) {
         self.programme = programme
@@ -93,8 +98,15 @@ struct HistoryView: View {
     // MARK: - Lifts tab
 
     @ViewBuilder private var liftsTab: some View {
-        MuscleHeatCard(sessions: sessions, programme: programme,
-                       experience: profiles.first?.experience ?? .intermediate)
+        bodyInsightSelector
+
+        switch bodyInsight {
+        case .recovery:
+            MuscleHeatCard(sessions: sessions, programme: programme,
+                           experience: profiles.first?.experience ?? .intermediate)
+        case .strength:
+            StrengthBalanceCard(sessions: sessions, programme: programme, profile: profiles.first)
+        }
         if trends.isEmpty {
             Text("Log a few sets and your strength trends will appear here.")
                 .font(.subheadline).foregroundStyle(Theme.secondaryText)
@@ -106,6 +118,63 @@ struct HistoryView: View {
                 }
             }
         }
+    }
+
+    /// Secondary analysis lens. Deliberately uses tactile cards rather than another segmented
+    /// control: Lifts/Workouts is page navigation; this chooses how the body data is interpreted.
+    private var bodyInsightSelector: some View {
+        HStack(spacing: 10) {
+            bodyInsightButton(.recovery, icon: "waveform.path.ecg", detail: "7-day fatigue")
+            bodyInsightButton(.strength, icon: "figure.strengthtraining.traditional",
+                              detail: "12-week balance")
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Body insight")
+    }
+
+    private func bodyInsightButton(_ insight: BodyInsight, icon: String, detail: String) -> some View {
+        let selected = bodyInsight == insight
+        return Button {
+            withAnimation(.easeInOut(duration: 0.18)) { bodyInsight = insight }
+        } label: {
+            HStack(spacing: 9) {
+                Image(systemName: icon)
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(selected ? AnyShapeStyle(Theme.accentGradient)
+                                              : AnyShapeStyle(Theme.secondaryText))
+                    .frame(width: 27, height: 27)
+                    .background(Color.white.opacity(selected ? 0.08 : 0.04), in: Circle())
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(insight.rawValue)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(selected ? AnyShapeStyle(.white)
+                                                  : AnyShapeStyle(Theme.secondaryText))
+                    Text(detail)
+                        .font(.caption2)
+                        .foregroundStyle(Theme.secondaryText)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                }
+                Spacer(minLength: 0)
+                if selected {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.caption).foregroundStyle(Theme.accent)
+                }
+            }
+            .padding(.horizontal, 11).padding(.vertical, 10)
+            .frame(maxWidth: .infinity, minHeight: 58, alignment: .leading)
+            .background(selected ? Theme.accent.opacity(0.10) : Theme.card,
+                        in: RoundedRectangle(cornerRadius: 13))
+            .overlay {
+                RoundedRectangle(cornerRadius: 13)
+                    .strokeBorder(selected ? Theme.accent.opacity(0.65) : Theme.cardStroke,
+                                  lineWidth: selected ? 1.25 : 1)
+            }
+            .contentShape(RoundedRectangle(cornerRadius: 13))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(insight.rawValue), \(detail)")
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     private func liftRow(_ trend: (exercise: String, points: [(date: Date, e1rm: Double)])) -> some View {
@@ -548,10 +617,12 @@ private enum BodyMap {
 }
 
 /// One anatomical silhouette drawn in a single Canvas — body fill, hairline outer contour, then
-/// every muscle path in its heat colour. One draw pass per figure, no per-region view overhead.
-private struct BodyHeatFigure: View {
+/// every muscle path in the colour supplied by the active Recovery/Strength model. One draw pass
+/// per figure, no per-region view overhead.
+private struct BodyMapFigure: View {
     let regions: [(Muscle, Path)]
-    let heat: WeeklyMuscleHeat
+    let accessibilityName: LocalizedStringKey
+    let colorForMuscle: (Muscle) -> Color
 
     /// Slightly lifted from the card surface so the figure reads as a body, not a hole.
     private static let bodyFill = Color(red: 0.10, green: 0.115, blue: 0.12)
@@ -566,11 +637,11 @@ private struct BodyHeatFigure: View {
             // Hairline contour: width is specified in unit space, so divide the on-screen width out.
             ctx.stroke(BodyMap.silhouetteStroke, with: .color(.white.opacity(0.30)), lineWidth: 1.2 / s)
             for (muscle, path) in regions {
-                ctx.fill(path, with: .color(heat.color(for: muscle)))
+                ctx.fill(path, with: .color(colorForMuscle(muscle)))
             }
         }
         .aspectRatio(BodyMap.unitWidth / BodyMap.unitHeight, contentMode: .fit)
-        .accessibilityLabel(Text("Muscle heat map"))
+        .accessibilityLabel(Text(accessibilityName))
     }
 }
 
@@ -615,7 +686,8 @@ private struct MuscleHeatCard: View {
 
     private func figure(_ regions: [(Muscle, Path)], _ label: LocalizedStringKey) -> some View {
         VStack(spacing: 8) {
-            BodyHeatFigure(regions: regions, heat: heat)
+            BodyMapFigure(regions: regions, accessibilityName: "Muscle recovery map",
+                          colorForMuscle: heat.color(for:))
             Text(label).font(.caption2).foregroundStyle(Theme.secondaryText)
         }
         .frame(maxWidth: .infinity)
@@ -629,5 +701,236 @@ private struct MuscleHeatCard: View {
                 .overlay(RoundedRectangle(cornerRadius: 3).strokeBorder(Theme.cardStroke, lineWidth: 1))
             Text(label).font(.caption2).foregroundStyle(Theme.secondaryText)
         }
+    }
+}
+
+/// Long-horizon counterpart to the recovery heat map. Scores are exercise-normalised before being
+/// projected onto muscles, so a squat's kilograms are never compared directly with a row's. The
+/// paired checks are the decision surface; the body is a quick visual summary of the same evidence.
+private struct StrengthBalanceCard: View {
+    private let assessment: StrengthBalance.Assessment
+    private let experience: Experience
+
+    init(sessions: [WorkoutSession], programme: Programme, profile: TrainingProfile?) {
+        experience = profile?.experience ?? .intermediate
+        let fallbackBodyweight: Double
+        if let profile {
+            fallbackBodyweight = UnitConvert(stored: profile.units, display: programme.units)
+                .toDisplay(profile.bodyweight)
+        } else {
+            fallbackBodyweight = sessions.lazy.flatMap(\.sortedLogs)
+                .map(\.bodyweightAtTime).first { $0 > 0 } ?? 80
+        }
+
+        let catalog = ExerciseCatalog.shared
+        let observations: [StrengthBalance.Observation] = sessions.flatMap { session in
+            session.sortedLogs.compactMap { log in
+                guard log.completed, !log.isWarmup, log.metric == .reps, log.e1RM > 0 else { return nil }
+                let definition = catalog.exercise(id: log.exerciseID)
+                guard let primary = log.primaryMuscle ?? definition?.primaryMuscle else { return nil }
+                let secondary = log.primaryMuscle == nil
+                    ? (definition?.secondaryMuscles ?? []) : log.secondaryMuscles
+                return StrengthBalance.Observation(
+                    exerciseID: log.exerciseID,
+                    exerciseName: log.exerciseName,
+                    sessionDate: session.date,
+                    e1RM: log.e1RM,
+                    bodyweight: log.bodyweightAtTime > 0 ? log.bodyweightAtTime : fallbackBodyweight,
+                    primaryMuscle: primary,
+                    secondaryMuscles: secondary
+                )
+            }
+        }
+        assessment = StrengthBalance.assess(
+            observations: observations,
+            definitions: catalog.all,
+            profile: .init(sex: profile?.sex ?? .male, experience: experience,
+                           fallbackBodyweight: fallbackBodyweight)
+        )
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 22) {
+            CardSection(title: "Strength map") {
+                if assessment.hasData {
+                    HStack(alignment: .top, spacing: 24) {
+                        figure(BodyMap.frontPaths, "Front")
+                        figure(BodyMap.backPaths, "Back")
+                    }
+                    .frame(maxWidth: 340)
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 4)
+
+                    HStack(spacing: 14) {
+                        legendItem(StrengthMuscleScale.developing, "Developing")
+                        legendItem(StrengthMuscleScale.atLevel, "At level")
+                        legendItem(StrengthMuscleScale.ahead, "Ahead")
+                    }
+                    Text("100 = your \(experience.display.lowercased()) strength standard · best performances from the last 12 weeks")
+                        .font(.caption).foregroundStyle(Theme.secondaryText)
+
+                    if !assessment.ignoredExerciseNames.isEmpty {
+                        Label("Not scored: \(shortList(assessment.ignoredExerciseNames)). These movements do not have a comparable Werk strength standard.",
+                              systemImage: "info.circle")
+                            .font(.caption2).foregroundStyle(Theme.secondaryText)
+                    }
+                } else {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Label("Not enough comparable strength history", systemImage: "figure.strengthtraining.traditional")
+                            .font(.subheadline.weight(.semibold)).foregroundStyle(.white)
+                        Text("Log a loaded squat, hinge, push or pull in at least two sessions. Timed holds, carries and isolation work stay out because their 1RMs are not directly comparable.")
+                            .font(.caption).foregroundStyle(Theme.secondaryText)
+                    }
+                }
+            }
+
+            if assessment.hasData {
+                CardSection(title: "Balance checks") {
+                    ForEach(Array(assessment.pairs.enumerated()), id: \.element.id) { index, pair in
+                        if index > 0 { Rectangle().fill(Theme.cardStroke).frame(height: 1) }
+                        pairView(pair)
+                    }
+                }
+            }
+        }
+    }
+
+    private func figure(_ regions: [(Muscle, Path)], _ label: LocalizedStringKey) -> some View {
+        VStack(spacing: 8) {
+            BodyMapFigure(regions: regions, accessibilityName: "Muscle strength map") { muscle in
+                StrengthMuscleScale.color(for: assessment.muscleScores[muscle])
+            }
+            Text(label).font(.caption2).foregroundStyle(Theme.secondaryText)
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    @ViewBuilder private func pairView(_ pair: StrengthBalance.PairAssessment) -> some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack(spacing: 8) {
+                Text(pair.title).font(.subheadline.weight(.semibold)).foregroundStyle(.white)
+                Spacer()
+                if let confidence = pair.confidence { confidenceBadge(confidence) }
+            }
+
+            if let left = pair.left, let right = pair.right {
+                let maximum = max(left.points, right.points, 1)
+                scoreBar(pair.leftPattern.display, score: left.points, maximum: maximum,
+                         color: Theme.rir)
+                scoreBar(pair.rightPattern.display, score: right.points, maximum: maximum,
+                         color: StrengthMuscleScale.ahead)
+
+                Text(summary(for: pair))
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(pair.isActionable ? AnyShapeStyle(.orange) : AnyShapeStyle(Theme.accent))
+                Text("Based on \(evidenceNames(left)) · \(evidenceNames(right))")
+                    .font(.caption2).foregroundStyle(Theme.secondaryText)
+
+                if pair.isActionable, let weaker = pair.weakerPattern {
+                    Label(trainingCue(for: weaker), systemImage: "arrow.up.forward.circle")
+                        .font(.caption).foregroundStyle(.orange)
+                } else if let gap = pair.gap, gap >= 0.10, pair.confidence == .low,
+                          let weaker = pair.weakerPattern {
+                    Text("Log another 1–2 \(weaker.display.lowercased()) sessions before changing your programme.")
+                        .font(.caption).foregroundStyle(Theme.secondaryText)
+                }
+            } else {
+                let missing = [pair.left == nil ? pair.leftPattern.display.lowercased() : nil,
+                               pair.right == nil ? pair.rightPattern.display.lowercased() : nil]
+                    .compactMap { $0 }
+                Text("Log recent \(missing.joined(separator: " and ")) work to complete this comparison.")
+                    .font(.caption).foregroundStyle(Theme.secondaryText)
+            }
+        }
+        .padding(.vertical, 3)
+    }
+
+    private func scoreBar(_ label: String, score: Int, maximum: Int, color: Color) -> some View {
+        VStack(spacing: 4) {
+            HStack {
+                Text(label).font(.caption).foregroundStyle(Theme.secondaryText)
+                Spacer()
+                Text("\(score)").font(.caption.monospacedDigit().weight(.semibold)).foregroundStyle(.white)
+            }
+            GeometryReader { geometry in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.white.opacity(0.07))
+                    Capsule().fill(color)
+                        .frame(width: geometry.size.width * min(Double(score) / Double(maximum), 1))
+                }
+            }
+            .frame(height: 6)
+        }
+    }
+
+    private func confidenceBadge(_ confidence: StrengthBalance.Confidence) -> some View {
+        Text(confidence.display)
+            .font(.caption2.weight(.semibold))
+            .foregroundStyle(confidence == .high ? AnyShapeStyle(Theme.accent) : AnyShapeStyle(Theme.secondaryText))
+            .padding(.horizontal, 7).padding(.vertical, 3)
+            .background(Color.white.opacity(0.055), in: Capsule())
+    }
+
+    private func summary(for pair: StrengthBalance.PairAssessment) -> String {
+        guard let gap = pair.gap else { return "More data needed" }
+        let percent = Int((gap * 100).rounded())
+        guard percent >= 10, let stronger = pair.strongerPattern,
+              let weaker = pair.weakerPattern else {
+            return "Closely matched — \(percent)% apart."
+        }
+        return "\(weaker.display) trails \(stronger.display.lowercased()) by \(percent)%."
+    }
+
+    private func trainingCue(for pattern: StrengthBalance.Pattern) -> String {
+        switch pattern {
+        case .horizontalPull:
+            return "Give a row the next progression-priority slot instead of adding more total work."
+        case .horizontalPush:
+            return "Give a bench or dumbbell press the next progression-priority slot."
+        case .verticalPull:
+            return "Prioritise progressing a pull-up or pulldown variation next."
+        case .verticalPush:
+            return "Prioritise progressing an overhead-press variation next."
+        case .kneeDominant:
+            return "Prioritise progressing a squat or lunge variation next."
+        case .hipDominant:
+            return "Prioritise progressing an RDL or deadlift variation next."
+        }
+    }
+
+    private func evidenceNames(_ score: StrengthBalance.Score) -> String {
+        shortList(score.evidence.map(\.exerciseName))
+    }
+
+    private func shortList(_ names: [String]) -> String {
+        let unique = Array(Set(names)).sorted()
+        guard unique.count > 2 else { return unique.joined(separator: " + ") }
+        return unique.prefix(2).joined(separator: " + ") + " +\(unique.count - 2)"
+    }
+
+    private func legendItem(_ color: Color, _ label: LocalizedStringKey) -> some View {
+        HStack(spacing: 5) {
+            RoundedRectangle(cornerRadius: 3)
+                .fill(color).frame(width: 10, height: 10)
+                .overlay(RoundedRectangle(cornerRadius: 3).strokeBorder(Theme.cardStroke, lineWidth: 1))
+            Text(label).font(.caption2).foregroundStyle(Theme.secondaryText)
+        }
+    }
+}
+
+/// A cool blue-to-violet scale, intentionally unrelated to the green/amber/red recovery language.
+/// Missing evidence stays neutral; these colours represent performance relative to the athlete's
+/// selected experience standard, not fatigue or injury risk.
+private enum StrengthMuscleScale {
+    static let dim = Color.white.opacity(0.07)
+    static let developing = Color(red: 0.30, green: 0.48, blue: 0.94)
+    static let atLevel = Color(red: 0.20, green: 0.74, blue: 0.90)
+    static let ahead = Color(red: 0.68, green: 0.42, blue: 0.96)
+
+    static func color(for score: StrengthBalance.MuscleScore?) -> Color {
+        guard let score else { return dim }
+        if score.ratio < 0.85 { return developing }
+        if score.ratio <= 1.15 { return atLevel }
+        return ahead
     }
 }
