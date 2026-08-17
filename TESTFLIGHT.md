@@ -37,7 +37,23 @@ Required on the first external submission — fill these in ASC:
 
 ## 4. "What to Test" (per-build notes — optional but recommended)
 
-**Build 44 (1.2.2) — trustworthy deloads, travel loads, and an explicit Monday rollover:**
+**Build 45 (1.2.2) — travel loads grounded in your real strength:**
+
+> Build 45 supersedes build 44. Travel sessions no longer let a generic cold-start estimate drag a
+> familiar lift far below the load you have already demonstrated, and brand-new hotel substitutes
+> now inherit an adjusted strength anchor from the matching programmed slot.
+>
+> - **Familiar travel lifts:** generate a travel session that keeps exercises you have logged before.
+>   They should start from the latest real working load rather than a tiny population estimate (for
+>   example, a 57.5 kg pec deck must not become 10 kg, or a 10 kg lateral raise become 4 kg).
+> - **New substitutes:** generate a mirror session where the available equipment forces a different
+>   exercise. Its load should be derived from the corresponding programmed movement with reps, RIR,
+>   movement strength and implement count accounted for. In particular, two-dumbbell exercises must
+>   show the sensible per-hand load rather than dividing an already-low estimate again.
+> - **Programme remains protected:** complete the travel workout and confirm it earns history/streak
+>   credit without changing the normal Push/Pull/Legs prescription when you return.
+
+**Build 44 (1.2.2) — trustworthy deloads and an explicit Monday rollover:**
 
 > This build fixes a deload that could look like a normal progression when workouts were completed
 > out of order, and makes unfinished training weeks predictable when a new calendar week begins.
@@ -57,12 +73,6 @@ Required on the first external submission — fill these in ASC:
 > - **Finish a carried deload:** choose Finish deload. The remaining recovery workouts should be
 >   marked skipped without earning load/reps progression, and the next workout should start the new
 >   block at its proper Week 7 targets.
-> - **Travel-load sanity:** generate a travel session that keeps some familiar lifts and substitutes
->   others. Familiar exercises should start from their real logged working load rather than a tiny
->   generic estimate (for example, a 57.5 kg pec deck must not become 10 kg). New substitutes should
->   inherit a rep/RIR-adjusted anchor from the matching programmed slot, including per-hand dumbbell
->   counting (for example, triceps work should not seed skullcrushers at only 5 kg per hand).
-
 **Build 43 (1.2.1) — stable PRs, correctly sequenced rest alerts, and honest coach changes:**
 
 > Build 43 supersedes build 42. It keeps the coach fixes and closes a second PR edge case found in
