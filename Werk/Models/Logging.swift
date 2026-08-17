@@ -105,8 +105,13 @@ final class SetLog {
     /// Whether this set drives auto-progression. Reduced drop-set sub-sets are real work (they count
     /// for volume) but must NOT feed the load decision, or the lighter weight would read as a miss.
     var countsForProgression: Bool = true
+    /// A real set performed under a one-session constraint (for example a hotel dumbbell cap).
+    /// It remains in volume/history, but must not pull the standing programme down to the temporary
+    /// load or make the post-session coach treat the adaptation as a failed prescription.
+    /// Additive default-valued field, so existing stores migrate without a data rewrite.
+    var excludesProgrammeProgression: Bool = false
     /// Stamped when the set is ticked (and re-checked if its load/reps/RIR are edited afterwards)
-    /// when it establishes either the best e1RM or the hardest external load on record for the
+    /// when it establishes either the best demonstrated load × reps or the hardest external load on record for the
     /// exercise (see `WorkoutService.isPersonalRecord`); cleared on untick.
     /// Additive default-valued field, so it's a safe lightweight SwiftData/CloudKit migration.
     var isPR: Bool = false
@@ -165,5 +170,14 @@ final class SetLog {
     var e1RM: Double {
         guard !isWarmup, completed, metric == .reps else { return 0 }
         return Estimators.e1RM(load: effectiveLoad, reps: actualReps, rir: rir)
+    }
+
+    /// Record score for work actually demonstrated: load × completed reps, without credit for reps
+    /// merely estimated to remain in reserve. Capacity e1RM above still uses RIR for coaching and
+    /// strength analysis; PR badges use this conservative score so a light 8 @ RIR 4 cannot edge out
+    /// a visibly stronger 10 @ RIR 0 on rounding noise alone.
+    var recordE1RM: Double {
+        guard !isWarmup, completed, metric == .reps else { return 0 }
+        return Estimators.e1RM(load: effectiveLoad, reps: actualReps, rir: 0)
     }
 }

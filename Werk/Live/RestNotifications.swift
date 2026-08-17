@@ -11,12 +11,14 @@ enum NotificationManager {
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
     }
 
-    static func scheduleRestDone(after seconds: Int, exercise: String, id: String = restID) {
+    static func scheduleRestDone(after seconds: Int, nextExercise: String, id: String = restID) {
         let center = UNUserNotificationCenter.current()
         center.removePendingNotificationRequests(withIdentifiers: [id])
         let content = UNMutableNotificationContent()
         content.title = "Rest complete"
-        content.body = exercise.isEmpty ? "Time for your next set." : "\(exercise) — time for your next set."
+        content.body = nextExercise.isEmpty
+            ? "Time for your next set."
+            : "\(nextExercise) — time for your next set."
         content.sound = .default
         // A rest timer is a textbook time-sensitive alert: this breaks through Focus modes and
         // Scheduled Summary so it actually chimes the moment rest ends, even with the phone locked.

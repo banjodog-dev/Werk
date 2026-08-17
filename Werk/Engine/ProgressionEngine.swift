@@ -257,17 +257,25 @@ enum ProgressionEngine {
                                   rationale: "Missed reps at failure — backing off the resistance to rebuild cleanly.")
     }
 
-    private static func deloadLoad(_ input: ExerciseProgressInput) -> Double {
-        switch input.loadMode {
+    /// Materialise the displayed load for a recovery week. Kept as a value-only helper so the
+    /// session builder can enforce a deload even when the preceding slot was skipped/travel work
+    /// (and therefore never ran `advance`).
+    static func deloadLoad(currentLoad: Double, loadIncrement: Double, loadMode: LoadMode) -> Double {
+        switch loadMode {
         case .total:
-            return Estimators.round(input.currentLoad * Periodization.deloadLoadMultiplier(),
-                                    to: input.loadIncrement)
+            return Estimators.round(currentLoad * Periodization.deloadLoadMultiplier(),
+                                    to: loadIncrement)
         case .added:
-            return max(0, input.currentLoad - input.loadIncrement)
+            return max(0, currentLoad - loadIncrement)
         case .assisted:
-            return input.currentLoad + input.loadIncrement
+            return currentLoad + loadIncrement
         case .bodyweight:
             return 0
         }
+    }
+
+    private static func deloadLoad(_ input: ExerciseProgressInput) -> Double {
+        deloadLoad(currentLoad: input.currentLoad, loadIncrement: input.loadIncrement,
+                   loadMode: input.loadMode)
     }
 }

@@ -1,9 +1,11 @@
 import SwiftUI
 import SwiftData
 import UniformTypeIdentifiers
+import UIKit
 
 struct SettingsView: View {
     @Environment(\.modelContext) private var context
+    @Environment(\.openURL) private var openURL
     @Query(filter: #Predicate<Programme> { $0.isActive }) private var activePrograms: [Programme]
     @Query private var profiles: [TrainingProfile]
 
@@ -29,6 +31,7 @@ struct SettingsView: View {
         WerkScreen(title: "Settings") {
             apiKeySection
             healthSection
+            restAlertsSection
             backupSection
             if let programme = activePrograms.first { programmeSection(programme) }
             aboutSection
@@ -166,6 +169,23 @@ struct SettingsView: View {
                 Text("Saves your completed workouts (type and duration) to Health, and keeps your bodyweight in sync with your latest Health weight.")
                     .font(.footnote).foregroundStyle(Theme.secondaryText)
             }
+        }
+    }
+
+    private var restAlertsSection: some View {
+        CardSection(title: "Rest alerts") {
+            Label("Chime and notification", systemImage: "bell.and.waves.left.and.right")
+                .foregroundStyle(Theme.accentGradient)
+            Text("Werk plays a two-note chime when rest ends and posts the next exercise as a notification fallback. It does not generate a coach voice.")
+                .font(.footnote).foregroundStyle(Theme.secondaryText)
+            Text("If Siri speaks the notification through AirPods, CarPlay or Apple Watch, that is Apple's Announce Notifications setting. It can differ by person and device.")
+                .font(.footnote).foregroundStyle(Theme.secondaryText)
+            Button("Review notification settings") {
+                if let url = URL(string: UIApplication.openNotificationSettingsURLString) {
+                    openURL(url)
+                }
+            }
+            .font(.footnote)
         }
     }
 

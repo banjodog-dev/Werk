@@ -106,14 +106,13 @@ enum RestActivityController {
     /// update so watchOS shows Werk's compact card even while another app (normally Workout) owns the
     /// foreground. `staleDate` is the rest end so a rest that elapses while the app is suspended greys
     /// out — matching the old lock-screen behaviour — instead of showing a live-but-frozen 0:00.
-    static func enterRest(end: Date, total: Int, exercise: String, nextSet: String?) {
+    static func enterRest(end: Date, total: Int, exercise: String, nextSet: String?,
+                          workingExercise: String, workingSetLabel: String?) {
         enqueue {
             guard let activity = current else { return }   // no workout card yet ⇒ nothing to overlay
             var s = activity.content.state
-            s.restEnd = end
-            s.restTotal = max(1, total)
-            s.restExercise = exercise
-            s.nextSet = nextSet
+            s.beginRest(end: end, total: total, restExercise: exercise, nextSet: nextSet,
+                        workingExercise: workingExercise, workingSetLabel: workingSetLabel)
             let alert = restStartedAlert(total: s.restTotal, exercise: exercise, nextSet: nextSet)
             await activity.update(ActivityContent(state: s, staleDate: end, relevanceScore: 100),
                                   alertConfiguration: alert)
@@ -136,10 +135,7 @@ enum RestActivityController {
         enqueue {
             guard let activity = current else { return }
             var s = activity.content.state
-            s.restEnd = nil
-            s.restTotal = 0
-            s.restExercise = nil
-            s.nextSet = nil
+            s.clearRest()
             await activity.update(ActivityContent(state: s, staleDate: workoutStale(activity)))
         }
     }

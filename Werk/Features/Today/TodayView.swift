@@ -18,6 +18,9 @@ struct TodayView: View {
     @State private var showCancelConfirm = false
     @State private var generatingTravel = false
     @State private var completion: CompletionResult?
+    @State private var weekCarryover: WorkoutService.WeekCarryover?
+    @State private var showWeekCarryover = false
+    @AppStorage("werk.week-carryover-dismissed") private var dismissedWeekCarryoverID = ""
 
     private var plan: WorkoutService.WeekPlan? { WorkoutService.weekPlan(for: programme, context: context) }
 
@@ -161,7 +164,9 @@ struct TodayView: View {
         }
         .confirmationDialog("Skip this workout?",
                             isPresented: $showSkipConfirm, titleVisibility: .visible) {
-            Button("Skip workout", role: .destructive) { resolve { WorkoutService.skip($0, context: context) } }
+            Button("Skip workout", role: .destructive) {
+                resolve { WorkoutService.skip($0, programme: programme, context: context) }
+            }
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("It won't be logged and these lifts won't progress, but the programme moves on to the next session.")
@@ -174,6 +179,28 @@ struct TodayView: View {
             Text(session?.isTravel == true
                  ? "Discards this travel session and drops you back to your programmed workout. Nothing is logged or progressed."
                  : "Discards the sets you've logged and resets the timer. This workout stays next in line and starts fresh — nothing is skipped or progressed.")
+        }
+        .confirmationDialog(weekCarryover.map { "Week \($0.week) is still open" } ?? "Training week still open",
+                            isPresented: $showWeekCarryover, titleVisibility: .visible) {
+            if let carryover = weekCarryover {
+                Button(carryover.isDeload
+                       ? "Finish deload and start Week \(carryover.nextWeek)"
+                       : "Skip remaining and start Week \(carryover.nextWeek)",
+                       role: .destructive) {
+                    finishCarriedWeek(carryover)
+                }
+                Button("Continue Week \(carryover.week)", role: .cancel) {
+                    dismissWeekCarryover(carryover)
+                }
+            }
+        } message: {
+            if let carryover = weekCarryover {
+                let count = carryover.remainingDayIndices.count
+                let names = carryover.remainingNames.joined(separator: ", ")
+                Text(carryover.isDeload
+                     ? "A new Monday has arrived with \(count) deload \(count == 1 ? "workout" : "workouts") left (\(names)). The time off has already provided recovery, so you can continue them or close the deload explicitly."
+                     : "A new Monday has arrived with \(count) Week \(carryover.week) \(count == 1 ? "workout" : "workouts") left (\(names)). Continue the training week, or explicitly skip the remainder—nothing will be skipped automatically.")
+            }
         }
         .sheet(item: $completion) {
             SessionSummaryView(summary: $0.summary, reflection: $0.reflection, programme: programme)
@@ -193,6 +220,37 @@ struct TodayView: View {
         guard let plan else { session = nil; return }
         let dayIndex = selectedDayIndex ?? plan.recommendedDayIndex
         session = WorkoutService.session(for: programme, week: plan.week, dayIndex: dayIndex, context: context)
+        refreshWeekCarryover(for: plan)
+    }
+
+    private func refreshWeekCarryover(for plan: WorkoutService.WeekPlan) {
+        guard session?.startedAt == nil,
+              let carryover = WorkoutService.calendarCarryover(
+                for: programme, plan: plan, context: context),
+              carryover.id != dismissedWeekCarryoverID else {
+            weekCarryover = nil
+            showWeekCarryover = false
+            return
+        }
+        weekCarryover = carryover
+        showWeekCarryover = true
+    }
+
+    private func dismissWeekCarryover(_ carryover: WorkoutService.WeekCarryover) {
+        dismissedWeekCarryoverID = carryover.id
+        showWeekCarryover = false
+        weekCarryover = nil
+    }
+
+    private func finishCarriedWeek(_ carryover: WorkoutService.WeekCarryover) {
+        dismissedWeekCarryoverID = carryover.id
+        RestActivityController.end()
+        _ = WorkoutService.skipRemainingWeek(programme: programme, week: carryover.week, context: context)
+        session = nil
+        selectedDayIndex = nil
+        showWeekCarryover = false
+        weekCarryover = nil
+        reloadToken += 1
     }
 
     private var trainingInput: TrainingInput {
@@ -474,19 +532,27 @@ private struct SessionScroll: View {
                                      onSwap: { swapTarget = p },
                                      onSetCompleted: { cue in
                                          NotificationManager.requestAuthorization()
+                                         // The completed row has already toggled, so this is the exact
+                                         // next working card. Install it atomically with the rest
+                                         // overlay; a locked phone cannot then reveal the old lift.
+                                         let nextCard = workoutCard
                                          switch cue {
                                          case .full:
                                              continuationCue = nil   // a real rest replaces any cue
                                              timer.start(seconds: p.restSeconds, exerciseName: performedName,
                                                          order: order,
-                                                         nextSet: nextSetPreview(afterExercise: performedName))
+                                                         nextSet: nextSetPreview(afterExercise: performedName),
+                                                         nextExercise: nextCard.exercise,
+                                                         nextSetLabel: nextCard.setLabel)
                                          case .fixed(let seconds):
                                              // Rest-pause bursts: a short fixed rest (15s), not the full
                                              // between-sets timer and not a no-rest continuation.
                                              continuationCue = nil
                                              timer.start(seconds: seconds, exerciseName: performedName,
                                                          order: order,
-                                                         nextSet: nextSetPreview(afterExercise: performedName))
+                                                         nextSet: nextSetPreview(afterExercise: performedName),
+                                                         nextExercise: nextCard.exercise,
+                                                         nextSetLabel: nextCard.setLabel)
                                          case .none:
                                              // Drop / myo sets continue with no rest.
                                              timer.skip()
@@ -498,7 +564,8 @@ private struct SessionScroll: View {
                                          WorkoutService.convertTechnique(order: order, to: tech, in: session,
                                                                          programme: programme, context: context)
                                      },
-                                     canConvertTechnique: WorkoutService.canConvertTechnique(order: order, in: session),
+                                     canConvertTechnique: !pos.isDeload
+                                         && WorkoutService.canConvertTechnique(order: order, in: session),
                                      onSetCountChange: { count in
                                          _ = WorkoutService.setSetCount(order: order, to: count, in: session,
                                                                         programme: programme, context: context)
@@ -603,6 +670,9 @@ private struct SessionScroll: View {
             syncWorkoutActivity()   // re-adopt the workout Live Activity if we relaunched mid-session
             let historyReader = ExerciseHistoryReader(modelContainer: context.container)
             history = await historyReader.read(programmeID: programme.uuid)
+            // History arrives asynchronously. Re-stamp now so a badge cached by an older formula is
+            // repaired on reopen, even before the athlete ticks or edits another set.
+            WorkoutService.restampPersonalRecords(in: session, histories: history)
             // Pre-start "what's on deck" hype line. Generated ONCE for the upcoming session and cached
             // on the session (session.onDeckPreview), so reopening the app re-presents the saved line
             // instead of paying for a fresh Sonnet call each launch. The in-lifetime fetchedFor guard
@@ -903,15 +973,40 @@ private struct ExerciseCard: View {
         logs.first(where: { !$0.isWarmup })?.exerciseID ?? prescription.exerciseID
     }
 
+    /// The reusable template may contain a drop set/AMRAP while this concrete session deliberately
+    /// suppresses it (notably on deloads). The card must describe the rows the athlete will perform,
+    /// not advertise an intensity technique that is absent today.
+    private var displayedSpecialSet: SpecialSet {
+        let working = logs.filter { !$0.isWarmup }
+        return working.contains { $0.specialSet != .none } ? prescription.specialSet : .none
+    }
+
     /// The prescription summary line under the exercise name — sets × reps (or a hold-time range for
     /// a timed exercise), the technique, and the rest length.
     private var schemeLine: String {
         let rest = "\(prescription.restSeconds)s rest"
+        // Set-count edits alter today's rows, not the reusable template; reflect those rows here so
+        // the header immediately confirms what the coach/card control actually changed.
+        let sets = isActive ? max(1, workingSetCount) : prescription.sets
         if prescription.metric == .duration {
-            return "\(prescription.sets) × \(Format.hold(prescription.repMin))–\(Format.hold(prescription.repMax)) hold · \(rest)"
+            return "\(sets) × \(Format.hold(prescription.repMin))–\(Format.hold(prescription.repMax)) hold · \(rest)"
         }
         let side = prescription.unilateral ? "/side" : ""
-        return "\(prescription.sets)×\(Format.reps(min: prescription.repMin, max: prescription.repMax))\(side) · \(prescription.specialSet.display) · \(rest)"
+        // A live coach rep edit rewrites each primary row's prescribed target. Show that concrete
+        // target when it differs from the programme's ordinary current target; otherwise retain the
+        // useful designed range. Continuation bursts/drops keep their specialised rep counts.
+        let primary = logs.filter {
+            !$0.isWarmup && !(($0.specialSet == .dropSet || $0.specialSet == .restPause)
+                              && !$0.countsForProgression)
+        }
+        let targets = Set(primary.map(\.prescribedReps))
+        let reps: String
+        if targets.count == 1, let target = targets.first, target != prescription.currentRepTarget {
+            reps = "\(target)"
+        } else {
+            reps = Format.reps(min: prescription.repMin, max: prescription.repMax)
+        }
+        return "\(sets)×\(reps)\(side) · \(displayedSpecialSet.display) · \(rest)"
     }
 
     /// One-line recap of the previous performance, e.g. "Last: 80 kg × 8, 8, 8 · RIR 2 · 3 days ago".
@@ -1000,7 +1095,7 @@ private struct ExerciseCard: View {
                     Text(SpecialSet.restPause.display).tag(SpecialSet.restPause)
                 }
             } label: {
-                Label("Technique: \(prescription.specialSet.display)", systemImage: "bolt")
+                Label("Technique: \(displayedSpecialSet.display)", systemImage: "bolt")
             }
             // Available while at least one full set remains. Completed sets are preserved and only
             // the unfinished tail is reshaped, so deciding on rest-pause after set two is safe.
@@ -1063,7 +1158,8 @@ private struct ExerciseCard: View {
             candidate.isPR = WorkoutService.isPersonalRecord(
                 candidate, among: logs,
                 bestHistoricalE1RM: history?.bestE1RM ?? 0,
-                bestHistoricalLoad: history?.bestLoad)
+                bestHistoricalLoad: history?.bestLoad,
+                historicalRecordSets: history?.recordSets ?? [])
         }
     }
 
@@ -1189,6 +1285,12 @@ private struct ExerciseCard: View {
                     // it at the machine, so it lives on the card, not buried in the menu.
                     if !prescription.setupNotes.isEmpty {
                         Label(prescription.setupNotes, systemImage: "wrench.and.screwdriver")
+                            .font(.caption2).foregroundStyle(Theme.rir)
+                            .lineLimit(2)
+                    }
+                    if logs.contains(where: \.excludesProgrammeProgression) {
+                        Label("Temporary equipment adjustment · normal programme preserved",
+                              systemImage: "suitcase.rolling")
                             .font(.caption2).foregroundStyle(Theme.rir)
                             .lineLimit(2)
                     }

@@ -163,7 +163,8 @@ final class CoachMutationTests: XCTestCase {
 
     private func adjustSets(_ order: Int, _ sets: Int) -> ProposedAction {
         ProposedAction(kind: .adjust, title: "", detail: "", applyLabel: "", order: order,
-                       toExerciseID: nil, newSets: sets, newLoad: nil, injuryText: nil,
+                       toExerciseID: nil, newSets: sets, newLoad: nil, newReps: nil,
+                       temporary: false, injuryText: nil,
                        scope: .futureWeeks)
     }
 
@@ -321,6 +322,84 @@ final class CoachMutationTests: XCTestCase {
     }
 
     // MARK: adjustLoad
+
+    /// A hotel/equipment adaptation is real training, but it is explicitly today-only: applying it
+    /// must update all requested fields while completion leaves the normal programme untouched.
+    func testTemporaryCoachAdjustmentChangesTodayWithoutLoweringProgramme() throws {
+        let context = try makeContext()
+        let (programme, session) = try startedSession(context)
+        let order = try XCTUnwrap(firstPlainLoadedOrder(session))
+        let p = try XCTUnwrap(
+            WorkoutService.prescription(forOrder: order, dayIndex: session.dayIndex, in: programme))
+        let originalLoad = p.currentLoad
+        let originalRepTarget = p.currentRepTarget
+        let originalSets = p.baseSets
+        let cappedLoad = max(p.loadIncrement, originalLoad - p.loadIncrement * 2)
+        let requestedSets = originalSets + 1
+
+        let action = ProposedAction(
+            kind: .adjust, title: "", detail: "", applyLabel: "", order: order,
+            toExerciseID: nil, newSets: requestedSets, newLoad: cappedLoad, newReps: 15,
+            temporary: true, injuryText: nil, scope: .thisSession)
+        let receipt = CoachActionDispatch.applyLive(
+            action, session: session, programme: programme, profile: nil,
+            input: input, context: context)
+
+        XCTAssertTrue(receipt.contains("today only"))
+        let rows = session.workingSets(forOrder: order)
+        XCTAssertEqual(WorkoutService.workingSetCount(forOrder: order, in: session), requestedSets)
+        XCTAssertTrue(rows.allSatisfy(\.excludesProgrammeProgression))
+        XCTAssertTrue(rows.filter { $0.countsForProgression }.allSatisfy { $0.prescribedReps == 15 })
+        XCTAssertTrue(rows.filter { $0.countsForProgression }.allSatisfy {
+            abs($0.actualLoad - Estimators.round(cappedLoad, to: p.loadIncrement)) < 0.001
+        })
+        XCTAssertTrue(CoachContext.liveState(session, units: programme.units)
+            .contains("TEMPORARY EQUIPMENT ADJUSTMENT"))
+
+        for row in session.sortedLogs where !row.isWarmup { row.completed = true }
+        let summary = try XCTUnwrap(
+            WorkoutService.complete(session, programme: programme, context: context))
+        XCTAssertEqual(p.currentLoad, originalLoad, accuracy: 0.001)
+        XCTAssertEqual(p.currentRepTarget, originalRepTarget)
+        XCTAssertEqual(p.baseSets, originalSets)
+        XCTAssertFalse(summary.adjustments.contains {
+            if case .setCount = $0 { return true }
+            return false
+        })
+    }
+
+    /// Claude may emit one tool call per affected dumbbell movement. The chat must show every card;
+    /// the old first-only fold silently threw the rest away and could reduce an invalid set to “Okay.”
+    func testCoachRetainsEveryValidBulkAdjustmentAndNeverFallsBackToOkay() throws {
+        let context = try makeContext()
+        let (programme, session) = try startedSession(context)
+        let orders = Array(Set(session.sortedLogs.filter { !$0.isWarmup }.map(\.order)).sorted().prefix(2))
+        XCTAssertEqual(orders.count, 2)
+        let coach = WorkoutCoach(programme: programme, profile: nil, session: session, input: input) { _ in "" }
+        let calls = try orders.enumerated().map { index, order in
+            let data = try JSONSerialization.data(withJSONObject: [
+                "order": order,
+                "exerciseName": "slot \(order)",
+                "sets": 3,
+                "load": 22,
+                "reps": 12 + index,
+                "temporary": true,
+                "reason": "hotel dumbbell limit"
+            ])
+            return ToolCall(id: "tool-\(index)", name: "adjust_exercise", inputJSON: data)
+        }
+
+        coach.receive(text: "", calls: calls)
+        XCTAssertEqual(coach.messages.last?.actions.count, 2)
+        XCTAssertTrue(coach.messages.last?.text.contains("2 adjustments") == true)
+
+        let invalid = ToolCall(
+            id: "invalid", name: "adjust_exercise",
+            inputJSON: Data(#"{"order":999,"exerciseName":"none","sets":3,"reason":"test"}"#.utf8))
+        coach.receive(text: "", calls: [invalid])
+        XCTAssertNotEqual(coach.messages.last?.text, "Okay.")
+        XCTAssertTrue(coach.messages.last?.actions.isEmpty == true)
+    }
 
     func testAdjustLoadFillsIncompleteWorkingSetsOnlyAndLeavesTemplateAlone() throws {
         let context = try makeContext()

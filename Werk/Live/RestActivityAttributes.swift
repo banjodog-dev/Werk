@@ -29,6 +29,29 @@ struct RestActivityAttributes: ActivityAttributes {
 
         /// True while a rest countdown is live. Working card otherwise.
         var isResting: Bool { restEnd != nil }
+
+        /// Install the rest overlay and the card that must be revealed when it ends in one state
+        /// transition. This cannot rely on a later SwiftUI `onChange`: while the phone is locked,
+        /// that update may not run before the countdown clears and would reveal the previous lift.
+        mutating func beginRest(end: Date, total: Int, restExercise: String,
+                                nextSet: String?, workingExercise: String,
+                                workingSetLabel: String?) {
+            exercise = workingExercise
+            setLabel = workingSetLabel
+            restEnd = end
+            restTotal = max(1, total)
+            self.restExercise = restExercise
+            self.nextSet = nextSet
+        }
+
+        /// Remove only the countdown overlay. The next working exercise/set installed at rest start
+        /// deliberately survives and is what the lock screen, Dynamic Island and Watch reveal.
+        mutating func clearRest() {
+            restEnd = nil
+            restTotal = 0
+            restExercise = nil
+            nextSet = nil
+        }
     }
 
     var startedAt: Date   // workout start — drives the elapsed clock and the orphan time-cap

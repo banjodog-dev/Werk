@@ -23,6 +23,48 @@ final class IntegrationTests: XCTestCase {
         injuries: "", likes: "", dislikes: ""
     )
 
+    func testStoredWeightedPullUpFalsePRIsRepairedChronologically() throws {
+        let context = try makeContext()
+        let programme = Programme()
+        programme.uuid = "pr-repair"
+        programme.unitsRaw = Units.kg.rawValue
+        context.insert(programme)
+
+        func session(date: Date, load: Double, bodyweight: Double, stampedPR: Bool) -> WorkoutSession {
+            let session = WorkoutSession()
+            session.date = date
+            session.isComplete = true
+            session.programmeID = programme.uuid
+            context.insert(session)
+            let log = SetLog()
+            log.exerciseID = "pullup"
+            log.exerciseName = "Pull-Up"
+            log.actualLoad = load
+            log.actualReps = 8
+            log.rir = load == 6 ? 0 : 4.5
+            log.loadModeRaw = LoadMode.added.rawValue
+            log.bodyweightAtTime = bodyweight
+            log.bodyweightFactor = 0.95
+            log.completed = true
+            log.countsForProgression = true
+            log.isPR = stampedPR
+            log.session = session
+            session.setLogs = [log]
+            context.insert(log)
+            return session
+        }
+
+        _ = session(date: Date(timeIntervalSince1970: 1_000), load: 6,
+                    bodyweight: 83, stampedPR: false)
+        let current = session(date: Date(timeIntervalSince1970: 2_000), load: 5,
+                              bodyweight: 90, stampedPR: true)
+        try context.save()
+
+        WorkoutService.repairStoredPersonalRecords(context: context)
+
+        XCTAssertFalse(try XCTUnwrap(current.setLogs?.first).isPR)
+    }
+
     /// A SwiftData+CloudKit duplication can leave two Programme records under one uuid, both active,
     /// with drifted state — the app then renders the stale copy on some launches (the Legs B glitch:
     /// a day reverting to its pre-swap exercise at frozen cold-start seeds). Dedup must collapse them,
@@ -253,7 +295,7 @@ final class IntegrationTests: XCTestCase {
         let loadBefore = firstPx.currentLoad
 
         let session = try XCTUnwrap(WorkoutService.session(for: programme, week: 1, dayIndex: 0, context: context))
-        WorkoutService.skip(session, context: context)
+        WorkoutService.skip(session, programme: programme, context: context)
 
         XCTAssertTrue(session.isSkipped)
         XCTAssertFalse(session.isComplete)
@@ -310,6 +352,7 @@ final class IntegrationTests: XCTestCase {
         let session = try XCTUnwrap(WorkoutService.session(for: programme, week: 1, dayIndex: 0, context: context))
         WorkoutService.start(session, context: context)
         for log in session.sortedLogs where !log.isWarmup { log.actualReps = 7; log.actualLoad = 60; log.completed = true }
+        session.sortedLogs.first(where: { !$0.isWarmup })?.excludesProgrammeProgression = true
         WorkoutService.complete(session, programme: programme, context: context)
         try context.save()
 
@@ -328,6 +371,7 @@ final class IntegrationTests: XCTestCase {
         XCTAssertEqual(sessions.count, 1)
         XCTAssertTrue(sessions.first?.isComplete ?? false)
         XCTAssertFalse(sessions.first?.sortedLogs.isEmpty ?? true)
+        XCTAssertTrue(sessions.first?.sortedLogs.contains(where: \.excludesProgrammeProgression) ?? false)
         XCTAssertEqual(try restored.fetch(FetchDescriptor<TrainingProfile>()).first?.bodyweight, 82)
     }
 

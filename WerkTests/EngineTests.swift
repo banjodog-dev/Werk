@@ -434,6 +434,52 @@ final class PersonalRecordTests: XCTestCase {
             heavier, among: [heavier], bestHistoricalE1RM: baseline, bestHistoricalLoad: 65))
     }
 
+    /// Exact reported OHP case. RIR-adjusted capacity math makes 40 × 8 @ RIR 4 fractionally exceed
+    /// 42.5 × 10 @ RIR 0, but no additional work was actually demonstrated, so it is not a PR.
+    func testHighRIRLightSetDoesNotBeatStrongerDemonstratedPerformance() {
+        let historical = Estimators.e1RM(load: 42.5, reps: 10, rir: 0)
+        let current = set(id: "bb_ohp", load: 40, reps: 8, rir: 4, mode: .total)
+
+        XCTAssertGreaterThan(current.e1RM, historical,
+                             "reproduces the misleading RIR-adjusted edge that caused the badge")
+        XCTAssertLessThan(current.recordE1RM, historical,
+                          "record scoring must only credit the eight reps actually completed")
+        XCTAssertFalse(WorkoutService.isPersonalRecord(
+            current, among: [current], bestHistoricalE1RM: historical, bestHistoricalLoad: 42.5))
+
+        // An in-progress row can carry the old verdict across a relaunch; history-load restamping
+        // must actively remove it rather than only fixing sets completed after the update.
+        current.isPR = true
+        let session = WorkoutSession()
+        current.session = session
+        session.setLogs = [current]
+        let history = WorkoutService.ExerciseHistory(
+            lastSets: [.init(load: 42.5, reps: 10, rir: 0)], lastDrops: 0,
+            lastDate: Date().addingTimeInterval(-86_400), bestE1RM: historical, bestLoad: 42.5)
+        WorkoutService.restampPersonalRecords(in: session, histories: ["bb_ohp": history])
+        XCTAssertFalse(current.isPR)
+    }
+
+    /// Exact weighted pull-up report: Health changed the snapshotted bodyweight from 83 to 90 kg.
+    /// Total-resistance math says today's +5 × 8 is larger, but the visible performance is worse
+    /// than the prior +6 × 8 and must not receive a badge.
+    func testBodyweightChangeCannotManufactureWeightedPullUpPR() {
+        let historical = set(id: "pullup", load: 6, reps: 8, rir: 0,
+                             mode: .added, bodyweight: 83)
+        historical.bodyweightFactor = 0.95
+        let current = set(id: "pullup", load: 5, reps: 8, rir: 4.5,
+                          mode: .added, bodyweight: 90)
+        current.bodyweightFactor = 0.95
+        let record = WorkoutService.ExerciseHistory.RecordSet(
+            load: 6, reps: 8, loadMode: .added, bodyweightFactor: 0.95, unitCount: 1)
+
+        XCTAssertGreaterThan(current.recordE1RM, historical.recordE1RM,
+                             "reproduces the false total-resistance record")
+        XCTAssertFalse(WorkoutService.isPersonalRecord(
+            current, among: [current], bestHistoricalE1RM: historical.recordE1RM,
+            bestHistoricalLoad: 6, historicalRecordSets: [record]))
+    }
+
     func testLaterImprovementAtNewLoadEarnsAnotherPBBadgeWithoutErasingFirst() {
         // Exact reported case: the historical 90 × 11 @ RIR 1 remains the e1RM record, while 92.5
         // is a new external-load PB. Set 1 earns the load milestone; an identical set 2 does not;
@@ -511,6 +557,28 @@ final class PersonalRecordTests: XCTestCase {
             WorkoutService.nextLoadPersonalBest(bestHistoricalLoad: 20, prescription: p))
         XCTAssertEqual(target, 17.5, accuracy: 0.001)
         XCTAssertTrue(WorkoutService.isHarderLoad(17.5, than: 20, mode: .assisted))
+    }
+}
+
+final class RestActivityStateTests: XCTestCase {
+    func testRestExpiryRevealsNextExerciseInstalledAtRestStart() {
+        var state = RestActivityAttributes.ContentState(
+            exercise: "Pull-Up", setLabel: "Set 2 of 2")
+        let end = Date().addingTimeInterval(150)
+
+        state.beginRest(end: end, total: 150, restExercise: "Pull-Up",
+                        nextSet: "Seated Cable Row · 60 kg × 10",
+                        workingExercise: "Seated Cable Row",
+                        workingSetLabel: "Set 1 of 2")
+        XCTAssertTrue(state.isResting)
+        XCTAssertEqual(state.exercise, "Seated Cable Row")
+        XCTAssertEqual(state.setLabel, "Set 1 of 2")
+
+        state.clearRest()
+        XCTAssertFalse(state.isResting)
+        XCTAssertEqual(state.exercise, "Seated Cable Row")
+        XCTAssertEqual(state.setLabel, "Set 1 of 2")
+        XCTAssertNil(state.nextSet)
     }
 }
 

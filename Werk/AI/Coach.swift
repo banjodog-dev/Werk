@@ -93,6 +93,9 @@ enum CoachContext {
                     : "\(Format.load($0.actualLoad, units: units, mode: $0.loadMode))×\($0.actualReps) @\(Format.rir($0.rir))"
             }.joined(separator: "; ") + ")"
             var line = "  [slot \(order)] \(first.exerciseName) — \(done.count) of \(working.count) working sets done\(detail)"
+            if working.contains(where: \.excludesProgrammeProgression) {
+                line += " · TEMPORARY EQUIPMENT ADJUSTMENT (logged, but does not change the normal programme)"
+            }
             let note = notesByOrder[order] ?? session.exerciseNote(forOrder: order)
             if !note.isEmpty { line += " · note: \"\(note)\"" }
             lines.append(line)
@@ -187,6 +190,10 @@ struct ProposedAction: Identifiable, Equatable, Sendable {
     let toExerciseID: String?
     let newSets: Int?
     let newLoad: Double?
+    let newReps: Int?
+    /// True for a one-session constraint such as hotel equipment. The work is logged, but the
+    /// normal programme must not be recalibrated down to the temporary load on completion.
+    let temporary: Bool
     let injuryText: String?
     let scope: WorkoutService.SwapScope
 
@@ -203,14 +210,22 @@ struct ProposedAction: Identifiable, Equatable, Sendable {
 // Decoded tool inputs. File-private so both WorkoutCoach and PostSessionReflector can reuse them.
 private struct SkipArgs: Decodable { let order: Int; let exerciseName: String; let reason: String }
 private struct SwapArgs: Decodable { let order: Int; let exerciseName: String; let toExerciseID: String; let reason: String }
-private struct AdjustArgs: Decodable { let order: Int; let exerciseName: String; let sets: Int?; let load: Double?; let reason: String }
+private struct AdjustArgs: Decodable {
+    let order: Int
+    let exerciseName: String
+    let sets: Int?
+    let load: Double?
+    let reps: Int?
+    let temporary: Bool?
+    let reason: String
+}
 private struct InjuryArgs: Decodable { let text: String; let reason: String }
 
 /// The coach's tool definitions. Exercises are addressed by `order` (the slot number, validated
 /// against the live session) plus `exerciseName` (a self-confirming label).
 enum CoachTools {
-    static func live() -> [ToolSpec] { [skip, swap, adjust, noteInjury] }
-    static func reflect() -> [ToolSpec] { [swap, adjust, noteInjury] }   // no skip — the session is over
+    static func live() -> [ToolSpec] { [skip, swap, liveAdjust, noteInjury] }
+    static func reflect() -> [ToolSpec] { [swap, programmeAdjust, noteInjury] }   // no skip — the session is over
 
     private static var skip: ToolSpec {
         ToolSpec(name: "skip_exercise",
@@ -229,13 +244,25 @@ enum CoachTools {
                                    "reason": str("Short reason for the athlete.")],
                                   required: ["order", "exerciseName", "toExerciseID", "reason"]))
     }
-    private static var adjust: ToolSpec {
+    private static var liveAdjust: ToolSpec {
         ToolSpec(name: "adjust_exercise",
-                 description: "Propose changing the number of working sets and/or the load on the remaining sets of one exercise. Provide at least one of sets or load.",
+                 description: "Propose changing the working sets, load and/or rep target on the remaining sets of one exercise. Call once per affected exercise. Provide at least one of sets, load or reps.",
                  inputSchema: obj(["order": int("Slot number from LIVE SESSION STATE."),
                                    "exerciseName": str("The exercise being adjusted."),
                                    "sets": int("New TOTAL working-set count. Omit to leave unchanged."),
                                    "load": num("New displayed load (athlete's units) for the remaining sets. Omit to leave unchanged."),
+                                   "reps": int("New target reps on each remaining set. Omit to leave unchanged."),
+                                   "temporary": bool("True when adapting only to a temporary constraint such as a hotel gym's load cap; false for a genuine strength recalibration."),
+                                   "reason": str("Short reason for the athlete.")],
+                                  required: ["order", "exerciseName", "temporary", "reason"]))
+    }
+    private static var programmeAdjust: ToolSpec {
+        ToolSpec(name: "adjust_exercise",
+                 description: "Propose changing the standing number of working sets and/or starting load for one exercise in future weeks. Provide at least one of sets or load.",
+                 inputSchema: obj(["order": int("Slot number from the completed session state."),
+                                   "exerciseName": str("The exercise being adjusted."),
+                                   "sets": int("New standing working-set count. Omit to leave unchanged."),
+                                   "load": num("New displayed starting load in the athlete's units. Omit to leave unchanged."),
                                    "reason": str("Short reason for the athlete.")],
                                   required: ["order", "exerciseName", "reason"]))
     }
@@ -253,6 +280,7 @@ enum CoachTools {
     private static func str(_ d: String) -> [String: Any] { ["type": "string", "description": d] }
     private static func int(_ d: String) -> [String: Any] { ["type": "integer", "description": d] }
     private static func num(_ d: String) -> [String: Any] { ["type": "number", "description": d] }
+    private static func bool(_ d: String) -> [String: Any] { ["type": "boolean", "description": d] }
 }
 
 /// Applies a confirmed `ProposedAction` on the main actor and returns a short receipt line for the
@@ -285,7 +313,16 @@ enum CoachActionDispatch {
                 WorkoutService.adjustLoad(order: a.order, to: load, in: session, programme: programme, context: context)
                 parts.append("\(Format.load(load, units: programme.units)) on the remaining sets")
             }
-            return parts.isEmpty ? "Nothing to change." : "Done — \(name) now \(parts.joined(separator: " and "))."
+            if let reps = a.newReps {
+                let actual = WorkoutService.adjustReps(order: a.order, to: reps, in: session, context: context)
+                parts.append("\(actual) reps")
+            }
+            if a.temporary {
+                WorkoutService.excludeFromProgrammeProgression(order: a.order, in: session, context: context)
+            }
+            guard !parts.isEmpty else { return "Nothing to change." }
+            let suffix = a.temporary ? " This is for today only; your normal programme target stays unchanged." : ""
+            return "Done — \(name) now \(parts.joined(separator: " and ")).\(suffix)"
         case .noteInjury:
             WorkoutService.noteInjury(a.injuryText ?? "", profile: profile, context: context)
             return "Noted — added it to your profile so future sessions steer around it."
@@ -336,6 +373,9 @@ enum CoachActionDispatch {
                 p.blockStartLoad = p.currentLoad
                 parts.append("\(Format.load(p.currentLoad, units: programme.units)) to start")
             }
+            // Rep ranges are a programme-design decision rather than a post-session scalar edit.
+            // Live rep targets are supported, but the reflection tool should not silently rewrite
+            // the standing range.
             try? context.save()
             return parts.isEmpty ? "Nothing to change." : "Done — updated to \(parts.joined(separator: " and ")) going forward."
         case .skip:
@@ -416,16 +456,22 @@ final class WorkoutCoach: ObservableObject {
 
     private static let toolGuidance = """
     MAKING CHANGES: When the athlete asks to skip, swap, lighten/increase the load, or change the \
-    number of sets of an exercise — or reports pain that clearly warrants one of those — PROPOSE the \
+    number of sets or target reps of an exercise — or reports pain that clearly warrants one of those — PROPOSE the \
     change by calling the matching tool (skip_exercise, swap_exercise, adjust_exercise, note_injury). \
     Address exercises by their slot number from LIVE SESSION STATE; pick swap targets ONLY by an exact \
     id from the SWAP MENU. You may also reply in text in the same turn. NEVER claim a change is done — \
     every proposal is shown to the athlete to confirm first. If they're just asking a question, answer \
     in text with no tool.
 
+    If one request affects MULTIPLE exercises, call the matching tool once for EVERY affected slot in \
+    the same response; do not acknowledge a bulk request after proposing only one change. For a temporary \
+    equipment limit (for example hotel dumbbells maxing out below the planned load), adapt load plus reps \
+    and/or sets to keep useful effort, and set temporary=true so the normal programme is preserved. \
+
     LOAD IS ONE NUMBER PER EXERCISE. adjust_exercise sets an absolute new working weight; that number \
     is the whole resistance the app tracks (for a machine it's the full stack reading, for a barbell \
-    the bar+plates). You CANNOT change how a weight is counted: there is no "count only the plates", \
+    the bar+plates, and for a two-dumbbell movement it is the PER-HAND number shown in each row). \
+    You CANNOT change how a weight is counted: there is no "count only the plates", \
     no machine base/sled-weight subtraction, no per-exercise offset. If the athlete asks for that \
     (e.g. "only count the plates on the leg press", "ignore the machine's base weight"), do NOT put a \
     plates-only number into the load — that would understate the lift and corrupt their progression \
@@ -485,13 +531,23 @@ final class WorkoutCoach: ObservableObject {
         }
     }
 
-    /// Fold a `converse` reply into the transcript: attach the first actionable proposal to the
-    /// assistant bubble, and synthesise text from the proposal if the model returned only a tool call.
-    private func receive(text: String, calls: [ToolCall]) {
-        let action = calls.lazy.compactMap { self.proposedAction(from: $0) }.first
-        let body = text.isEmpty ? (action?.detail ?? "Okay.") : text
-        messages.append(Message(role: "assistant", text: body, actions: action.map { [$0] } ?? []))
-        if let action { actionStates[action.id] = .pending }
+    /// Fold a `converse` reply into the transcript. A bulk request can legitimately produce one tool
+    /// call per affected exercise, so retain every valid proposal rather than silently dropping all
+    /// but the first. Never fall back to a misleading bare "Okay" when every call was invalid.
+    func receive(text: String, calls: [ToolCall]) {
+        let actions = calls.compactMap { self.proposedAction(from: $0) }
+        let body: String
+        if !text.isEmpty {
+            body = text
+        } else if actions.count == 1 {
+            body = actions[0].detail
+        } else if actions.count > 1 {
+            body = "I’ve prepared \(actions.count) adjustments for today. Review each one below."
+        } else {
+            body = "I couldn’t turn that into a safe workout change. Please name the exercise and the limit you need me to work around."
+        }
+        messages.append(Message(role: "assistant", text: body, actions: actions))
+        for action in actions { actionStates[action.id] = .pending }
     }
 
     /// Apply a confirmed proposal via the injected handler; idempotent against double-taps.
@@ -518,30 +574,36 @@ final class WorkoutCoach: ObservableObject {
             return ProposedAction(kind: .skip, title: "Skip \(name)",
                                   detail: "Drops the remaining sets of \(name) from today’s session. \(a.reason)",
                                   applyLabel: "Skip it", order: a.order, toExerciseID: nil,
-                                  newSets: nil, newLoad: nil, injuryText: nil, scope: .thisSession)
+                                  newSets: nil, newLoad: nil, newReps: nil, temporary: false,
+                                  injuryText: nil, scope: .thisSession)
         case "swap_exercise":
             guard let a = try? call.decoded(SwapArgs.self), let name = liveName(a.order),
                   let def = catalog.exercise(id: a.toExerciseID) else { return nil }
             return ProposedAction(kind: .swap, title: "Swap \(name)",
                                   detail: "Replaces \(name) with \(def.name) for today. \(a.reason)",
                                   applyLabel: "Swap", order: a.order, toExerciseID: def.id,
-                                  newSets: nil, newLoad: nil, injuryText: nil, scope: .thisSession)
+                                  newSets: nil, newLoad: nil, newReps: nil, temporary: false,
+                                  injuryText: nil, scope: .thisSession)
         case "adjust_exercise":
             guard let a = try? call.decoded(AdjustArgs.self), let name = liveName(a.order),
-                  a.sets != nil || a.load != nil else { return nil }
+                  a.sets != nil || a.load != nil || a.reps != nil else { return nil }
             var bits: [String] = []
             if let s = a.sets { bits.append("\(s) working sets") }
             if let l = a.load { bits.append("\(Format.load(l, units: programme.units)) on the remaining sets") }
+            if let r = a.reps { bits.append("\(r) reps") }
+            if a.temporary == true { bits.append("today only") }
             return ProposedAction(kind: .adjust, title: "Adjust \(name)",
                                   detail: "\(name): \(bits.joined(separator: ", ")). \(a.reason)",
                                   applyLabel: "Apply", order: a.order, toExerciseID: nil,
-                                  newSets: a.sets, newLoad: a.load, injuryText: nil, scope: .thisSession)
+                                  newSets: a.sets, newLoad: a.load, newReps: a.reps,
+                                  temporary: a.temporary ?? false, injuryText: nil, scope: .thisSession)
         case "note_injury":
             guard let a = try? call.decoded(InjuryArgs.self) else { return nil }
             return ProposedAction(kind: .noteInjury, title: "Note in your profile",
                                   detail: "Records: “\(a.text)”. \(a.reason)",
                                   applyLabel: "Save", order: -1, toExerciseID: nil,
-                                  newSets: nil, newLoad: nil, injuryText: a.text, scope: .thisSession)
+                                  newSets: nil, newLoad: nil, newReps: nil, temporary: false,
+                                  injuryText: a.text, scope: .thisSession)
         default:
             return nil
         }
@@ -703,6 +765,10 @@ final class PostSessionReflector: ObservableObject {
         slot number; swap targets must come from the SWAP MENU by exact id. Do NOT propose skipping — \
         the session is already done.
 
+        Sets labelled as a temporary equipment adjustment were intentionally adapted for that session \
+        and excluded from programme progression. Do not criticise their lower load or propose carrying \
+        that temporary constraint into future weeks.
+
         \(grounding)
 
         \(sessionResult)
@@ -743,7 +809,8 @@ final class PostSessionReflector: ObservableObject {
             return ProposedAction(kind: .swap, title: "Swap \(name) going forward",
                                   detail: "Replaces \(name) with \(def.name) in future weeks. \(a.reason)",
                                   applyLabel: "Swap", order: a.order, toExerciseID: def.id,
-                                  newSets: nil, newLoad: nil, injuryText: nil, scope: .futureWeeks)
+                                  newSets: nil, newLoad: nil, newReps: nil, temporary: false,
+                                  injuryText: nil, scope: .futureWeeks)
         case "adjust_exercise":
             guard let a = try? call.decoded(AdjustArgs.self), let name = namesByOrder[a.order],
                   a.sets != nil || a.load != nil else { return nil }
@@ -753,13 +820,15 @@ final class PostSessionReflector: ObservableObject {
             return ProposedAction(kind: .adjust, title: "Adjust \(name) going forward",
                                   detail: "\(name): \(bits.joined(separator: ", ")) in future weeks. \(a.reason)",
                                   applyLabel: "Apply", order: a.order, toExerciseID: nil,
-                                  newSets: a.sets, newLoad: a.load, injuryText: nil, scope: .futureWeeks)
+                                  newSets: a.sets, newLoad: a.load, newReps: nil, temporary: false,
+                                  injuryText: nil, scope: .futureWeeks)
         case "note_injury":
             guard let a = try? call.decoded(InjuryArgs.self) else { return nil }
             return ProposedAction(kind: .noteInjury, title: "Note in your profile",
                                   detail: "Records: “\(a.text)”. \(a.reason)",
                                   applyLabel: "Save", order: -1, toExerciseID: nil,
-                                  newSets: nil, newLoad: nil, injuryText: a.text, scope: .futureWeeks)
+                                  newSets: nil, newLoad: nil, newReps: nil, temporary: false,
+                                  injuryText: a.text, scope: .futureWeeks)
         default:
             return nil
         }

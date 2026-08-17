@@ -40,7 +40,7 @@ struct AdjustRestIntent: LiveActivityIntent {
         state.restTotal = newTotal
         await activity.update(ActivityContent(state: state, staleDate: newEnd))
         NotificationManager.scheduleRestDone(after: max(1, Int(newEnd.timeIntervalSinceNow)),
-                                             exercise: state.restExercise ?? "")
+                                             nextExercise: state.exercise)
         // Tell the in-process RestTimer so it re-arms the audible chime for the new end time.
         NotificationCenter.default.post(name: .werkRestAdjustedFromActivity, object: nil,
                                         userInfo: [RestIntentKey.endDate: newEnd,
@@ -58,10 +58,7 @@ struct SkipRestIntent: LiveActivityIntent {
         // Clear the rest overlay back to the working card — do NOT end the workout activity.
         if let activity = Activity<RestActivityAttributes>.activities.first {
             var state = activity.content.state
-            state.restEnd = nil
-            state.restTotal = 0
-            state.restExercise = nil
-            state.nextSet = nil
+            state.clearRest()
             let stale = activity.attributes.startedAt.addingTimeInterval(RestActivityAttributes.maxDuration)
             await activity.update(ActivityContent(state: state, staleDate: stale))
         }

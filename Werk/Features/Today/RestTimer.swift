@@ -31,6 +31,7 @@ final class RestTimer {
     // life of the rest so ±15s adjustments can re-send it unchanged. Not observed — only the Live
     // Activity consumes it, never the in-app UI.
     @ObservationIgnored private var nextSet: String?
+    @ObservationIgnored private var nextExerciseName = ""
     // nonisolated(unsafe): deinit (which is nonisolated) must remove these observer tokens, and
     // NSObjectProtocol isn't Sendable. Safe here — written once in init, read only in deinit.
     @ObservationIgnored nonisolated(unsafe) private var intentObservers: [NSObjectProtocol] = []
@@ -64,23 +65,27 @@ final class RestTimer {
         intentObservers.forEach { NotificationCenter.default.removeObserver($0) }
     }
 
-    func start(seconds: Int, exerciseName: String, order: Int? = nil, nextSet: String? = nil) {
+    func start(seconds: Int, exerciseName: String, order: Int? = nil, nextSet: String? = nil,
+               nextExercise: String = "", nextSetLabel: String? = nil) {
         guard seconds > 0 else { return }
         self.exerciseName = exerciseName
         self.exerciseOrder = order
         self.nextSet = nextSet
+        self.nextExerciseName = nextExercise
         total = seconds
         let end = Date().addingTimeInterval(TimeInterval(seconds))
         endDate = end
         isActive = true
         tick()
         startTicker()
-        NotificationManager.scheduleRestDone(after: seconds, exercise: exerciseName)
+        NotificationManager.scheduleRestDone(after: seconds, nextExercise: nextExercise)
         RestChime.begin()
         // Overlay a rest on the workout-scoped Live Activity (created earlier at workout start). The
         // controller serializes this against the concurrent working-card update, so neither clobbers
         // the other.
-        RestActivityController.enterRest(end: end, total: seconds, exercise: exerciseName, nextSet: nextSet)
+        RestActivityController.enterRest(end: end, total: seconds, exercise: exerciseName,
+                                         nextSet: nextSet, workingExercise: nextExercise,
+                                         workingSetLabel: nextSetLabel)
     }
 
     func add(_ delta: Int) {
@@ -89,7 +94,7 @@ final class RestTimer {
         endDate = newEnd
         total = max(1, total + delta)
         let secondsLeft = Int(ceil(newEnd.timeIntervalSinceNow))
-        NotificationManager.scheduleRestDone(after: max(1, secondsLeft), exercise: exerciseName)
+        NotificationManager.scheduleRestDone(after: max(1, secondsLeft), nextExercise: nextExerciseName)
         // Shift the rest overlay; the controller preserves the header and the "Next:" preview.
         RestActivityController.adjustRest(end: newEnd, total: total)
         tick()
@@ -176,6 +181,7 @@ final class RestTimer {
         ticker?.invalidate(); ticker = nil
         endDate = nil
         nextSet = nil   // drop the preview so the next rest can't inherit a stale "what's next" line
+        nextExerciseName = ""
         isActive = false
         // Clear the rest overlay — the workout activity itself lives on until the workout ends.
         RestActivityController.endRest()

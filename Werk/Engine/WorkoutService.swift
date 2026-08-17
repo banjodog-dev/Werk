@@ -102,6 +102,18 @@ enum WorkoutService {
         let days: [DaySchedule]
     }
 
+    /// A training week that was already under way before the current Monday and still has open
+    /// slots. The UI uses the stable id to remember "continue this week" for one calendar week,
+    /// then may ask again after the next Monday if it is still unfinished.
+    struct WeekCarryover: Identifiable, Sendable {
+        let id: String
+        let week: Int
+        let nextWeek: Int
+        let remainingDayIndices: [Int]
+        let remainingNames: [String]
+        let isDeload: Bool
+    }
+
     /// Build the current-week plan. Returns nil once the programme is finished.
     static func weekPlan(for programme: Programme, context: ModelContext) -> WeekPlan? {
         let next = nextUp(for: programme, context: context)
@@ -129,6 +141,41 @@ enum WorkoutService {
         // back to the count-based next day if somehow all are resolved.
         let recommended = days.first { !$0.resolvedThisWeek }?.dayIndex ?? next.dayIndex
         return WeekPlan(week: next.week, recommendedDayIndex: recommended, days: days)
+    }
+
+    /// Detect an unfinished training week crossing a Monday boundary. Programme weeks remain
+    /// completion-driven; this only powers an explicit choice to continue or close the carryover.
+    /// A week with no materialised/resolved session has not actually begun and is never called late.
+    static func calendarCarryover(for programme: Programme, plan: WeekPlan, context: ModelContext,
+                                  now: Date = Date(), calendar sourceCalendar: Calendar = .current)
+        -> WeekCarryover? {
+        let remaining = plan.days.filter { !$0.resolvedThisWeek }
+        guard !remaining.isEmpty else { return nil }
+
+        var calendar = sourceCalendar
+        calendar.firstWeekday = 2             // Monday
+        calendar.minimumDaysInFirstWeek = 4   // ISO-style week boundary
+        guard let currentWeekStart = calendar.dateInterval(of: .weekOfYear, for: now)?.start else {
+            return nil
+        }
+
+        let id = programme.uuid
+        let trainingWeek = plan.week
+        let validDays = Set(programme.sortedDays.map(\.dayIndex))
+        let sessions = ((try? context.fetch(FetchDescriptor<WorkoutSession>(
+            predicate: #Predicate { $0.programmeID == id && $0.week == trainingWeek }))) ?? [])
+            .filter { validDays.contains($0.dayIndex) }
+        guard let beganAt = sessions.map(\.date).min(), beganAt < currentWeekStart else { return nil }
+
+        let calendarYear = calendar.component(.yearForWeekOfYear, from: currentWeekStart)
+        let calendarWeek = calendar.component(.weekOfYear, from: currentWeekStart)
+        return WeekCarryover(
+            id: "\(programme.uuid)-training-\(plan.week)-calendar-\(calendarYear)-\(calendarWeek)",
+            week: plan.week, nextWeek: plan.week + 1,
+            remainingDayIndices: remaining.map(\.dayIndex),
+            remainingNames: remaining.map(\.name),
+            isDeload: Periodization.position(week: plan.week,
+                                             accumulationWeeks: programme.accumulationWeeks).isDeload)
     }
 
     /// The next (week, dayIndex) to train, derived from *resolved* (completed OR skipped) session
@@ -297,10 +344,54 @@ enum WorkoutService {
     }
 
     /// Skip the current session: advance the sequence without logging or progressing any lifts.
-    static func skip(_ session: WorkoutSession, context: ModelContext) {
+    static func skip(_ session: WorkoutSession, programme: Programme, context: ModelContext) {
+        advanceWithoutPerformanceIfCurrent(session, programme: programme, context: context)
         clearOneOffs(programmeID: session.programmeID, dayIndex: session.dayIndex, context: context)
         session.isSkipped = true
         try? context.save()
+    }
+
+    /// Resolve every still-open slot in one training week after the athlete explicitly chooses to
+    /// move on. Existing in-progress rows are retained on the skipped record; untouched slots get a
+    /// lightweight session marker. Each day's standing prescription advances structurally (RIR,
+    /// deload/new-block transition) without earning any performance progression.
+    @discardableResult
+    static func skipRemainingWeek(programme: Programme, week: Int, context: ModelContext) -> Int {
+        let id = programme.uuid
+        let all = (try? context.fetch(FetchDescriptor<WorkoutSession>(
+            predicate: #Predicate { $0.programmeID == id && $0.week == week }))) ?? []
+        let resolvedDays = Set(all.filter { $0.isComplete || $0.isSkipped }.map(\.dayIndex))
+        var skipped = 0
+
+        for day in programme.sortedDays where !resolvedDays.contains(day.dayIndex) {
+            let open = all.filter {
+                $0.dayIndex == day.dayIndex && !$0.isComplete && !$0.isSkipped
+            }
+            let session: WorkoutSession
+            if let existing = open.first(where: { $0.startedAt != nil || $0.sortedLogs.contains(where: \.completed) })
+                ?? open.first {
+                session = existing
+            } else {
+                let pos = Periodization.position(week: week,
+                                                 accumulationWeeks: programme.accumulationWeeks)
+                let marker = WorkoutSession()
+                marker.date = Date()
+                marker.week = week
+                marker.blockNumber = pos.blockNumber
+                marker.dayIndex = day.dayIndex
+                marker.dayName = day.name
+                marker.programmeID = programme.uuid
+                context.insert(marker)
+                session = marker
+            }
+            advanceWithoutPerformanceIfCurrent(session, programme: programme, context: context)
+            clearOneOffs(programmeID: programme.uuid, dayIndex: day.dayIndex, context: context)
+            session.isSkipped = true
+            skipped += 1
+        }
+        try? context.save()
+        pruneOrphanedSessions(programme, context: context)
+        return skipped
     }
 
     /// Cancel an in-progress session: discard it (and its set logs) entirely without advancing
@@ -423,7 +514,8 @@ enum WorkoutService {
     private static func lastLoggedLoad(exerciseID: String, sessions: [WorkoutSession]) -> Double? {
         for s in sessions.sorted(by: { $0.date > $1.date }) {
             let working = (s.setLogs ?? []).filter {
-                $0.exerciseID == exerciseID && !$0.isWarmup && $0.countsForProgression && $0.completed
+                $0.exerciseID == exerciseID && !$0.isWarmup && $0.countsForProgression
+                    && !$0.excludesProgrammeProgression && $0.completed
             }
             if let rep = representativeLoad(working) { return rep }
         }
@@ -454,6 +546,7 @@ enum WorkoutService {
 
             let rows = session.sortedLogs.filter {
                 $0.exerciseID == exerciseID && !$0.isWarmup && $0.countsForProgression
+                    && !$0.excludesProgrammeProgression
             }
             guard rows.contains(where: { $0.completed && $0.actualReps > 0 }),
                   let loggedLoad = representativeLoad(rows) else { continue }
@@ -752,7 +845,7 @@ enum WorkoutService {
         var logs: [SetLog] = []
         for (def, role) in chosen {
             let p = makeTravelPrescription(def: def, role: role, order: order, day: day, input: input,
-                                           history: history, context: context)
+                                           history: history, catalog: catalog, context: context)
             logs.append(contentsOf: makeSets(spec(from: p), isDeload: false, includeWarmups: false,
                                              bodyweight: bw, session: session, context: context,
                                              forceNoProgression: true))
@@ -779,7 +872,8 @@ enum WorkoutService {
     @discardableResult
     private static func makeTravelPrescription(def: ExerciseDef, role: ExerciseRole, order: Int,
                                                day: TrainingDay, input: TrainingInput,
-                                               history: [WorkoutSession], context: ModelContext) -> ExercisePrescription {
+                                               history: [WorkoutSession], catalog: ExerciseCatalog,
+                                               context: ModelContext) -> ExercisePrescription {
         let bp = ProgrammeFactory.makePrescription(def: def, role: role, input: input)
         let p = ExercisePrescription()
         p.order = order
@@ -809,7 +903,8 @@ enum WorkoutService {
         p.loadEstimated = false
         p.unitCount = bp.unitCount
         p.unilateral = bp.unilateral
-        let load = travelLoad(def: def, repRange: (p.repMin, p.repMax), input: input, history: history)
+        let load = travelLoad(def: def, role: role, targetReps: p.repMin, input: input,
+                              history: history, day: day, catalog: catalog)
         p.currentLoad = def.metric == .duration ? 0 : load   // a hold seeds at bodyweight; add weight by hand
         p.currentRepTarget = p.repMin
         p.currentRIR = 1
@@ -819,19 +914,89 @@ enum WorkoutService {
         return p
     }
 
-    /// Maintenance load for a travel substitute. A standards estimate computed AT THE TRAVEL REP RANGE
-    /// (12–20, not the role's heavier low-rep range), then — when the athlete has real history for this
-    /// exact lift — capped to never exceed what they actually work at, so a hotel session can never be
-    /// a PR. Substitutes with no history (e.g. a goblet squat standing in for a barbell squat) ride on
-    /// the corrected standards estimate alone.
-    private static func travelLoad(def: ExerciseDef, repRange: (min: Int, max: Int),
-                                   input: TrainingInput, history: [WorkoutSession]) -> Double {
-        let standard = StrengthStandards.coldStartLoad(def: def, repRange: repRange, input: input)
-        guard let logged = lastLoggedLoad(exerciseID: def.id, sessions: history), logged > 0 else {
-            return standard
+    /// Maintenance load for a travel substitute. Exact-lift history is authoritative: it is already
+    /// the athlete's demonstrated, loadable working weight and is a much better maintenance anchor
+    /// than a population cold-start estimate (especially for machine/isolation lifts whose stack
+    /// readings vary wildly). Keeping that load also prevents a hotel session from being prescribed
+    /// as a new load PR. A genuinely new substitute is scaled from the closest programmed lift for
+    /// the same muscle, translating its demonstrated load through reps, RIR, movement strength and
+    /// implement count. Only when neither exact history nor a usable programme analogue exists do we
+    /// fall back to the population cold-start estimate.
+    private static func travelLoad(def: ExerciseDef, role: ExerciseRole, targetReps: Int,
+                                   input: TrainingInput, history: [WorkoutSession], day: TrainingDay,
+                                   catalog: ExerciseCatalog) -> Double {
+        if let logged = lastLoggedLoad(exerciseID: def.id, sessions: history), logged > 0 {
+            return logged
         }
-        // Lighter of {a sane 12–20-rep standard, their real working load}: never above reality.
-        return standard > 0 ? min(standard, logged) : logged
+        if let analogue = travelAnalogueLoad(def: def, role: role, targetReps: targetReps,
+                                             input: input, day: day, catalog: catalog) {
+            return analogue
+        }
+        return StrengthStandards.coldStartLoad(def: def,
+                                               repRange: (targetReps, max(targetReps, 20)),
+                                               input: input)
+    }
+
+    /// Translate the closest standing prescription into a one-off substitute load. This keeps the
+    /// athlete-specific signal without pretending unlike displays are directly interchangeable:
+    /// a 30 kg cable extension can sensibly seed two 15 kg skullcrusher dumbbells, while barbell →
+    /// dumbbell compounds are softened by the catalog's movement-variant strength scales.
+    private static func travelAnalogueLoad(def: ExerciseDef, role: ExerciseRole, targetReps: Int,
+                                           input: TrainingInput, day: TrainingDay,
+                                           catalog: ExerciseCatalog) -> Double? {
+        guard def.metric == .reps else { return nil }
+        let candidates = day.sortedPrescriptions.filter {
+            !$0.oneOff && $0.metric == .reps && $0.primaryMuscle == def.primaryMuscle
+                && $0.currentLoad > 0 && catalog.exercise(id: $0.exerciseID) != nil
+        }
+        guard let source = candidates.min(by: { lhs, rhs in
+            let leftDef = catalog.exercise(id: lhs.exerciseID)
+            let rightDef = catalog.exercise(id: rhs.exerciseID)
+            let left = (lhs.exerciseID == def.id ? 0 : 1,
+                        lhs.role == role ? 0 : 1,
+                        leftDef?.pattern == def.pattern ? 0 : 1,
+                        lhs.order)
+            let right = (rhs.exerciseID == def.id ? 0 : 1,
+                         rhs.role == role ? 0 : 1,
+                         rightDef?.pattern == def.pattern ? 0 : 1,
+                         rhs.order)
+            return left < right
+        }), let sourceDef = catalog.exercise(id: source.exerciseID) else { return nil }
+
+        let sourceCombined = source.currentLoad * Double(max(1, source.unitCount))
+        let sourceEffective = source.loadMode.effectiveLoad(
+            displayed: sourceCombined, bodyweight: input.bodyweight, factor: source.bodyweightFactor)
+        let sourceE1RM = Estimators.e1RM(load: sourceEffective,
+                                         reps: max(1, source.currentRepTarget),
+                                         rir: source.currentRIR)
+        guard sourceE1RM > 0 else { return nil }
+
+        let sourceStrength = StrengthStandards.oneRMMultiple(
+            StrengthStandards.lift(for: sourceDef), sex: input.sex, experience: input.experience)
+            * StrengthStandards.variantScale(for: sourceDef)
+        let targetStrength = StrengthStandards.oneRMMultiple(
+            StrengthStandards.lift(for: def), sex: input.sex, experience: input.experience)
+            * StrengthStandards.variantScale(for: def)
+        guard sourceStrength > 0, targetStrength > 0 else { return nil }
+
+        let targetE1RM = sourceE1RM * targetStrength / sourceStrength
+        let targetEffective = Estimators.loadFor(e1RM: targetE1RM, reps: max(1, targetReps + 1))
+        let targetCombined = def.loadMode.displayed(forEffective: targetEffective,
+                                                    bodyweight: input.bodyweight,
+                                                    factor: def.bodyweightFactor)
+        let increment = ProgrammeFactory.loadIncrement(def: def, units: input.units)
+        var displayed = targetCombined / Double(max(1, def.unitCount))
+        switch def.loadMode {
+        case .added:
+            if displayed < increment { return 0 }
+        case .assisted:
+            displayed = max(0, displayed)
+        case .total:
+            displayed = max(displayed, increment)
+        case .bodyweight:
+            return 0
+        }
+        return Estimators.round(displayed, to: increment)
     }
 
     // MARK: - Gap-aware re-entry
@@ -877,6 +1042,9 @@ enum WorkoutService {
     /// Build a fresh session from current prescription state, applying the week's block position.
     static func build(day: TrainingDay, programme: Programme, week: Int, context: ModelContext) -> WorkoutSession {
         let pos = Periodization.position(week: week, accumulationWeeks: programme.accumulationWeeks)
+        let preparesLiveState = canPrepareProgrammeState(programmeID: programme.uuid,
+                                                         dayIndex: day.dayIndex,
+                                                         forWeek: week, context: context)
         let session = WorkoutSession()
         session.date = Date()
         session.week = week
@@ -887,16 +1055,37 @@ enum WorkoutService {
         context.insert(session)
 
         let bw = currentBodyweight(context: context)
+        // A prescription is mutable "next workout" state, so it can be stale when the preceding
+        // slot was skipped/travel-resolved or sessions were completed out of order. A deload must
+        // be recoverable from history at materialisation time rather than trusting that state was
+        // staged perfectly by the immediately preceding completion.
+        let preDeloadLoads = pos.isDeload
+            ? latestAccumulationLoads(programme: programme, dayIndex: day.dayIndex,
+                                      beforeWeek: week, context: context)
+            : [:]
         var logs: [SetLog] = []
         for p in day.sortedPrescriptions where !p.oneOff {
-            syncWeekRIR(p, at: pos)
-            logs.append(contentsOf: makeSets(spec(from: p), isDeload: pos.isDeload,
+            let rowSpec = materializedSpec(from: p, at: pos,
+                                           preDeloadLoad: preDeloadLoads[p.order])
+            if preparesLiveState { syncWeekRIR(p, at: pos) }
+            logs.append(contentsOf: makeSets(rowSpec, isDeload: pos.isDeload,
                                              includeWarmups: programme.includeWarmups, bodyweight: bw,
                                              session: session, context: context))
         }
         session.setLogs = logs
         try? context.save()
         return session
+    }
+
+    /// Session rows can be backfilled for an older/duplicate slot. They should reflect their own
+    /// week, but they must not push the standing prescription's display state behind a slot that is
+    /// already resolved.
+    private static func canPrepareProgrammeState(programmeID: String, dayIndex: Int, forWeek week: Int,
+                                                 context: ModelContext) -> Bool {
+        let resolved = (try? context.fetch(FetchDescriptor<WorkoutSession>(
+            predicate: #Predicate { $0.programmeID == programmeID && $0.dayIndex == dayIndex
+                && ($0.isComplete || $0.isSkipped) }))) ?? []
+        return !resolved.contains { $0.week >= week }
     }
 
     /// Keep a prescription's *displayed* per-set RIR in step with the block position before its rows
@@ -945,11 +1134,20 @@ enum WorkoutService {
               let day = programme.sortedDays.first(where: { $0.dayIndex == session.dayIndex }) else { return }
         for log in (session.setLogs ?? []) { context.delete(log) }
         let pos = Periodization.position(week: session.week, accumulationWeeks: programme.accumulationWeeks)
+        let preparesLiveState = canPrepareProgrammeState(programmeID: programme.uuid,
+                                                         dayIndex: day.dayIndex,
+                                                         forWeek: session.week, context: context)
         let bw = currentBodyweight(context: context)
+        let preDeloadLoads = pos.isDeload
+            ? latestAccumulationLoads(programme: programme, dayIndex: day.dayIndex,
+                                      beforeWeek: session.week, context: context)
+            : [:]
         var logs: [SetLog] = []
         for p in day.sortedPrescriptions where !p.oneOff {
-            syncWeekRIR(p, at: pos)
-            logs.append(contentsOf: makeSets(spec(from: p), isDeload: pos.isDeload,
+            let rowSpec = materializedSpec(from: p, at: pos,
+                                           preDeloadLoad: preDeloadLoads[p.order])
+            if preparesLiveState { syncWeekRIR(p, at: pos) }
+            logs.append(contentsOf: makeSets(rowSpec, isDeload: pos.isDeload,
                                              includeWarmups: programme.includeWarmups, bodyweight: bw,
                                              session: session, context: context))
         }
@@ -965,12 +1163,12 @@ enum WorkoutService {
         let primaryMuscle: Muscle
         let secondaryMuscles: [Muscle]
         let role: ExerciseRole
-        let currentLoad: Double
-        let currentRepTarget: Int
+        var currentLoad: Double
+        var currentRepTarget: Int
         let repMin: Int
         let repMax: Int
         var currentRIR: Double
-        let sets: Int
+        var sets: Int
         let loadIncrement: Double
         let specialSet: SpecialSet
         let loadMode: LoadMode
@@ -996,6 +1194,66 @@ enum WorkoutService {
                        repMax: p.repMax, currentRIR: p.currentRIR, sets: p.sets, loadIncrement: p.loadIncrement,
                        specialSet: p.specialSet, loadMode: p.loadMode, bodyweightFactor: p.bodyweightFactor,
                        unitCount: p.unitCount, metric: p.metric)
+    }
+
+    /// Resolve the concrete rows for a week. Most weeks use the live prescription verbatim; a
+    /// deload is deliberately re-derived from the latest real accumulation performance so stale
+    /// mutable state cannot turn a recovery session into a normal progression. `baseSets` is the
+    /// full-volume source of truth, avoiding both a missed reduction and a second halving.
+    private static func materializedSpec(from p: ExercisePrescription, at pos: BlockPosition,
+                                         preDeloadLoad: Double?) -> SetSpec {
+        var result = spec(from: p)
+        let targetRIR = Periodization.targetRIR(at: pos)
+        result.currentRIR = targetRIR
+        guard pos.isDeload else { return result }
+
+        let reducedSets = max(1, Int((Double(p.baseSets) * Periodization.volumeMultiplier(at: pos)).rounded()))
+        // With no usable history, a skip may already have staged the recovery prescription. Do not
+        // apply the load reduction twice; the RIR/sets/reps trio is the durable phase signature.
+        let alreadyStaged = preDeloadLoad == nil
+            && p.sets == reducedSets && p.currentRepTarget == p.repMin
+            && abs(p.currentRIR - targetRIR) < 0.001
+        if !alreadyStaged {
+            result.currentLoad = ProgressionEngine.deloadLoad(
+                currentLoad: preDeloadLoad ?? p.currentLoad,
+                loadIncrement: p.loadIncrement,
+                loadMode: p.loadMode)
+        }
+        result.currentRepTarget = p.repMin
+        result.sets = reducedSets
+        return result
+    }
+
+    /// Latest usable load for each prescription slot before a deload. Week order wins over wall
+    /// clock order because a backfilled workout may be performed later in real time; deload week N
+    /// must only look at accumulation weeks < N. Travel and temporarily excluded work intentionally
+    /// cannot teach the standing programme a load.
+    private static func latestAccumulationLoads(programme: Programme, dayIndex: Int, beforeWeek: Int,
+                                                context: ModelContext) -> [Int: Double] {
+        let id = programme.uuid
+        let all = (try? context.fetch(FetchDescriptor<WorkoutSession>(
+            predicate: #Predicate { $0.programmeID == id && $0.dayIndex == dayIndex && $0.isComplete
+                && !$0.isTravel }))) ?? []
+        let candidates = all
+            .filter {
+                $0.week < beforeWeek
+                    && !Periodization.position(week: $0.week,
+                                               accumulationWeeks: programme.accumulationWeeks).isDeload
+            }
+            .sorted { ($0.week, $0.date) > ($1.week, $1.date) }
+
+        var loads: [Int: Double] = [:]
+        for session in candidates {
+            for p in programme.sortedDays.first(where: { $0.dayIndex == dayIndex })?.sortedPrescriptions ?? []
+                where loads[p.order] == nil {
+                let rows = session.sortedLogs.filter {
+                    $0.order == p.order && $0.exerciseID == p.exerciseID && !$0.isWarmup
+                        && $0.countsForProgression && !$0.excludesProgrammeProgression && $0.completed
+                }
+                if let load = representativeLoad(rows) { loads[p.order] = load }
+            }
+        }
+        return loads
     }
 
     private static func spec(from bp: PrescriptionBlueprint, order: Int,
@@ -1412,6 +1670,7 @@ enum WorkoutService {
         log.bodyweightFactor = template.bodyweightFactor
         log.unitCount = template.unitCount
         log.countsForProgression = template.countsForProgression
+        log.excludesProgrammeProgression = template.excludesProgrammeProgression
         // `metricRaw` was previously missed here, which silently turned an added plank row into a
         // reps set — and with it produced a bogus e1RM (SetLog.e1RM is gated on `.reps`).
         log.metricRaw = template.metricRaw
@@ -1532,6 +1791,31 @@ enum WorkoutService {
         try? context.save()
     }
 
+    /// Change the target reps on the remaining primary sets of one exercise for this session.
+    /// Completed work, warm-ups and continuation bursts keep their recorded/specialised targets.
+    @discardableResult
+    static func adjustReps(order: Int, to reps: Int, in session: WorkoutSession,
+                           context: ModelContext) -> Int {
+        let target = min(max(1, reps), 100)
+        for row in session.sortedLogs where row.order == order && !row.isWarmup && !row.completed
+            && !isContinuation(row) {
+            row.prescribedReps = target
+            row.actualReps = target
+        }
+        try? context.save()
+        return target
+    }
+
+    /// Keep a coach-planned one-session adaptation from teaching the normal programme the hotel's
+    /// equipment limit. The sets are still logged and credited; only progression is suppressed.
+    static func excludeFromProgrammeProgression(order: Int, in session: WorkoutSession,
+                                                 context: ModelContext) {
+        for row in session.sortedLogs where row.order == order && !row.isWarmup {
+            row.excludesProgrammeProgression = true
+        }
+        try? context.save()
+    }
+
     /// Append a limitation to the athlete's profile, deduped and "; "-joined. No-op when the profile
     /// is missing, the text is blank, or the note is already recorded.
     static func noteInjury(_ text: String, profile: TrainingProfile?, context: ModelContext) {
@@ -1579,7 +1863,8 @@ enum WorkoutService {
 
     /// One exercise's past-performance snapshot: what the athlete actually did the previous time
     /// they performed it (drives the "Last:" caption on the exercise card) plus their best-ever
-    /// e1RM (the baseline a new set must beat to count as a personal record).
+    /// record e1RM (load × reps actually demonstrated, without RIR credit; the baseline a new set
+    /// must beat to count as a personal record).
     struct ExerciseHistory: Sendable {
         /// A completed working set from the most recent session featuring the exercise. Loads are
         /// the DISPLAYED numbers as logged (per-hand for dumbbells, +kg for weighted bodyweight
@@ -1589,14 +1874,33 @@ enum WorkoutService {
             let reps: Int
             let rir: Double
         }
+        /// One all-time completed set, expressed in the active programme's units. PR comparison
+        /// replays these sets at one shared bodyweight so a Health weight change cannot turn a
+        /// visibly worse weighted pull-up (+5 × 8 after +6 × 8) into a record.
+        struct RecordSet: Sendable {
+            let load: Double
+            let reps: Int
+            let loadMode: LoadMode
+            let bodyweightFactor: Double
+            let unitCount: Int
+
+            func e1RM(normalizedBodyweight: Double) -> Double {
+                let effective = loadMode.effectiveLoad(
+                    displayed: load * Double(max(1, unitCount)),
+                    bodyweight: normalizedBodyweight,
+                    factor: bodyweightFactor)
+                return Estimators.e1RM(load: effective, reps: reps, rir: 0)
+            }
+        }
         let lastSets: [PastSet]   // counting sets only, in performed order — drop sub-sets would
                                   // spell out a whole descending ladder and blow the one-line budget
         let lastDrops: Int        // completed drop sub-sets that session, summarised as "+N drops"
         let lastDate: Date        // when that session happened
-        let bestE1RM: Double      // best e1RM across ALL completed history; 0 ⇒ no usable history
+        let bestE1RM: Double      // best record e1RM across ALL completed history; 0 ⇒ no usable history
         /// Hardest external displayed load in the target unit (nil for pure bodyweight). For
         /// total/added work higher is harder; for assisted work lower assistance is harder.
         let bestLoad: Double?
+        var recordSets: [RecordSet] = []
     }
 
     /// Build the per-exercise history map in ONE fetch of completed sessions. Records are lifetime,
@@ -1630,6 +1934,7 @@ enum WorkoutService {
         var latest: [String: (date: Date, sets: [ExerciseHistory.PastSet], drops: Int)] = [:]
         var best: [String: Double] = [:]
         var bestLoad: [String: Double] = [:]
+        var recordSets: [String: [ExerciseHistory.RecordSet]] = [:]
         for s in sessions {
             let conv = UnitConvert(stored: unitByProgramme[s.programmeID] ?? targetUnits,
                                    display: targetUnits)
@@ -1638,7 +1943,11 @@ enum WorkoutService {
                 byExercise[log.exerciseID, default: []].append(log)
                 // The PR baseline is *everything* ever done — including drop sub-sets and travel
                 // work. A new set only earns the badge by beating every set on record.
-                best[log.exerciseID] = max(best[log.exerciseID] ?? 0, conv.toDisplay(log.e1RM))
+                best[log.exerciseID] = max(best[log.exerciseID] ?? 0, conv.toDisplay(log.recordE1RM))
+                recordSets[log.exerciseID, default: []].append(.init(
+                    load: conv.toDisplay(log.actualLoad), reps: log.actualReps,
+                    loadMode: log.loadMode, bodyweightFactor: log.bodyweightFactor,
+                    unitCount: log.unitCount))
                 if (log.countsForProgression || s.isTravel), log.loadMode != .bodyweight {
                     let displayed = conv.toDisplay(log.actualLoad)
                     if let prior = bestLoad[log.exerciseID] {
@@ -1669,7 +1978,8 @@ enum WorkoutService {
         return latest.reduce(into: [:]) { out, entry in
             out[entry.key] = ExerciseHistory(lastSets: entry.value.sets, lastDrops: entry.value.drops,
                                              lastDate: entry.value.date, bestE1RM: best[entry.key] ?? 0,
-                                             bestLoad: bestLoad[entry.key])
+                                             bestLoad: bestLoad[entry.key],
+                                             recordSets: recordSets[entry.key] ?? [])
         }
     }
 
@@ -1721,6 +2031,9 @@ enum WorkoutService {
         var bestHoldSeconds = 0
         var bestHoldLoad = 0.0
         var holdRecordDate: Date?
+        // Compare every bodyweight/added/assisted set at today's same bodyweight. The external load
+        // and reps remain historical; only the changing Health snapshot is neutralised.
+        let normalizedBodyweight = currentBodyweight(context: context)
 
         for s in sessions {
             let logs = s.sortedLogs.filter { !$0.isWarmup && $0.completed && $0.exerciseID == exerciseID }
@@ -1749,7 +2062,11 @@ enum WorkoutService {
 
             var sessionBest = 0.0
             for log in logs {
-                let e = conv.toDisplay(log.e1RM)
+                let e = ExerciseHistory.RecordSet(
+                    load: conv.toDisplay(log.actualLoad), reps: log.actualReps,
+                    loadMode: log.loadMode, bodyweightFactor: log.bodyweightFactor,
+                    unitCount: log.unitCount
+                ).e1RM(normalizedBodyweight: normalizedBodyweight)
                 if e > sessionBest { sessionBest = e }
                 if e > bestE1RM { bestE1RM = e; record = (conv.toDisplay(log.actualLoad), log.actualReps, s.date) }
                 if log.metric == .duration {
@@ -1853,12 +2170,14 @@ enum WorkoutService {
         return beatsBaseline(target) ? target : nil
     }
 
-    /// Whether a just-completed set establishes either a strength PB (best e1RM) OR an external-load
+    /// Whether a just-completed set establishes either a strength PB (best demonstrated load × reps,
+    /// deliberately ignoring RIR) OR an external-load
     /// PB. A first-ever session still establishes the baseline without wall-to-wall badges. Reduced
     /// drop sub-sets never qualify; travel sets do, even though they do not move the programme.
     static func isPersonalRecord(_ log: SetLog, among exerciseSets: [SetLog],
                                  bestHistoricalE1RM: Double,
-                                 bestHistoricalLoad: Double? = nil) -> Bool {
+                                 bestHistoricalLoad: Double? = nil,
+                                 historicalRecordSets: [ExerciseHistory.RecordSet] = []) -> Bool {
         guard !log.isWarmup, log.completed, log.actualReps > 0 else { return false }
         guard log.countsForProgression || log.session?.isTravel == true else { return false }
         // PR badges record milestones AS THEY HAPPEN. Only sets completed earlier in this exercise
@@ -1870,9 +2189,27 @@ enum WorkoutService {
                 && $0.setIndex < log.setIndex
         }
 
-        let e = log.e1RM
-        let isStrengthPB = bestHistoricalE1RM > 0 && e > bestHistoricalE1RM + 0.0001
-            && earlierPeers.allSatisfy { $0.e1RM < e - 0.0001 }
+        let e = log.recordE1RM
+        // Loaded/bodyweight movements must be compared at ONE bodyweight. `recordE1RM` correctly
+        // describes the work done on its own day, but comparing two such values directly lets a
+        // Health-synced weight change manufacture a PR. Replay history and same-session peers at
+        // today's snapshotted bodyweight so only the visible load/reps performance can move the mark.
+        let normalizedBodyweight = log.bodyweightAtTime
+        let normalizedE = ExerciseHistory.RecordSet(
+            load: log.actualLoad, reps: log.actualReps, loadMode: log.loadMode,
+            bodyweightFactor: log.bodyweightFactor, unitCount: log.unitCount
+        ).e1RM(normalizedBodyweight: normalizedBodyweight)
+        let normalizedHistoricalBest = historicalRecordSets
+            .map { $0.e1RM(normalizedBodyweight: normalizedBodyweight) }
+            .max()
+        let strengthBaseline = normalizedHistoricalBest ?? bestHistoricalE1RM
+        let isStrengthPB = strengthBaseline > 0 && normalizedE > strengthBaseline + 0.0001
+            && earlierPeers.allSatisfy {
+                ExerciseHistory.RecordSet(
+                    load: $0.actualLoad, reps: $0.actualReps, loadMode: $0.loadMode,
+                    bodyweightFactor: $0.bodyweightFactor, unitCount: $0.unitCount
+                ).e1RM(normalizedBodyweight: normalizedBodyweight) < normalizedE - 0.0001
+            }
 
         let isLoadPB: Bool
         if let bestHistoricalLoad, log.loadMode != .bodyweight,
@@ -1884,7 +2221,7 @@ enum WorkoutService {
             isLoadPB = earlierPeers.allSatisfy { peer in
                 if isHarderLoad(peer.actualLoad, than: log.actualLoad, mode: log.loadMode) { return false }
                 if abs(peer.actualLoad - log.actualLoad) < 0.0001 {
-                    let peerQuality = peer.metric == .duration ? Double(peer.actualReps) : peer.e1RM
+                    let peerQuality = peer.metric == .duration ? Double(peer.actualReps) : peer.recordE1RM
                     if peerQuality >= quality - 0.0001 { return false }
                 }
                 return true
@@ -1893,6 +2230,61 @@ enum WorkoutService {
             isLoadPB = false
         }
         return isStrengthPB || isLoadPB
+    }
+
+    /// Re-evaluate every row in an in-progress session after its lifetime history arrives. This is
+    /// both the normal initial stamp and a repair path for a badge persisted by an older PR formula:
+    /// reopening the workout removes it immediately instead of waiting for another set/edit.
+    static func restampPersonalRecords(in session: WorkoutSession,
+                                       histories: [String: ExerciseHistory]) {
+        var byExercise: [String: [SetLog]] = [:]
+        for log in session.sortedLogs where !log.isWarmup {
+            byExercise[log.exerciseID, default: []].append(log)
+        }
+        for (exerciseID, sets) in byExercise {
+            let baseline = histories[exerciseID]
+            for log in sets {
+                log.isPR = isPersonalRecord(
+                    log, among: sets,
+                    bestHistoricalE1RM: baseline?.bestE1RM ?? 0,
+                    bestHistoricalLoad: baseline?.bestLoad,
+                    historicalRecordSets: baseline?.recordSets ?? [])
+            }
+        }
+    }
+
+    /// Recompute persisted badges with the current formula, oldest session first. This repairs
+    /// records stamped by earlier builds (including already-completed weighted-bodyweight sets),
+    /// while preserving the intentional "milestones as they happen" semantics within each session.
+    static func repairStoredPersonalRecords(context: ModelContext) {
+        var descriptor = FetchDescriptor<WorkoutSession>(predicate: #Predicate { $0.isComplete })
+        descriptor.sortBy = [SortDescriptor(\WorkoutSession.date)]
+        descriptor.relationshipKeyPathsForPrefetching = [\WorkoutSession.setLogs]
+        let sessions = (try? context.fetch(descriptor)) ?? []
+        var unitByProgramme: [String: Units] = [:]
+        for programme in (try? context.fetch(FetchDescriptor<Programme>())) ?? [] {
+            unitByProgramme[programme.uuid] = programme.units
+        }
+
+        var prior: [WorkoutSession] = []
+        for session in sessions {
+            let targetUnits = unitByProgramme[session.programmeID] ?? .kg
+            let histories = makeExerciseHistories(targetUnits: targetUnits, sessions: prior,
+                                                  unitByProgramme: unitByProgramme)
+            restampPersonalRecords(in: session, histories: histories)
+            prior.append(session)
+        }
+        try? context.save()
+    }
+
+    /// One-time wrapper for the on-device migration above. Bump the version whenever PR stamping
+    /// semantics change and old persisted badges need another chronological pass.
+    static func repairStoredPersonalRecordsIfNeeded(context: ModelContext) {
+        let key = "werk.personal-record-repair-version"
+        let version = 2
+        guard UserDefaults.standard.integer(forKey: key) < version else { return }
+        repairStoredPersonalRecords(context: context)
+        UserDefaults.standard.set(version, forKey: key)
     }
 
     // MARK: - Completion + auto-progression
@@ -1970,15 +2362,66 @@ enum WorkoutService {
         return session.sortedLogs.contains { !$0.isWarmup && $0.completed }
     }
 
+    /// A standing prescription represents the furthest resolved point for one training day. An
+    /// older/backfilled session remains valid history, but replaying its week transition on top of
+    /// newer state would rewind (or double-advance) the next prescription.
+    private static func canAdvanceProgramme(from session: WorkoutSession, context: ModelContext) -> Bool {
+        let id = session.programmeID
+        let dayIndex = session.dayIndex
+        let resolved = (try? context.fetch(FetchDescriptor<WorkoutSession>(
+            predicate: #Predicate { $0.programmeID == id && $0.dayIndex == dayIndex
+                && ($0.isComplete || $0.isSkipped) }))) ?? []
+        return !resolved.contains {
+            $0.week > session.week
+                || ($0.week == session.week && $0.isComplete && !$0.isTravel)
+        }
+    }
+
+    /// A skipped/travel-resolved slot earns no reps or load progression, but it still has to move
+    /// the standing prescription into the next periodisation phase. With empty results, ordinary
+    /// accumulation weeks hold steady; scheduled deload and new-block transitions still occur.
+    private static func advanceWithoutPerformanceIfCurrent(_ session: WorkoutSession,
+                                                           programme: Programme,
+                                                           context: ModelContext) {
+        guard canAdvanceProgramme(from: session, context: context),
+              let day = programme.sortedDays.first(where: { $0.dayIndex == session.dayIndex }) else {
+            return
+        }
+        let completedWeek = Periodization.position(week: session.week,
+                                                   accumulationWeeks: programme.accumulationWeeks)
+        let nextWeek = Periodization.position(week: session.week + 1,
+                                              accumulationWeeks: programme.accumulationWeeks)
+        for p in day.sortedPrescriptions where !p.oneOff {
+            let input = ExerciseProgressInput(
+                repMin: p.repMin, repMax: p.repMax, prescribedSets: p.baseSets,
+                currentLoad: p.currentLoad, currentRepTarget: p.currentRepTarget,
+                loadIncrement: p.loadIncrement, rule: p.progressionRule,
+                results: [], blockStartLoad: p.blockStartLoad,
+                repStep: p.metric == .duration ? p.metric.durationStepSeconds : 1,
+                targetRIR: p.currentRIR, loadMode: p.loadMode)
+            let update = ProgressionEngine.advance(input, completedWeek: completedWeek,
+                                                   nextWeek: nextWeek)
+            p.currentLoad = update.newLoad
+            p.currentRepTarget = update.newRepTarget
+            p.currentRIR = update.newTargetRIR
+            p.sets = update.newSets
+            if update.action == .newBlock { p.blockStartLoad = update.newLoad }
+        }
+    }
+
     /// Mark the session complete and advance every prescription to next week per the engine.
     /// Returns a summary of the session (nil if the session can't be completed).
     @discardableResult
     static func complete(_ session: WorkoutSession, programme: Programme, context: ModelContext) -> SessionSummary? {
         guard canComplete(session) else { return nil }
+        // Do not trust a badge cached by an older build (or a stale async UI baseline). The current
+        // session is not complete yet, so this lifetime fetch excludes it and gives a clean baseline.
+        restampPersonalRecords(in: session, histories: exerciseHistories(for: programme, context: context))
         // A travel/maintenance session is logged for credit but must never advance any lift.
         if session.isTravel { return completeTravel(session, programme: programme, context: context) }
         let completedWeek = Periodization.position(week: session.week, accumulationWeeks: programme.accumulationWeeks)
         let nextWeek = Periodization.position(week: session.week + 1, accumulationWeeks: programme.accumulationWeeks)
+        let advancesProgramme = canAdvanceProgramme(from: session, context: context)
         recordDuration(session)
         guard let day = programme.sortedDays.first(where: { $0.dayIndex == session.dayIndex }) else {
             session.isComplete = true; try? context.save(); return nil
@@ -2020,10 +2463,11 @@ enum WorkoutService {
             //  - every row that was set up got ticked, so this was a deliberate re-specification
             //    rather than running out of time. That also keeps the copy honest: "you did N"
             //    must never count rows the completion dialog just told the athlete weren't logged.
-            if !completedWeek.isDeload, p.sets == p.baseSets {
+            if advancesProgramme, !completedWeek.isDeload, p.sets == p.baseSets {
                 let rows = primaryWorkingSets(forOrder: p.order, in: session)
                 let performed = rows.filter(\.completed).count
-                if performed > 0, performed == rows.count, performed != p.baseSets {
+                if performed > 0, performed == rows.count, performed != p.baseSets,
+                   !rows.contains(where: \.excludesProgrammeProgression) {
                     adjustments.append(.setCount(dayIndex: session.dayIndex, order: p.order,
                                                  exerciseName: p.exerciseName,
                                                  planned: p.baseSets, performed: performed,
@@ -2031,9 +2475,31 @@ enum WorkoutService {
                 }
             }
 
-            let progressionSets = working.filter(\.countsForProgression)
-            let best = done.filter(\.countsForProgression)
+            let progressionSets = working.filter {
+                $0.countsForProgression && !$0.excludesProgrammeProgression
+            }
+            // The recap describes work actually done even when a temporary hotel/equipment
+            // adaptation is intentionally excluded from the standing programme's progression.
+            let best = done
                 .max { ($0.effectiveLoad, $0.actualReps) < ($1.effectiveLoad, $1.actualReps) }
+
+            // The work still belongs in history/volume, but an older or duplicate slot must not
+            // overwrite state already prepared by a newer completion of this training day.
+            if !advancesProgramme {
+                lifts.append(liftSummary(p, best: best, oldLoad: p.currentLoad,
+                                         oldRep: p.currentRepTarget,
+                                         isPR: done.contains(where: \.isPR)))
+                continue
+            }
+
+            // A fully temporary slot earns volume/history credit but leaves the normal load, reps,
+            // estimated-load calibration and next-week target untouched.
+            if progressionSets.isEmpty, working.contains(where: \.excludesProgrammeProgression) {
+                lifts.append(liftSummary(p, best: best, oldLoad: p.currentLoad,
+                                         oldRep: p.currentRepTarget,
+                                         isPR: done.contains(where: \.isPR)))
+                continue
+            }
 
             // Respect the load actually worked at: the user may have overridden the prescribed number
             // mid-session. Sync the prescription to it BEFORE progressing, or the engine would keep
@@ -2229,6 +2695,10 @@ enum WorkoutService {
         // Volume is load × reps; a timed hold's "reps" are seconds, so exclude holds (mirrors the
         // main complete() path) rather than counting load × seconds as tonnage.
         let totalVolume = done.filter { $0.metric == .reps }.reduce(0) { $0 + $1.effectiveLoad * Double($1.actualReps) }
+
+        // Travel work does not earn performance progression, but resolving the slot must still
+        // carry the standing programme across a deload/new-block boundary.
+        advanceWithoutPerformanceIfCurrent(session, programme: programme, context: context)
 
         // Travel exercises live as one-offs on the day; remove them so the template is untouched.
         if let day = programme.sortedDays.first(where: { $0.dayIndex == session.dayIndex }) {

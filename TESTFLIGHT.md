@@ -37,6 +37,73 @@ Required on the first external submission — fill these in ASC:
 
 ## 4. "What to Test" (per-build notes — optional but recommended)
 
+**Build 44 (1.2.2) — trustworthy deloads, travel loads, and an explicit Monday rollover:**
+
+> This build fixes a deload that could look like a normal progression when workouts were completed
+> out of order, and makes unfinished training weeks predictable when a new calendar week begins.
+>
+> - **Deload prescription:** open a deload workout after training the preceding week out of order.
+>   Every exercise should use recovery work: roughly 90% of the latest accumulation load, the bottom
+>   of its rep range, about half the normal sets, and the high deload RIR. Drop sets, AMRAP finishers,
+>   rest-pause work and warm-ups should not appear in the concrete deload rows.
+> - **No stale progression:** opening or completing an older/backfilled workout must not overwrite a
+>   newer prescription or turn a later deload back into normal loading.
+> - **Monday rollover:** leave one or more workouts unfinished, then open Werk after the next Monday.
+>   Werk should say the training week is still open and offer two explicit choices: continue that
+>   week, or skip its remaining workouts and start the next training week. Nothing is auto-skipped.
+> - **Continue means continue:** choose Continue and confirm the missed workouts remain available.
+>   Werk should not ask again during the same calendar week; if they are still open next Monday, it
+>   may ask again.
+> - **Finish a carried deload:** choose Finish deload. The remaining recovery workouts should be
+>   marked skipped without earning load/reps progression, and the next workout should start the new
+>   block at its proper Week 7 targets.
+> - **Travel-load sanity:** generate a travel session that keeps some familiar lifts and substitutes
+>   others. Familiar exercises should start from their real logged working load rather than a tiny
+>   generic estimate (for example, a 57.5 kg pec deck must not become 10 kg). New substitutes should
+>   inherit a rep/RIR-adjusted anchor from the matching programmed slot, including per-hand dumbbell
+>   counting (for example, triceps work should not seed skullcrushers at only 5 kg per hand).
+
+**Build 43 (1.2.1) — stable PRs, correctly sequenced rest alerts, and honest coach changes:**
+
+> Build 43 supersedes build 42. It keeps the coach fixes and closes a second PR edge case found in
+> weighted pull-ups, plus a lock-screen / Watch Live Activity sequencing issue.
+>
+> - **Weighted pull-up PR sanity:** after `+6 kg × 8`, a later `+5 kg × 8` must not show a PR even if
+>   Apple Health has changed your bodyweight between sessions. Werk now compares bodyweight movements
+>   at one normalised bodyweight, so only the visible load/reps performance can move the record.
+> - **Existing false badges repair themselves:** opening this build runs a one-time chronological
+>   recheck of saved PR badges, including the weighted pull-up case above.
+> - **Rest → next exercise:** finish the last set of one exercise and lock the phone during the rest.
+>   When rest reaches zero (or you tap Skip), the lock screen, Dynamic Island and Watch card should
+>   reveal the next exercise and `Set 1 of N`, never the exercise you just finished.
+> - **Rest notification wording:** the completion notification now names the exercise that is actually
+>   next. If Siri speaks it through AirPods, CarPlay or Apple Watch, that is Apple's per-device
+>   **Announce Notifications** feature—not an AI coach voice. Settings → Rest alerts explains this and
+>   links to the system notification controls.
+> - **Coach equipment limits:** in a normal session or deload, ask the coach to work around a lower
+>   dumbbell/machine maximum. It should propose concrete today-only load/reps/set changes for every
+>   affected exercise, require **Apply**, preserve the normal programme, and explicitly explain any
+>   request it cannot perform instead of replying "Okay".
+> - **RIR PR sanity:** `40 kg × 8 @ RIR 4` after `42.5 kg × 10 @ RIR 0` must not show a PR.
+
+**Build 42 (1.2.1) — honest coach adjustments and trustworthy PR badges:**
+
+> This build fixes two cases where Werk claimed something had happened when it had not: the coach
+> could reply "Okay" without changing the workout, and an easier set could receive a PR badge from
+> unused-rep estimates rather than completed performance.
+>
+> - **Equipment limits in a normal workout:** during any programmed session — including a deload —
+>   tell the coach that a dumbbell or machine has a lower maximum. It should propose concrete changes
+>   to today's load, reps and/or sets for every affected exercise. Changes still require **Apply**.
+> - **No false acknowledgement:** if the coach cannot safely turn a request into a workout change, it
+>   should explain the limitation instead of replying "Okay" and doing nothing.
+> - **Temporary means temporary:** applied equipment changes are labelled as temporary. Finish the
+>   workout and confirm the normal programme target is preserved for next time; the workout summary
+>   should not criticise the deliberately reduced load or carry it forward.
+> - **PR sanity:** a 40 kg × 8 overhead press at RIR 4 after 42.5 kg × 10 at RIR 0 must not show a PR.
+>   PR badges now compare completed load and reps; RIR-adjusted estimates remain available to coaching
+>   but no longer manufacture records from reps that were never performed.
+
 **Build 41 (1.2) — Strength Balance, clearer Progress navigation, and PR milestones that stay earned:**
 
 > This build adds a long-horizon Strength view beside the existing recovery map and fixes PR badges

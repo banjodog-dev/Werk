@@ -86,9 +86,10 @@ final class TravelSessionTests: XCTestCase {
         XCTAssertTrue(day0.resolvedByTravel, "covered only by travel → ✈︎ marker, not ✓")
     }
 
-    /// A travel substitute for a lift the athlete already trains must be anchored to what they really
-    /// lift — never heavier than their logged working load. Regression for "incline press as a new PR".
-    func testTravelLoadNeverExceedsLoggedWorkingLoad() throws {
+    /// A travel substitute for a lift the athlete already trains must use what they really lift.
+    /// A generic cold-start estimate must neither turn it into a new PR nor drag it far below the
+    /// demonstrated working load.
+    func testTravelLoadMatchesLoggedWorkingLoad() throws {
         let context = try makeContext()
         let programme = WorkoutService.insert(ProgrammeFactory.make(input: input), into: context)
 
@@ -118,10 +119,95 @@ final class TravelSessionTests: XCTestCase {
             guard let cap = logged[p.exerciseID], cap > 0 else { continue }
             overlapChecked = true
             XCTAssertGreaterThan(p.currentLoad, 0)
-            XCTAssertLessThanOrEqual(p.currentLoad, cap,
-                "travel \(p.exerciseID) at \(p.currentLoad) must not exceed logged \(cap)")
+            XCTAssertEqual(p.currentLoad, cap, accuracy: 0.001,
+                "travel \(p.exerciseID) should reuse logged \(cap), not a generic cold-start load")
         }
         XCTAssertTrue(overlapChecked, "expected at least one travel lift to overlap the logged session")
+    }
+
+    /// Regression for the reported Push A travel workout: known isolation lifts were being clamped
+    /// to the generic isolation standard (10 kg pec deck and 4 kg/hand lateral raises) despite much
+    /// stronger exact-lift history appearing directly above the recommendation in the UI.
+    func testTravelKnownIsolationLoadsAreNotClampedToColdStartStandard() throws {
+        let context = try makeContext()
+        let programme = WorkoutService.insert(ProgrammeFactory.make(input: input), into: context)
+
+        let prior = WorkoutSession()
+        prior.programmeID = programme.uuid
+        prior.week = 1
+        prior.dayIndex = 0
+        prior.isComplete = true
+        context.insert(prior)
+
+        func loggedSet(_ exerciseID: String, load: Double) -> SetLog {
+            let log = SetLog()
+            log.exerciseID = exerciseID
+            log.actualLoad = load
+            log.actualReps = 12
+            log.rir = 2
+            log.completed = true
+            log.countsForProgression = true
+            log.session = prior
+            context.insert(log)
+            return log
+        }
+        prior.setLogs = [
+            loggedSet("db_lateral_raise", load: 10),
+            loggedSet("pec_deck", load: 57.5),
+        ]
+        try context.save()
+
+        let plan: [(exerciseID: String, role: ExerciseRole)] = [
+            ("db_lateral_raise", .isolation),
+            ("pec_deck", .isolation),
+        ]
+        guard WorkoutService.makeTravelSession(
+            programme: programme, week: 7, dayIndex: 0, equipment: input.equipment,
+            focus: .mirrorDay, minutes: 60, input: input, context: context, plan: plan) != nil else {
+            return XCTFail("expected a travel session")
+        }
+
+        let travel = Dictionary(uniqueKeysWithValues:
+            (programme.sortedDays.first { $0.dayIndex == 0 }?.sortedPrescriptions ?? [])
+                .filter(\.oneOff).map { ($0.exerciseID, $0.currentLoad) })
+        XCTAssertEqual(try XCTUnwrap(travel["db_lateral_raise"]), 10, accuracy: 0.001)
+        XCTAssertEqual(try XCTUnwrap(travel["pec_deck"]), 57.5, accuracy: 0.001)
+    }
+
+    /// A new hotel-gym substitute has no exact history, but the matching programmed slot still
+    /// carries athlete-specific strength. Translate that signal across implement count instead of
+    /// dropping all the way to the generic isolation seed (the reported skullcrusher was 5 kg/hand;
+    /// the athlete comfortably used 15 kg/hand).
+    func testTravelNewSubstituteScalesFromMatchingProgrammedLift() throws {
+        let context = try makeContext()
+        let pushInput = TrainingInput(
+            goal: input.goal, experience: input.experience, daysPerWeek: 5,
+            sessionMinutes: input.sessionMinutes, units: input.units,
+            bodyweight: input.bodyweight, equipment: input.equipment,
+            injuries: input.injuries, likes: input.likes, dislikes: input.dislikes
+        )
+        let programme = WorkoutService.insert(ProgrammeFactory.make(input: pushInput), into: context)
+        let day = try XCTUnwrap(programme.sortedDays.first { $0.dayIndex == 0 })
+        let source = try XCTUnwrap(day.sortedPrescriptions.first {
+            $0.primaryMuscle == .triceps && $0.role == .isolation && $0.exerciseID != "skullcrusher"
+        })
+        source.currentLoad = 30
+        source.currentRepTarget = 12
+        source.currentRIR = 2
+        try context.save()
+
+        let plan: [(exerciseID: String, role: ExerciseRole)] = [("skullcrusher", .isolation)]
+        guard WorkoutService.makeTravelSession(
+            programme: programme, week: 7, dayIndex: 0, equipment: input.equipment,
+            focus: .mirrorDay, minutes: 60, input: pushInput, context: context, plan: plan) != nil else {
+            return XCTFail("expected a travel session")
+        }
+
+        let skullcrusher = try XCTUnwrap(day.sortedPrescriptions.first {
+            $0.oneOff && $0.exerciseID == "skullcrusher"
+        })
+        XCTAssertEqual(skullcrusher.unitCount, 2)
+        XCTAssertEqual(skullcrusher.currentLoad, 15, accuracy: 0.001)
     }
 
     /// Travel rest scales with each lift's role like the real programme — not a flat 60s for everything.

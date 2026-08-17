@@ -85,6 +85,122 @@ final class SchedulingRegressionTests: XCTestCase {
         XCTAssertEqual(reached, Set(0..<dayCount), "every training day is scheduled once per cycle — none orphaned")
     }
 
+    /// A skip resolves the final accumulation slot without running the progression engine. The
+    /// following session must still materialise as a real deload rather than merely changing its
+    /// badge/RIR while retaining full-volume progression numbers.
+    func testDeloadMaterializesAfterPriorSlotWasSkipped() throws {
+        let context = try makeContext()
+        let programme = WorkoutService.insert(ProgrammeFactory.make(input: input), into: context)
+        let day = try XCTUnwrap(programme.sortedDays.first)
+        let p = try XCTUnwrap(day.sortedPrescriptions.first { $0.currentLoad > 0 })
+        let baselineLoad = p.currentLoad
+        let expectedLoad = ProgressionEngine.deloadLoad(
+            currentLoad: baselineLoad, loadIncrement: p.loadIncrement, loadMode: p.loadMode)
+        let expectedSets = max(1, Int((Double(p.baseSets) * 0.5).rounded()))
+
+        let prior = try XCTUnwrap(WorkoutService.session(
+            for: programme, week: programme.accumulationWeeks,
+            dayIndex: day.dayIndex, context: context))
+        WorkoutService.skip(prior, programme: programme, context: context)
+
+        let deload = WorkoutService.build(
+            day: day, programme: programme, week: programme.accumulationWeeks + 1, context: context)
+        let rows = deload.workingSets(forOrder: p.order)
+
+        XCTAssertEqual(rows.count, expectedSets, "deload volume comes from baseSets even without staged state")
+        XCTAssertTrue(rows.allSatisfy { abs($0.prescribedLoad - expectedLoad) < 0.001 })
+        XCTAssertTrue(rows.allSatisfy { $0.prescribedReps == p.repMin })
+        XCTAssertTrue(rows.allSatisfy { abs($0.rir - 4.5) < 0.001 })
+        XCTAssertTrue(rows.allSatisfy { $0.specialSet == .none }, "deload suppresses intensity techniques")
+    }
+
+    /// Completing a duplicate/backfilled older slot is legitimate history, but the standing
+    /// prescription has already moved beyond it and must not be progressed a second time.
+    func testOlderDuplicateCompletionCannotOverwriteNewerPrescriptionState() throws {
+        let context = try makeContext()
+        let programme = WorkoutService.insert(ProgrammeFactory.make(input: input), into: context)
+        let day = try XCTUnwrap(programme.sortedDays.first)
+        let p = try XCTUnwrap(day.sortedPrescriptions.first)
+
+        completeDay(programme, week: 1, dayIndex: day.dayIndex, context: context)
+        completeDay(programme, week: 2, dayIndex: day.dayIndex, context: context)
+        let snapshot = (load: p.currentLoad, reps: p.currentRepTarget, sets: p.sets,
+                        rir: p.currentRIR, blockStart: p.blockStartLoad)
+
+        completeDay(programme, week: 1, dayIndex: day.dayIndex, context: context)
+
+        XCTAssertEqual(p.currentLoad, snapshot.load, accuracy: 0.001)
+        XCTAssertEqual(p.currentRepTarget, snapshot.reps)
+        XCTAssertEqual(p.sets, snapshot.sets)
+        XCTAssertEqual(p.currentRIR, snapshot.rir, accuracy: 0.001)
+        XCTAssertEqual(p.blockStartLoad, snapshot.blockStart, accuracy: 0.001)
+    }
+
+    func testMondayCarryoverOffersAnExplicitChoiceWithoutAutoSkipping() throws {
+        let context = try makeContext()
+        let programme = WorkoutService.insert(ProgrammeFactory.make(input: input), into: context)
+        let dayCount = programme.sortedDays.count
+        let first = try XCTUnwrap(WorkoutService.session(
+            for: programme, week: 1, dayIndex: 0, context: context))
+        WorkoutService.start(first, context: context)
+        for row in first.sortedLogs where !row.isWarmup {
+            row.actualReps = row.prescribedReps
+            row.completed = true
+        }
+        WorkoutService.complete(first, programme: programme, context: context)
+
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
+        func date(_ day: Int, hour: Int = 12) -> Date {
+            calendar.date(from: DateComponents(year: 2026, month: 8, day: day, hour: hour))!
+        }
+        first.date = date(16) // Sunday; the next calendar week begins Monday 17 August.
+
+        let plan = try XCTUnwrap(WorkoutService.weekPlan(for: programme, context: context))
+        let carryover = try XCTUnwrap(WorkoutService.calendarCarryover(
+            for: programme, plan: plan, context: context, now: date(18), calendar: calendar))
+
+        XCTAssertEqual(carryover.week, 1)
+        XCTAssertEqual(carryover.nextWeek, 2)
+        XCTAssertEqual(carryover.remainingDayIndices.count, dayCount - 1)
+        XCTAssertFalse(carryover.isDeload)
+        XCTAssertFalse(first.isSkipped, "detecting Monday carryover never changes state by itself")
+
+        // If the week only began after this Monday, there is nothing stale to ask about.
+        first.date = date(17, hour: 10)
+        XCTAssertNil(WorkoutService.calendarCarryover(
+            for: programme, plan: plan, context: context, now: date(18), calendar: calendar))
+    }
+
+    func testFinishingCarriedDeloadSkipsRemainderAndStagesNewBlock() throws {
+        let context = try makeContext()
+        let programme = WorkoutService.insert(ProgrammeFactory.make(input: input), into: context)
+        let day = try XCTUnwrap(programme.sortedDays.first)
+        let p = try XCTUnwrap(day.sortedPrescriptions.first { $0.loadMode == .total && $0.currentLoad > 0 })
+        p.currentLoad = 90
+        p.blockStartLoad = 100
+        p.currentRepTarget = p.repMin
+        p.currentRIR = 4.5
+        p.sets = max(1, Int((Double(p.baseSets) * 0.5).rounded()))
+        let expectedNewBlockLoad = Estimators.round(
+            p.blockStartLoad * Periodization.newBlockSeedMultiplier(), to: p.loadIncrement)
+
+        let skipped = WorkoutService.skipRemainingWeek(
+            programme: programme, week: programme.accumulationWeeks + 1, context: context)
+
+        XCTAssertEqual(skipped, programme.sortedDays.count)
+        XCTAssertEqual(p.currentLoad, expectedNewBlockLoad, accuracy: 0.001)
+        XCTAssertEqual(p.currentRepTarget, p.repMin)
+        XCTAssertEqual(p.sets, p.baseSets)
+        XCTAssertEqual(p.currentRIR, Periodization.targetRIR(at: Periodization.position(
+            week: programme.accumulationWeeks + 2,
+            accumulationWeeks: programme.accumulationWeeks)), accuracy: 0.001)
+        let markers = (try? context.fetch(FetchDescriptor<WorkoutSession>())) ?? []
+        XCTAssertEqual(markers.filter {
+            $0.week == programme.accumulationWeeks + 1 && $0.isSkipped
+        }.count, programme.sortedDays.count)
+    }
+
     func testPruneRemovesOrphanedInProgressForResolvedSlotsOnly() throws {
         let context = try makeContext()
         let programme = WorkoutService.insert(ProgrammeFactory.make(input: input), into: context)

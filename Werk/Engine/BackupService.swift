@@ -76,6 +76,7 @@ enum BackupService {
         var bodyweightFactor: Double?
         var unitCount: Int?
         var countsForProgression: Bool?
+        var excludesProgrammeProgression: Bool?  // temporary session constraint; older backups default false
         var metricRaw: String?         // added later — optional so older backups still decode
         var primaryMuscleRaw: String?  // muscle attribution snapshot; optional so older backups decode
         var secondaryMusclesRaw: [String]?
@@ -171,6 +172,7 @@ enum BackupService {
                   actualLoad: l.actualLoad, rir: l.rir, loadModeRaw: l.loadModeRaw,
                   bodyweightAtTime: l.bodyweightAtTime, bodyweightFactor: l.bodyweightFactor,
                   unitCount: l.unitCount, countsForProgression: l.countsForProgression,
+                  excludesProgrammeProgression: l.excludesProgrammeProgression,
                   metricRaw: l.metricRaw, primaryMuscleRaw: l.primaryMuscleRaw,
                   secondaryMusclesRaw: l.secondaryMusclesRaw)
     }
@@ -248,6 +250,7 @@ enum BackupService {
             l.bodyweightFactor = ld.bodyweightFactor ?? 1
             l.unitCount = ld.unitCount ?? 1
             l.countsForProgression = ld.countsForProgression ?? true
+            l.excludesProgrammeProgression = ld.excludesProgrammeProgression ?? false
             l.metricRaw = ld.metricRaw ?? SetMetric.reps.rawValue
             // Empty primary ⇒ pre-snapshot row; backfillMuscleAttribution re-derives it on launch.
             l.primaryMuscleRaw = ld.primaryMuscleRaw ?? ""
