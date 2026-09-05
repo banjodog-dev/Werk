@@ -19,9 +19,7 @@ enum Format {
 
     private static func number(_ value: Double) -> String {
         let rounded = (value * 100).rounded() / 100
-        return rounded.truncatingRemainder(dividingBy: 1) == 0
-            ? String(format: "%.0f", rounded)
-            : String(format: "%.1f", rounded)
+        return rounded.formatted(.number.grouping(.never).precision(.fractionLength(0...2)))
     }
 
     static func reps(min: Int, max: Int) -> String {

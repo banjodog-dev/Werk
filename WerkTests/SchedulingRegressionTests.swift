@@ -182,8 +182,7 @@ final class SchedulingRegressionTests: XCTestCase {
         p.currentRepTarget = p.repMin
         p.currentRIR = 4.5
         p.sets = max(1, Int((Double(p.baseSets) * 0.5).rounded()))
-        let expectedNewBlockLoad = Estimators.round(
-            p.blockStartLoad * Periodization.newBlockSeedMultiplier(), to: p.loadIncrement)
+        let expectedNewBlockLoad = p.blockStartLoad
 
         let skipped = WorkoutService.skipRemainingWeek(
             programme: programme, week: programme.accumulationWeeks + 1, context: context)
@@ -199,6 +198,131 @@ final class SchedulingRegressionTests: XCTestCase {
         XCTAssertEqual(markers.filter {
             $0.week == programme.accumulationWeeks + 1 && $0.isSkipped
         }.count, programme.sortedDays.count)
+    }
+
+    func testNewBlockUsesDemonstratedSecondWeekLoadInsteadOfAutomaticBump() throws {
+        let context = try makeContext()
+        let programme = WorkoutService.insert(ProgrammeFactory.make(input: input), into: context)
+        let day = try XCTUnwrap(programme.sortedDays.first)
+        let p = try XCTUnwrap(day.sortedPrescriptions.first {
+            $0.loadMode == .total && $0.metric == .reps && $0.unitCount == 1 && $0.currentLoad > 0
+        })
+        let demonstrated = p.blockStartLoad + p.loadIncrement
+
+        let reference = WorkoutSession()
+        reference.programmeID = programme.uuid
+        reference.week = 2
+        reference.dayIndex = day.dayIndex
+        reference.isComplete = true
+        context.insert(reference)
+
+        let log = SetLog()
+        log.order = p.order
+        log.exerciseID = p.exerciseID
+        log.exerciseName = p.exerciseName
+        log.actualLoad = demonstrated
+        log.actualReps = p.repMin
+        log.rir = 3
+        log.completed = true
+        log.countsForProgression = true
+        log.loadModeRaw = p.loadModeRaw
+        log.bodyweightAtTime = input.bodyweight
+        log.bodyweightFactor = p.bodyweightFactor
+        log.unitCount = p.unitCount
+        log.session = reference
+        reference.setLogs = [log]
+        context.insert(log)
+
+        // Reproduce the end-of-deload state, then explicitly close the carried deload week.
+        p.currentLoad = ProgressionEngine.deloadLoad(
+            currentLoad: demonstrated, loadIncrement: p.loadIncrement, loadMode: p.loadMode)
+        p.currentRepTarget = p.repMin
+        p.currentRIR = 4.5
+        p.sets = max(1, Int((Double(p.baseSets) * 0.5).rounded()))
+        try context.save()
+
+        _ = WorkoutService.skipRemainingWeek(
+            programme: programme, week: programme.accumulationWeeks + 1, context: context)
+
+        XCTAssertEqual(p.currentLoad, demonstrated, accuracy: 0.001,
+                       "Week 7 should restart from demonstrated Week-2 work, not add a blanket percentage")
+        XCTAssertEqual(p.blockStartLoad, demonstrated, accuracy: 0.001)
+    }
+
+    func testLaunchRepairCorrectsAlreadyStagedOpenWeekSevenAndRebuildsRows() throws {
+        let context = try makeContext()
+        let programme = WorkoutService.insert(ProgrammeFactory.make(input: input), into: context)
+        let day = try XCTUnwrap(programme.sortedDays.first)
+        let p = try XCTUnwrap(day.sortedPrescriptions.first {
+            $0.loadMode == .total && $0.metric == .reps && $0.unitCount == 1 && $0.currentLoad > 0
+        })
+        let demonstrated = p.blockStartLoad
+
+        // Resolve Weeks 1–6 so the live schedule is already at Week 7. Week 2 carries the reference
+        // performance for this slot; all other markers merely establish schedule position.
+        for week in 1...programme.accumulationWeeks + 1 {
+            for scheduledDay in programme.sortedDays {
+                let marker = WorkoutSession()
+                marker.programmeID = programme.uuid
+                marker.week = week
+                marker.dayIndex = scheduledDay.dayIndex
+                marker.dayName = scheduledDay.name
+                if week == 2 && scheduledDay.dayIndex == day.dayIndex {
+                    marker.isComplete = true
+                    let log = SetLog()
+                    log.order = p.order
+                    log.exerciseID = p.exerciseID
+                    log.exerciseName = p.exerciseName
+                    log.actualLoad = demonstrated
+                    log.actualReps = p.repMin
+                    log.rir = 3
+                    log.completed = true
+                    log.countsForProgression = true
+                    log.loadModeRaw = p.loadModeRaw
+                    log.bodyweightAtTime = input.bodyweight
+                    log.bodyweightFactor = p.bodyweightFactor
+                    log.unitCount = p.unitCount
+                    log.session = marker
+                    marker.setLogs = [log]
+                    context.insert(log)
+                } else {
+                    marker.isSkipped = true
+                }
+                context.insert(marker)
+            }
+        }
+
+        let legacyInflated = demonstrated + p.loadIncrement * 4
+        p.currentLoad = legacyInflated
+        p.blockStartLoad = legacyInflated
+        p.currentRepTarget = p.repMin
+        p.currentRIR = 3
+        p.sets = p.baseSets
+        let pending = WorkoutService.build(
+            day: day, programme: programme, week: programme.accumulationWeeks + 2,
+            context: context)
+        XCTAssertTrue(pending.workingSets(forOrder: p.order).allSatisfy {
+            abs($0.prescribedLoad - legacyInflated) < 0.001
+        })
+
+        let suiteName = "WerkTests.new-block-repair.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let repaired = WorkoutService.repairOpenLegacyNewBlockSeedIfNeeded(
+            programme, context: context, defaults: defaults)
+
+        XCTAssertGreaterThan(repaired, 0)
+        XCTAssertEqual(p.currentLoad, demonstrated, accuracy: 0.001)
+        XCTAssertEqual(p.blockStartLoad, demonstrated, accuracy: 0.001)
+        XCTAssertTrue(pending.workingSets(forOrder: p.order).allSatisfy {
+            abs($0.prescribedLoad - demonstrated) < 0.001
+        }, "an untouched materialised Week-7 session should show the repaired load immediately")
+
+        p.currentLoad = demonstrated + p.loadIncrement
+        XCTAssertEqual(WorkoutService.repairOpenLegacyNewBlockSeedIfNeeded(
+            programme, context: context, defaults: defaults), 0)
+        XCTAssertEqual(p.currentLoad, demonstrated + p.loadIncrement, accuracy: 0.001,
+                       "the one-time repair must never overwrite a later manual change")
     }
 
     func testPruneRemovesOrphanedInProgressForResolvedSlotsOnly() throws {

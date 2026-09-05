@@ -38,6 +38,7 @@ struct PrescriptionBlueprint: Sendable {
     var loadMode: LoadMode
     var bodyweightFactor: Double
     var loadEstimated: Bool          // seeded from standards (no history) → calibrate after week 1
+    var loadSource: PrescriptionLoadSource
     var unitCount: Int               // implements sharing the entered weight (2 = per-hand dumbbells)
     var unilateral: Bool             // trained one side at a time (reps are per-side)
     var metric: SetMetric = .reps    // reps, or a timed hold (repMin/repMax are then SECONDS)
@@ -150,7 +151,7 @@ enum ProgrammeFactory {
             var exercises: [PrescriptionBlueprint] = []
 
             for slot in slots {
-                guard let def = pick(slot: slot, equipment: equipment, catalog: catalog,
+                guard let def = pick(slot: slot, input: input, catalog: catalog,
                                      usedInDay: usedInDay, weeklyUsage: weeklyUsage) else { continue }
                 usedInDay.insert(def.id)
                 weeklyUsage[def.id, default: 0] += 1
@@ -185,22 +186,69 @@ enum ProgrammeFactory {
 
     /// Pick the best catalog exercise for a slot, avoiding repeats within the day and preferring
     /// movements used least so far this week (variety across A/B sessions).
-    private static func pick(slot: Slot, equipment: Set<Equipment>, catalog: ExerciseCatalog,
+    private static func pick(slot: Slot, input: TrainingInput, catalog: ExerciseCatalog,
                              usedInDay: Set<String>, weeklyUsage: [String: Int]) -> ExerciseDef? {
-        let candidates = catalog.candidates(for: slot.muscle, equipment: equipment)
+        let candidates = catalog.candidates(for: slot.muscle, equipment: input.equipment)
             .filter { !usedInDay.contains($0.id) }
         guard !candidates.isEmpty else { return nil }
 
-        func score(_ def: ExerciseDef) -> (Int, Int, Int) {
-            // 1) pattern match, 2) compound-ness vs requested role, 3) least-used this week.
+        func score(_ def: ExerciseDef) -> (Int, Int, Int, Int) {
+            // 1) pattern match, 2) compound-ness vs requested role, 3) requested continuity/variety,
+            // 4) least-used this week.
             let patternMatch = (slot.preferredPattern == nil || def.pattern == slot.preferredPattern) ? 0 : 1
             let wantsCompound = slot.role == .primary || slot.role == .secondary
             let isCompound = def.pattern != .isolation
             let roleMatch = (wantsCompound == isCompound) ? 0 : 1
+            let wasInPrevious = input.previousExerciseIDs.contains(def.id)
+            let rotation: Int
+            if input.previousExerciseIDs.isEmpty {
+                rotation = 0
+            } else {
+                switch input.exerciseRotation {
+                case .keepFamiliar:
+                    rotation = wasInPrevious ? 0 : 1
+                case .refreshAccessories:
+                    rotation = wantsCompound ? (wasInPrevious ? 0 : 1) : (wasInPrevious ? 1 : 0)
+                case .maximumVariety:
+                    rotation = wasInPrevious ? 1 : 0
+                }
+            }
             let usage = weeklyUsage[def.id, default: 0]
-            return (patternMatch, roleMatch, usage)
+            return (patternMatch, roleMatch, rotation, usage)
         }
         return candidates.min { score($0) < score($1) }
+    }
+
+    /// Enforce the requested rotation on an AI proposal. The prompt normally gets this right, but
+    /// applying the same rule locally makes the preference deterministic when a fresh, equivalent
+    /// catalog movement exists.
+    static func rotatedExercise(_ proposed: ExerciseDef, role: ExerciseRole, input: TrainingInput,
+                                catalog: ExerciseCatalog, usedInDay: Set<String>,
+                                weeklyUsage: [String: Int]) -> ExerciseDef {
+        guard input.previousExerciseIDs.contains(proposed.id) else { return proposed }
+        let shouldRotate: Bool
+        switch input.exerciseRotation {
+        case .keepFamiliar: shouldRotate = false
+        case .refreshAccessories: shouldRotate = role == .accessory || role == .isolation
+        case .maximumVariety: shouldRotate = true
+        }
+        guard shouldRotate else { return proposed }
+
+        let wantsCompound = role == .primary || role == .secondary
+        let alternatives = catalog.candidates(for: proposed.primaryMuscle, equipment: input.equipment)
+            .filter {
+                $0.id != proposed.id && !input.previousExerciseIDs.contains($0.id)
+                    && !usedInDay.contains($0.id)
+            }
+        guard !alternatives.isEmpty else { return proposed }
+
+        func score(_ def: ExerciseDef) -> (Int, Int, Int) {
+            let pattern = def.pattern == proposed.pattern ? 0 : 1
+            let isCompound = def.pattern != .isolation
+            let roleMatch = wantsCompound == isCompound ? 0 : 1
+            return (pattern, roleMatch, weeklyUsage[def.id, default: 0])
+        }
+        return alternatives.min { score($0) < score($1) } ?? proposed
     }
 
     /// Build a full prescription for a chosen exercise + role. Shared by the rules-based split
@@ -241,6 +289,7 @@ enum ProgrammeFactory {
             loadMode: def.loadMode,
             bodyweightFactor: def.bodyweightFactor,
             loadEstimated: initial > 0,         // bodyweight-only seeds need no calibration
+            loadSource: initial > 0 ? .coldStartEstimate : .bodyweight,
             unitCount: def.unitCount,
             unilateral: def.unilateral,
             metric: def.metric

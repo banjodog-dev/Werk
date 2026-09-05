@@ -137,6 +137,7 @@ struct ExerciseRecommender {
                     secondaryMuscles: [], equipment: draft.equipment, pattern: draft.pattern,
                     unilateral: draft.unilateral, loadIncrementKg: draft.loadIncrementKg,
                     loadMode: draft.loadMode, bodyweightFactor: draft.bodyweightFactor,
+                    declaredUnitCount: draft.declaredUnitCount,
                     metric: draft.metric)
     }
 
@@ -195,11 +196,19 @@ struct ExerciseRecommender {
         //    guessable — and it is about to be written onto every set and drawn on the body map.
         //    Hand it back for the athlete to pick rather than inventing an attribution.
         let draft = ExerciseDef(id: customID(name), name: name, primaryMuscle: .chest,
-                                secondaryMuscles: [], equipment: [.dumbbell],
+                                secondaryMuscles: [], equipment: fallbackEquipment(for: name),
                                 pattern: .isolation, unilateral: false,
                                 loadIncrementKg: input.units == .lb ? 2.5 : 2.0,
                                 loadMode: .total, bodyweightFactor: 1)
         return .needsMuscle(draft: draft)
+    }
+
+    /// Equipment words in a typed name are stronger evidence than the generic dumbbell fallback.
+    /// In particular, an EZ bar is a single barbell-shaped implement, never a pair logged per hand.
+    private func fallbackEquipment(for name: String) -> [Equipment] {
+        let key = ExerciseCatalog.nameKey(name)
+        if key.contains("ezbar") || key.contains("barbell") { return [.barbell] }
+        return [.dumbbell]
     }
 
     /// Best bundled movement for a typed name, by shared significant word. Deliberately strict —
@@ -280,7 +289,10 @@ struct ExerciseRecommender {
         let r: AICustom = try await AnthropicClient(endpoint: endpoint)
             .generate(system: system, userPrompt: user, tool: tool, as: AICustom.self)
         let equip = r.equipment.compactMap(Equipment.init(rawValue:))
-        let resolvedEquip = equip.isEmpty ? [.dumbbell] : equip
+        // Do not let a model classification override explicit hardware in the athlete's own name.
+        let namedEquipment = fallbackEquipment(for: name)
+        let explicitlyNamesBar = namedEquipment.first == .barbell
+        let resolvedEquip = explicitlyNamesBar ? namedEquipment : (equip.isEmpty ? namedEquipment : equip)
         let pattern = MovementPattern(rawValue: r.pattern) ?? .isolation
         let inc = max(0, r.loadIncrementKg)
         let mode = ExerciseDef.derivedLoadMode(equipment: resolvedEquip, loadIncrementKg: inc)

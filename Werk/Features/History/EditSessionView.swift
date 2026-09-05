@@ -59,13 +59,13 @@ struct EditSessionView: View {
                 }
             }
         }
-        .preferredColorScheme(.dark)
+        .preferredColorScheme(Theme.colorScheme)
     }
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 2) {
             Text("Week \(session.week) · \(session.dayName)")
-                .font(.headline).foregroundStyle(.white)
+                .font(.headline).foregroundStyle(Theme.text)
             Text(session.date.formatted(date: .abbreviated, time: .omitted))
                 .font(.subheadline).foregroundStyle(Theme.secondaryText)
         }
@@ -74,7 +74,7 @@ struct EditSessionView: View {
     private func exerciseCard(_ ex: (order: Int, name: String, sets: [SetLog])) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             Text(ex.name)
-                .font(.subheadline.weight(.semibold)).foregroundStyle(.white)
+                .font(.subheadline.weight(.semibold)).foregroundStyle(Theme.text)
             ForEach(Array(ex.sets.enumerated()), id: \.element.persistentModelID) { index, log in
                 if index > 0 { Rectangle().fill(Theme.cardStroke).frame(height: 1) }
                 EditSetRow(log: log,
@@ -141,11 +141,11 @@ private struct EditSetRow: View {
 
     @ViewBuilder private var weightEntry: some View {
         #if canImport(UIKit)
-        SelectAllNumberField(value: loadField).frame(width: 50)
+        SelectAllNumberField(value: loadField, fieldLabel: "\(log.exerciseName), weight in \(displayUnits.display)").frame(width: 50)
         #else
         TextField("", value: loadField, format: .number)
             .keyboardType(.decimalPad).multilineTextAlignment(.trailing)
-            .font(.title3.weight(.medium)).foregroundStyle(.white).frame(width: 50)
+            .font(.title3.weight(.medium)).foregroundStyle(Theme.text).frame(width: 50)
         #endif
     }
 
@@ -154,11 +154,12 @@ private struct EditSetRow: View {
         SelectAllNumberField(value: Binding(get: { Double(log.actualReps) },
                                             set: { log.actualReps = Int($0.rounded()) }),
                              decimal: false, alignment: .left,
-                             textColor: UIColor(Theme.accent)).frame(width: 30)
+                             textColor: UIColor(Theme.accent),
+                             fieldLabel: "\(log.exerciseName), \(log.metric == .duration ? "duration in seconds" : "repetitions")").frame(width: 30)
         #else
         TextField("", value: $log.actualReps, format: .number)
             .keyboardType(.numberPad).multilineTextAlignment(.leading)
-            .font(.title3.weight(.medium)).foregroundStyle(Theme.accentGradient).frame(width: 30)
+            .font(.title3.weight(.medium)).foregroundStyle(Theme.accent).frame(width: 30)
         #endif
     }
 
@@ -167,12 +168,15 @@ private struct EditSetRow: View {
             Button { toggle() } label: {
                 Image(systemName: log.completed ? "checkmark.circle.fill" : "circle")
                     .font(.title3)
-                    .foregroundStyle(log.completed ? AnyShapeStyle(Theme.accentGradient) : AnyShapeStyle(Theme.secondaryText))
+                    .foregroundStyle(log.completed ? AnyShapeStyle(Theme.accent) : AnyShapeStyle(Theme.secondaryText))
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("\(log.exerciseName), set \(log.setIndex + 1)")
+            .accessibilityValue(log.completed ? "Completed" : "Not completed")
+            .accessibilityHint("Double-tap to change set completion")
 
             Text(label)
-                .font(.subheadline).foregroundStyle(.white)
+                .font(.subheadline).foregroundStyle(Theme.text)
                 .frame(width: 42, alignment: .leading)
                 .lineLimit(1).minimumScaleFactor(0.7)
 
@@ -217,6 +221,7 @@ private struct EditSetRow: View {
                     .font(.body).foregroundStyle(.red.opacity(0.8))
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("Delete \(log.exerciseName), set \(log.setIndex + 1)")
         }
         .padding(.vertical, 6)
     }
@@ -227,6 +232,9 @@ private struct EditSetRow: View {
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         #endif
         log.completed.toggle()
-        if !log.completed { log.isPR = false }   // a set that's no longer done can't hold a PR badge
+        if !log.completed {
+            log.isPR = false
+            log.isLoadMilestone = false
+        }   // a set that's no longer done can't hold a record badge
     }
 }

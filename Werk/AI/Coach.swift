@@ -620,12 +620,17 @@ enum SessionBookend {
         let vol = UnitConvert(stored: s.units, display: display).toDisplay(s.totalVolume)
         lines.append("- Total volume: \(Int(vol)) \(display.display.lowercased()).")
         if s.prCount > 0 { lines.append("- Personal records this session: \(s.prCount).") }
+        if s.loadMilestoneCount > 0 {
+            lines.append("- Hardest-load milestones this session: \(s.loadMilestoneCount) (not necessarily strength PRs).")
+        }
         if !s.lifts.isEmpty {
             lines.append("Per lift (best set this session -> target next time):")
             for l in s.lifts {
                 let best = metricText(l.bestLoad, l.bestReps, lift: l, display: display, stored: s.units)
                 let next = metricText(l.nextLoad, l.nextRepTarget, lift: l, display: display, stored: s.units)
-                let tags = [l.progressed ? "up" : nil, l.isPR ? "PR" : nil].compactMap { $0 }.joined(separator: ", ")
+                let tags = [l.progressed ? "up" : nil, l.isPR ? "PR" : nil,
+                            l.isLoadMilestone ? "load milestone" : nil]
+                    .compactMap { $0 }.joined(separator: ", ")
                 lines.append("  - \(l.name): \(best) -> \(next)\(tags.isEmpty ? "" : " (\(tags))")")
             }
         }
@@ -640,6 +645,8 @@ enum SessionBookend {
         let second: String
         if s.prCount > 0 {
             second = "That's \(s.prCount) personal record\(s.prCount == 1 ? "" : "s") today — strong work."
+        } else if s.loadMilestoneCount > 0 {
+            second = "You used a new hardest load on \(s.loadMilestoneCount) set\(s.loadMilestoneCount == 1 ? "" : "s") — logged as a load milestone, not a strength PR."
         } else {
             let up = s.lifts.filter(\.progressed).map(\.name)
             if up.isEmpty {

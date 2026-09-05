@@ -76,7 +76,8 @@ final class TravelSessionTests: XCTestCase {
         }
         WorkoutService.start(travel, context: context)
         for log in travel.sortedLogs where !log.isWarmup { log.completed = true; log.actualReps = log.prescribedReps }
-        WorkoutService.complete(travel, programme: programme, context: context)
+        WorkoutService.complete(travel, programme: programme, context: context,
+                                travelDisposition: .programmeSlot)
 
         guard let plan = WorkoutService.weekPlan(for: programme, context: context),
               let day0 = plan.days.first(where: { $0.dayIndex == 0 }) else {
@@ -84,6 +85,38 @@ final class TravelSessionTests: XCTestCase {
         }
         XCTAssertTrue(day0.resolvedThisWeek, "the day is covered")
         XCTAssertTrue(day0.resolvedByTravel, "covered only by travel → ✈︎ marker, not ✓")
+    }
+
+    /// Maintenance-only travel work is still completed history, but the scheduled programme day
+    /// remains next up so the athlete can properly start/continue that training week later.
+    func testMaintenanceOnlyTravelKeepsProgrammeSlotOpen() throws {
+        let context = try makeContext()
+        let programme = WorkoutService.insert(ProgrammeFactory.make(input: input), into: context)
+        let before = loadSnapshot(programme)
+
+        let travel = try XCTUnwrap(WorkoutService.makeTravelSession(
+            programme: programme, week: 1, dayIndex: 0, equipment: input.equipment,
+            focus: .mirrorDay, minutes: 45, input: input, context: context))
+        WorkoutService.start(travel, context: context)
+        for log in travel.sortedLogs where !log.isWarmup {
+            log.completed = true
+            log.actualReps = log.prescribedReps
+        }
+
+        XCTAssertNotNil(WorkoutService.complete(
+            travel, programme: programme, context: context,
+            travelDisposition: .maintenanceOnly))
+        XCTAssertTrue(travel.isComplete, "maintenance remains real history")
+        XCTAssertFalse(travel.countsTowardProgrammeWeek)
+        XCTAssertEqual(loadSnapshot(programme), before, "maintenance cannot stage progression")
+
+        let next = WorkoutService.nextUp(for: programme, context: context)
+        XCTAssertEqual(next.week, 1)
+        XCTAssertEqual(next.dayIndex, 0)
+        let plan = try XCTUnwrap(WorkoutService.weekPlan(for: programme, context: context))
+        let day = try XCTUnwrap(plan.days.first { $0.dayIndex == 0 })
+        XCTAssertFalse(day.resolvedThisWeek)
+        XCTAssertFalse(day.resolvedByTravel)
     }
 
     /// A travel substitute for a lift the athlete already trains must use what they really lift.
@@ -177,7 +210,7 @@ final class TravelSessionTests: XCTestCase {
     /// A new hotel-gym substitute has no exact history, but the matching programmed slot still
     /// carries athlete-specific strength. Translate that signal across implement count instead of
     /// dropping all the way to the generic isolation seed (the reported skullcrusher was 5 kg/hand;
-    /// the athlete comfortably used 15 kg/hand).
+    /// the athlete comfortably used 30 kg on the single EZ bar).
     func testTravelNewSubstituteScalesFromMatchingProgrammedLift() throws {
         let context = try makeContext()
         let pushInput = TrainingInput(
@@ -206,8 +239,8 @@ final class TravelSessionTests: XCTestCase {
         let skullcrusher = try XCTUnwrap(day.sortedPrescriptions.first {
             $0.oneOff && $0.exerciseID == "skullcrusher"
         })
-        XCTAssertEqual(skullcrusher.unitCount, 2)
-        XCTAssertEqual(skullcrusher.currentLoad, 15, accuracy: 0.001)
+        XCTAssertEqual(skullcrusher.unitCount, 1)
+        XCTAssertEqual(skullcrusher.currentLoad, 30, accuracy: 0.001)
     }
 
     /// Travel rest scales with each lift's role like the real programme — not a flat 60s for everything.

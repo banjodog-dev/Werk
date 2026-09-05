@@ -245,6 +245,7 @@ final class IntegrationTests: XCTestCase {
         p.currentRepTarget = 6
         p.blockStartLoad = 170
         p.loadEstimated = true
+        p.loadSource = .legacyUnknown
         current.startedAt = Date()
         for row in current.sortedLogs where row.order == p.order {
             row.prescribedLoad = 170
@@ -345,15 +346,66 @@ final class IntegrationTests: XCTestCase {
                                  ProgrammeFactory.exerciseBudget(minutes: 45))
     }
 
+    func testUnsupportedBackupVersionLeavesExistingDataUntouched() throws {
+        let context = try makeContext()
+        let programme = WorkoutService.insert(ProgrammeFactory.make(input: input), into: context)
+        let data = try XCTUnwrap(BackupService.export(context: context))
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        json["version"] = 999
+        json["programmes"] = []
+        let unsupported = try JSONSerialization.data(withJSONObject: json)
+        XCTAssertThrowsError(try BackupService.restore(from: unsupported, context: context))
+        XCTAssertEqual(try context.fetch(FetchDescriptor<Programme>()).first?.uuid, programme.uuid)
+        XCTAssertFalse(programme.sortedDays.isEmpty)
+    }
+
+    func testBackupWithoutNewOptionalFieldsRemainsReadable() throws {
+        let context = try makeContext()
+        _ = WorkoutService.insert(ProgrammeFactory.make(input: input), into: context)
+        let data = try XCTUnwrap(BackupService.export(context: context))
+        let newKeys: Set<String> = ["setupNotes", "note", "onDeckPreview", "designSourceRaw",
+                                    "designNote", "designRationale", "designedAt"]
+        func strip(_ value: Any) -> Any {
+            if let object = value as? [String: Any] {
+                return object.filter { !newKeys.contains($0.key) }.mapValues(strip)
+            }
+            if let array = value as? [Any] { return array.map(strip) }
+            return value
+        }
+        let legacy = try JSONSerialization.data(withJSONObject: strip(JSONSerialization.jsonObject(with: data)))
+        let restored = try makeContext()
+        try BackupService.restore(from: legacy, context: restored)
+        let programme = try XCTUnwrap(restored.fetch(FetchDescriptor<Programme>()).first)
+        XCTAssertEqual(programme.sortedDays.count, 4)
+        XCTAssertEqual(programme.sortedDays.first?.sortedPrescriptions.first?.setupNotes, "")
+    }
+
+    func testWeightLabelsPreserveQuarterKiloPrecision() {
+        let quarter = 1.25.formatted(.number.grouping(.never).precision(.fractionLength(0...2)))
+        XCTAssertEqual(Format.load(1.25, units: .kg), "\(quarter) kg")
+        XCTAssertEqual(Format.load(1.25, units: .kg, mode: .added), "+\(quarter) kg")
+        XCTAssertEqual(Format.load(1.25, units: .kg, mode: .assisted), "−\(quarter) kg")
+        XCTAssertEqual(Format.load(60, units: .kg), "60 kg")
+    }
+
     func testBackupExportRestoreRoundTrip() throws {
         let context = try makeContext()
         let programme = WorkoutService.insert(ProgrammeFactory.make(input: input), into: context)
-        let profile = TrainingProfile(); profile.bodyweight = 82; context.insert(profile)
+        let profile = TrainingProfile(); profile.bodyweight = 82
+        profile.exerciseRotation = .maximumVariety
+        context.insert(profile)
         let session = try XCTUnwrap(WorkoutService.session(for: programme, week: 1, dayIndex: 0, context: context))
         WorkoutService.start(session, context: context)
         for log in session.sortedLogs where !log.isWarmup { log.actualReps = 7; log.actualLoad = 60; log.completed = true }
         session.sortedLogs.first(where: { !$0.isWarmup })?.excludesProgrammeProgression = true
         WorkoutService.complete(session, programme: programme, context: context)
+        session.setExerciseNote("Seat 4; comfortable range", forOrder: 0)
+        session.onDeckPreview = "A little stronger today."
+        programme.sortedDays.first?.sortedPrescriptions.first?.setupNotes = "Bench at 30 degrees"
+        programme.designSourceRaw = DesignSource.unknown.rawValue
+        programme.designNote = "Offline template"
+        programme.designRationale = "Balanced upper/lower split"
+        programme.designedAt = Date(timeIntervalSince1970: 1_700_000_000)
         try context.save()
 
         let data = try XCTUnwrap(BackupService.export(context: context))
@@ -369,10 +421,122 @@ final class IntegrationTests: XCTestCase {
         XCTAssertGreaterThan(programmes.first?.sortedDays.first?.sortedPrescriptions.count ?? 0, 0)
         let sessions = try restored.fetch(FetchDescriptor<WorkoutSession>())
         XCTAssertEqual(sessions.count, 1)
+        XCTAssertEqual(sessions.first?.exerciseNote(forOrder: 0), "Seat 4; comfortable range")
+        XCTAssertEqual(sessions.first?.onDeckPreview, "A little stronger today.")
+        XCTAssertEqual(programmes.first?.sortedDays.first?.sortedPrescriptions.first?.setupNotes, "Bench at 30 degrees")
+        XCTAssertEqual(programmes.first?.designNote, programme.designNote)
+        XCTAssertEqual(programmes.first?.designRationale, programme.designRationale)
+        XCTAssertEqual(programmes.first?.designedAt, programme.designedAt)
         XCTAssertTrue(sessions.first?.isComplete ?? false)
         XCTAssertFalse(sessions.first?.sortedLogs.isEmpty ?? true)
         XCTAssertTrue(sessions.first?.sortedLogs.contains(where: \.excludesProgrammeProgression) ?? false)
         XCTAssertEqual(try restored.fetch(FetchDescriptor<TrainingProfile>()).first?.bodyweight, 82)
+        XCTAssertEqual(try restored.fetch(FetchDescriptor<TrainingProfile>()).first?.exerciseRotation,
+                       .maximumVariety)
+        XCTAssertEqual(programmes.first?.sortedDays.first?.sortedPrescriptions.first?.loadSource,
+                       programme.sortedDays.first?.sortedPrescriptions.first?.loadSource)
+    }
+
+    func testNewProgrammeUsesConservativeHistorySeedWithoutAwardingProgression() throws {
+        let context = try makeContext()
+        WorkoutService.upsertTrainingProfile(input, context: context)
+
+        var oldInput = input
+        oldInput.daysPerWeek = 6
+        let old = WorkoutService.insert(ProgrammeFactory.make(input: oldInput), into: context)
+
+        var newInput = input
+        newInput.goal = .fatLossRecomp
+        newInput.daysPerWeek = 5
+        let newProgramme = WorkoutService.insert(ProgrammeFactory.make(input: newInput), into: context)
+
+        let oldIDs = Set(old.sortedDays.flatMap { $0.sortedPrescriptions.map(\.exerciseID) })
+        let target = try XCTUnwrap(newProgramme.sortedDays.flatMap(\.sortedPrescriptions).first {
+            oldIDs.contains($0.exerciseID) && $0.loadMode == .total && $0.metric == .reps
+        })
+
+        // The most recent session clearly owns 100 at high reps. The retired resume path would run
+        // that through double progression and prescribe 100 + one increment in the new Week 1.
+        let history = WorkoutSession()
+        history.date = Date().addingTimeInterval(-86_400)
+        history.week = 5
+        history.blockNumber = 1
+        history.dayIndex = 0
+        history.dayName = "Previous programme"
+        history.programmeID = old.uuid
+        history.isComplete = true
+        context.insert(history)
+        var logs: [SetLog] = []
+        for index in 0..<target.baseSets {
+            let log = SetLog()
+            log.order = 0
+            log.setIndex = index
+            log.exerciseID = target.exerciseID
+            log.exerciseName = target.exerciseName
+            log.prescribedLoad = 100
+            log.actualLoad = 100
+            log.prescribedReps = target.repMax
+            log.actualReps = target.repMax + 5
+            log.rir = 3
+            log.completed = true
+            log.countsForProgression = true
+            log.loadModeRaw = target.loadModeRaw
+            log.bodyweightAtTime = input.bodyweight
+            log.bodyweightFactor = target.bodyweightFactor
+            log.unitCount = target.unitCount
+            log.metricRaw = SetMetric.reps.rawValue
+            log.session = history
+            context.insert(log)
+            logs.append(log)
+        }
+        history.setLogs = logs
+        try context.save()
+
+        let coldStart = target.currentLoad
+        XCTAssertEqual(WorkoutService.resumeEstimatedLoadsFromHistory(newProgramme, context: context), 0,
+                       "a new cold-start row is not a legacy broken swap")
+        XCTAssertEqual(target.currentLoad, coldStart, accuracy: 0.001)
+
+        XCTAssertGreaterThanOrEqual(
+            WorkoutService.seedNewProgrammeLoadsFromHistory(newProgramme, context: context), 1)
+        XCTAssertEqual(target.currentLoad, 100, accuracy: 0.001,
+                       "history may anchor Week 1, but must not add an unperformed increment")
+        XCTAssertEqual(target.blockStartLoad, 100, accuracy: 0.001)
+        XCTAssertEqual(target.currentRepTarget, target.repMin)
+        XCTAssertEqual(target.currentRIR, 3, accuracy: 0.001)
+        XCTAssertEqual(target.loadSource, .historySeed)
+        XCTAssertFalse(target.loadEstimated)
+    }
+
+    func testNewestTrainingProfileWinsAndUpsertLeavesExactlyOne() throws {
+        let context = try makeContext()
+        let old = TrainingProfile()
+        old.goal = .hypertrophy
+        old.createdAt = Date(timeIntervalSince1970: 1_000)
+        context.insert(old)
+        let recent = TrainingProfile()
+        recent.goal = .fatLossRecomp
+        recent.daysPerWeek = 5
+        recent.createdAt = Date(timeIntervalSince1970: 2_000)
+        context.insert(recent)
+        try context.save()
+
+        WorkoutService.deduplicateTrainingProfiles(context: context)
+        var profiles = try context.fetch(FetchDescriptor<TrainingProfile>())
+        XCTAssertEqual(profiles.count, 1)
+        XCTAssertEqual(profiles.first?.goal, .fatLossRecomp)
+        XCTAssertEqual(profiles.first?.daysPerWeek, 5)
+
+        var replacement = input
+        replacement.goal = .strength
+        replacement.daysPerWeek = 4
+        replacement.exerciseRotation = .maximumVariety
+        WorkoutService.upsertTrainingProfile(replacement, context: context)
+        profiles = try context.fetch(FetchDescriptor<TrainingProfile>())
+        XCTAssertEqual(profiles.count, 1)
+        XCTAssertEqual(profiles.first?.goal, .strength)
+        XCTAssertEqual(profiles.first?.daysPerWeek, 4)
+        XCTAssertEqual(profiles.first?.exerciseRotation, .maximumVariety)
     }
 
     func testAddOneOffExerciseIsSessionScopedAndClearedOnComplete() throws {
@@ -703,6 +867,56 @@ final class IntegrationTests: XCTestCase {
         XCTAssertEqual(px.currentLoad, 99, accuracy: 0.001, "migration recovers the real logged load")
     }
 
+    func testImplementCountNormalizationConvertsExistingEZBarLoadsToOneTotalWeight() throws {
+        let context = try makeContext()
+        let programme = Programme()
+        programme.uuid = "ez-bar-normalization"
+        context.insert(programme)
+
+        let day = TrainingDay()
+        day.programme = programme
+        context.insert(day)
+        programme.days = [day]
+
+        let prescription = ExercisePrescription()
+        prescription.exerciseID = "custom:ez-bar_curl"
+        prescription.exerciseName = "EZ-Bar Curl"
+        prescription.unitCount = 2
+        prescription.currentLoad = 15
+        prescription.blockStartLoad = 12.5
+        prescription.day = day
+        context.insert(prescription)
+        day.prescriptions = [prescription]
+
+        let session = WorkoutSession()
+        session.programmeID = programme.uuid
+        context.insert(session)
+        let log = SetLog()
+        log.exerciseID = prescription.exerciseID
+        log.exerciseName = prescription.exerciseName
+        log.unitCount = 2
+        log.prescribedLoad = 15
+        log.actualLoad = 17.5
+        log.session = session
+        context.insert(log)
+        session.setLogs = [log]
+        try context.save()
+
+        WorkoutService.normalizeImplementCounts(programme, context: context)
+
+        XCTAssertEqual(prescription.unitCount, 1)
+        XCTAssertEqual(prescription.currentLoad, 30, accuracy: 0.001)
+        XCTAssertEqual(prescription.blockStartLoad, 25, accuracy: 0.001)
+        XCTAssertEqual(log.unitCount, 1)
+        XCTAssertEqual(log.prescribedLoad, 30, accuracy: 0.001)
+        XCTAssertEqual(log.actualLoad, 35, accuracy: 0.001)
+
+        // The count mismatch is the migration marker, so a later launch cannot scale twice.
+        WorkoutService.normalizeImplementCounts(programme, context: context)
+        XCTAssertEqual(prescription.currentLoad, 30, accuracy: 0.001)
+        XCTAssertEqual(log.actualLoad, 35, accuracy: 0.001)
+    }
+
     func testWorkoutTimerRecordsDurationOnCompletion() throws {
         let context = try makeContext()
         let programme = WorkoutService.insert(ProgrammeFactory.make(input: input), into: context)
@@ -731,5 +945,29 @@ final class IntegrationTests: XCTestCase {
         let deloadWarmups = deload.sortedLogs.filter { $0.order == 0 && $0.isWarmup }.count
         XCTAssertGreaterThan(normalWarmups, 0, "compound primary gets warm-ups on a normal week")
         XCTAssertEqual(deloadWarmups, 0, "deload skips warm-ups")
+    }
+}
+
+
+@MainActor
+final class ThemePreferenceTests: XCTestCase {
+    func testThemeSelectionPersistsAcrossInstances() throws {
+        let suite = "ThemePreferenceTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let preferences = ThemePreferences(defaults: defaults)
+        XCTAssertEqual(preferences.selection, .classic)
+        for theme in AppTheme.allCases {
+            preferences.selection = theme
+            XCTAssertEqual(ThemePreferences(defaults: defaults).selection, theme)
+        }
+    }
+
+    func testUnknownSavedThemeFallsBackToClassic() throws {
+        let suite = "ThemePreferenceTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set("removed-theme", forKey: ThemePreferences.storageKey)
+        XCTAssertEqual(ThemePreferences(defaults: defaults).selection, .classic)
     }
 }

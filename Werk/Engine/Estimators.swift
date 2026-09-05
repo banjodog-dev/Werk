@@ -128,8 +128,8 @@ enum StrengthStandards {
         if def.unilateral && def.loadMode == .total { return 0.50 }
         // Equipment-based softening for non-barbell compounds (machines stabilise; dumbbells split load).
         if def.loadMode == .total {
-            if def.equipment.contains(.dumbbell) { return 0.90 }
-            if def.equipment.contains(.machine) || def.equipment.contains(.smithMachine) { return 0.95 }
+            if def.equipment.first == .dumbbell { return 0.90 }
+            if def.equipment.first == .machine || def.equipment.first == .smithMachine { return 0.95 }
         }
         return 1.0
     }

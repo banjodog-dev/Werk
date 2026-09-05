@@ -137,10 +137,10 @@ struct ProgrammeView: View {
                     .font(.title3.weight(.bold))
                     .foregroundStyle(Theme.background)
                     .frame(width: 40, height: 40)
-                    .background(Theme.accentGradient, in: RoundedRectangle(cornerRadius: 11))
+                    .background(Theme.accent, in: RoundedRectangle(cornerRadius: 11))
                 VStack(alignment: .leading, spacing: 3) {
                     Text(insight.isComplete ? "Programme complete" : "Week \(insight.currentWeek) of \(programme.totalWeeks)")
-                        .font(.serif(27, .semibold)).foregroundStyle(.white)
+                        .font(.display(27, .semibold)).foregroundStyle(Theme.text)
                     Text(insight.isComplete ? "Every programmed session is resolved"
                          : "Block \(insight.currentBlock) · \(phaseName(currentPosition))")
                         .font(.subheadline).foregroundStyle(Theme.secondaryText)
@@ -181,7 +181,7 @@ struct ProgrammeView: View {
         VStack(alignment: .leading, spacing: 5) {
             HStack {
                 Text("Week \(inspectedWeek) · Block \(inspectedPosition.blockNumber)")
-                    .font(.subheadline.weight(.semibold)).foregroundStyle(.white)
+                    .font(.subheadline.weight(.semibold)).foregroundStyle(Theme.text)
                 Spacer()
                 if inspectedWeek == insight.currentWeek && !insight.isComplete {
                     Text("CURRENT").font(.caption2.bold()).foregroundStyle(Theme.accent)
@@ -212,7 +212,7 @@ struct ProgrammeView: View {
                         .foregroundStyle(weekStatusColor(day, plan: plan))
                         .frame(width: 24)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(day.name).font(.subheadline.weight(.medium)).foregroundStyle(.white)
+                        Text(day.name).font(.subheadline.weight(.medium)).foregroundStyle(Theme.text)
                         Text(weekStatusText(day, plan: plan))
                             .font(.caption).foregroundStyle(Theme.secondaryText)
                     }
@@ -246,7 +246,7 @@ struct ProgrammeView: View {
         if isSkipped(day) { return AnyShapeStyle(Theme.secondaryText) }
         if day.resolvedByTravel { return AnyShapeStyle(Theme.rir) }
         if day.resolvedThisWeek || day.dayIndex == plan.recommendedDayIndex {
-            return AnyShapeStyle(Theme.accentGradient)
+            return AnyShapeStyle(Theme.accent)
         }
         return AnyShapeStyle(Theme.secondaryText)
     }
@@ -269,10 +269,10 @@ struct ProgrammeView: View {
         CardSection(title: "What the programme is doing now") {
             HStack(alignment: .top, spacing: 12) {
                 Image(systemName: currentPosition.isDeload ? "leaf.fill" : "waveform.path.ecg")
-                    .font(.headline).foregroundStyle(currentPosition.isDeload ? AnyShapeStyle(.orange) : AnyShapeStyle(Theme.accentGradient))
+                    .font(.headline).foregroundStyle(currentPosition.isDeload ? AnyShapeStyle(.orange) : AnyShapeStyle(Theme.accent))
                     .frame(width: 30)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(intentTitle).font(.headline).foregroundStyle(.white)
+                    Text(intentTitle).font(.headline).foregroundStyle(Theme.text)
                     Text(intentBody).font(.subheadline).foregroundStyle(Theme.secondaryText)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -315,11 +315,11 @@ struct ProgrammeView: View {
     private func intentPill(_ label: String, _ value: String) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(label).font(.caption2).foregroundStyle(Theme.secondaryText)
-            Text(value).font(.caption.weight(.semibold)).foregroundStyle(.white)
+            Text(value).font(.caption.weight(.semibold)).foregroundStyle(Theme.text)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 10).padding(.vertical, 8)
-        .background(Color.white.opacity(0.045), in: RoundedRectangle(cornerRadius: 10))
+        .background(Theme.text.opacity(0.045), in: RoundedRectangle(cornerRadius: 10))
     }
 
     // MARK: - Block progress and adaptations
@@ -338,14 +338,14 @@ struct ProgrammeView: View {
     private func programmeMetric(_ value: String, _ label: String, _ icon: String) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack {
-                Text(value).font(.title2.monospacedDigit().weight(.semibold)).foregroundStyle(.white)
+                Text(value).font(.title2.monospacedDigit().weight(.semibold)).foregroundStyle(Theme.text)
                 Spacer()
-                Image(systemName: icon).font(.caption.weight(.bold)).foregroundStyle(Theme.accentGradient)
+                Image(systemName: icon).font(.caption.weight(.bold)).foregroundStyle(Theme.accent)
             }
             Text(label).font(.caption).foregroundStyle(Theme.secondaryText)
         }
         .padding(12)
-        .background(Color.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 12))
+        .background(Theme.text.opacity(0.04), in: RoundedRectangle(cornerRadius: 12))
     }
 
     private var recentAdaptationsCard: some View {
@@ -361,7 +361,7 @@ struct ProgrammeView: View {
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 6) {
                             Text(adaptation.exerciseName)
-                                .font(.subheadline.weight(.medium)).foregroundStyle(.white)
+                                .font(.subheadline.weight(.medium)).foregroundStyle(Theme.text)
                             if adaptation.isPersonalRecord {
                                 Text("PB").font(.system(size: 9, weight: .bold)).foregroundStyle(.blue)
                             }
@@ -439,7 +439,7 @@ struct ProgrammeView: View {
                             Image(systemName: isOpen ? "chevron.down" : "chevron.right")
                                 .font(.caption2).foregroundStyle(Theme.secondaryText)
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(day.name).font(.headline).foregroundStyle(.white)
+                                Text(day.name).font(.headline).foregroundStyle(Theme.text)
                                 Text("\(day.sortedPrescriptions.filter { !$0.oneOff }.count) exercises")
                                     .font(.caption).foregroundStyle(Theme.secondaryText)
                             }
@@ -474,11 +474,11 @@ struct ProgrammeView: View {
     private func prescriptionRow(_ prescription: ExercisePrescription) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack(alignment: .firstTextBaseline) {
-                Text(prescription.exerciseName).font(.subheadline.weight(.medium)).foregroundStyle(.white)
+                Text(prescription.exerciseName).font(.subheadline.weight(.medium)).foregroundStyle(Theme.text)
                 Spacer()
                 Text(Format.load(prescription.currentLoad, units: programme.units, display: displayUnits,
                                  increment: prescription.loadIncrement, mode: prescription.loadMode))
-                    .font(.subheadline.monospaced()).foregroundStyle(Theme.accentGradient)
+                    .font(.subheadline.monospaced()).foregroundStyle(Theme.accent)
             }
             HStack(spacing: 6) {
                 Text(prescriptionTarget(prescription))
@@ -568,7 +568,7 @@ struct ProgrammeView: View {
                 }
                 .padding(.top, 10)
             } label: {
-                Text("Plan details").font(.headline).foregroundStyle(.white)
+                Text("Plan details").font(.headline).foregroundStyle(Theme.text)
             }
             .tint(Theme.secondaryText)
             .padding(16)
@@ -579,9 +579,9 @@ struct ProgrammeView: View {
                     Image(systemName: "sparkles")
                         .font(.subheadline.weight(.bold)).foregroundStyle(Theme.background)
                         .frame(width: 30, height: 30)
-                        .background(Theme.accentGradient, in: RoundedRectangle(cornerRadius: 8))
+                        .background(Theme.accent, in: RoundedRectangle(cornerRadius: 8))
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("How this was designed").font(.subheadline.weight(.medium)).foregroundStyle(.white)
+                        Text("How this was designed").font(.subheadline.weight(.medium)).foregroundStyle(Theme.text)
                         Text("The logic behind your exercise selection and structure")
                             .font(.caption).foregroundStyle(Theme.secondaryText)
                     }
@@ -645,7 +645,7 @@ private struct ProgrammeBlockTimeline: View {
                                 .overlay {
                                     if week == currentWeek {
                                         RoundedRectangle(cornerRadius: 4)
-                                            .strokeBorder(Color.white.opacity(0.9), lineWidth: 1.5)
+                                            .strokeBorder(Theme.text.opacity(0.9), lineWidth: 1.5)
                                     }
                                 }
                                 .padding(3)
@@ -655,7 +655,7 @@ private struct ProgrammeBlockTimeline: View {
                                 )
                             Text("\(week)")
                                 .font(.caption2.monospacedDigit())
-                                .foregroundStyle(week == selectedWeek ? .white : Theme.secondaryText)
+                                .foregroundStyle(week == selectedWeek ? Theme.text : Theme.secondaryText)
                         }
                     }
                     .buttonStyle(.plain)
@@ -675,7 +675,7 @@ private struct ProgrammeBlockTimeline: View {
         if position.isDeload {
             return AnyShapeStyle(Color.orange.opacity(week <= currentWeek || resolvedWeeks.contains(week) ? 0.95 : 0.3))
         }
-        if week <= currentWeek || resolvedWeeks.contains(week) { return AnyShapeStyle(Theme.accentGradient) }
-        return AnyShapeStyle(Color.white.opacity(0.12))
+        if week <= currentWeek || resolvedWeeks.contains(week) { return AnyShapeStyle(Theme.accent) }
+        return AnyShapeStyle(Theme.text.opacity(0.12))
     }
 }

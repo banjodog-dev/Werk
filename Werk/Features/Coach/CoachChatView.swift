@@ -49,14 +49,14 @@ struct CoachChatView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Done") { dismiss() }.bold() } }
         }
-        .preferredColorScheme(.dark)
+        .preferredColorScheme(Theme.colorScheme)
     }
 
     private var intro: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 10) {
-                Image(systemName: "sparkles").foregroundStyle(Theme.accentGradient)
-                Text("Ask your coach").font(.title3.weight(.semibold)).foregroundStyle(.white)
+                Image(systemName: "bubble.left").foregroundStyle(Theme.accent)
+                Text("Ask your coach").font(.title3.weight(.semibold)).foregroundStyle(Theme.text)
             }
             Text("I know your full programme and the inputs behind it. Ask about a movement, why something's in your plan, or what to do before/after.")
                 .font(.subheadline).foregroundStyle(Theme.secondaryText)
@@ -66,7 +66,7 @@ struct CoachChatView: View {
                         Text(s).font(.subheadline)
                             .padding(.horizontal, 12).padding(.vertical, 9)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            .foregroundStyle(.white)
+                            .foregroundStyle(Theme.text)
                             .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.cardStroke))
                     }
                     .buttonStyle(.plain)
@@ -90,7 +90,7 @@ struct CoachChatView: View {
                 }
                 .font(.callout)
                 .padding(.horizontal, 14).padding(.vertical, 10)
-                .background(isUser ? AnyShapeStyle(Theme.accentGradient) : AnyShapeStyle(Color.white.opacity(0.06)),
+                .background(isUser ? AnyShapeStyle(Theme.accent) : AnyShapeStyle(Theme.text.opacity(0.06)),
                             in: RoundedRectangle(cornerRadius: 16))
                 .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(isUser ? .clear : Theme.cardStroke))
                 if !isUser { Spacer(minLength: 40) }
@@ -114,13 +114,13 @@ struct CoachChatView: View {
                 .lineLimit(1...4)
                 .focused($inputFocused)
                 .padding(.horizontal, 14).padding(.vertical, 10)
-                .background(Color.white.opacity(0.06), in: Capsule())
+                .background(Theme.text.opacity(0.06), in: Capsule())
                 .overlay(Capsule().strokeBorder(Theme.cardStroke))
                 .onSubmit { send(draft) }
             Button { send(draft) } label: {
                 Image(systemName: "arrow.up.circle.fill")
                     .font(.title)
-                    .foregroundStyle(canSend ? AnyShapeStyle(Theme.accentGradient) : AnyShapeStyle(Theme.secondaryText))
+                    .foregroundStyle(canSend ? AnyShapeStyle(Theme.accent) : AnyShapeStyle(Theme.secondaryText))
             }
             .buttonStyle(.plain)
             .disabled(!canSend)
@@ -151,8 +151,8 @@ struct ProposedActionCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
-                Image(systemName: action.iconName).foregroundStyle(Theme.accentGradient)
-                Text(action.title).font(.subheadline.weight(.semibold)).foregroundStyle(.white)
+                Image(systemName: action.iconName).foregroundStyle(Theme.accent)
+                Text(action.title).font(.subheadline.weight(.semibold)).foregroundStyle(Theme.text)
             }
             Text(action.detail).font(.caption).foregroundStyle(Theme.secondaryText)
             switch state {
@@ -161,7 +161,7 @@ struct ProposedActionCard: View {
                     Button(action: onApply) {
                         Text(action.applyLabel).font(.subheadline.weight(.semibold))
                             .frame(maxWidth: .infinity).padding(.vertical, 10)
-                            .background(Theme.accentGradient, in: RoundedRectangle(cornerRadius: 11))
+                            .background(Theme.accent, in: RoundedRectangle(cornerRadius: 11))
                             .foregroundStyle(Theme.background)
                     }
                     .buttonStyle(.plain)

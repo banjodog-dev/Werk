@@ -40,6 +40,11 @@ struct ExerciseProgressInput: Sendable {
     /// Display-load direction differs for assisted work: a smaller assistance number is harder.
     /// Keeping the mode in the pure input prevents "progression" from adding assistance.
     var loadMode: LoadMode = .total
+    /// A history-derived, conservatively rounded load for the first week of the next block. The
+    /// service normally supplies the prior block's second-week equivalent, capped by what the
+    /// athlete demonstrated at the new block's high-RIR target. Nil falls back to the current
+    /// block's opening load — never an automatic percentage increase.
+    var newBlockSeedLoad: Double? = nil
 }
 
 enum ProgressionAction: String, Equatable, Sendable {
@@ -85,18 +90,17 @@ enum ProgressionEngine {
             )
         }
 
-        // 2. New block → wave restart slightly above the *previous* block's starting load.
+        // 2. New block → return to a demonstrated early-block load. A percentage bump here used to
+        // turn a coarse machine increment into an unearned load PR (and ignored a low reported RIR).
+        // The service can provide a Week-2/performance-capped seed; without history, repeat the
+        // prior block's opening load rather than inventing an increase.
         if nextWeek.blockNumber > completedWeek.blockNumber {
             let seed: Double
             switch input.loadMode {
-            case .assisted:
-                // Less assistance is harder, so the next block steps the number down.
-                seed = max(0, input.blockStartLoad - input.loadIncrement)
+            case .assisted, .total, .added:
+                seed = max(0, input.newBlockSeedLoad ?? input.blockStartLoad)
             case .bodyweight:
                 seed = 0
-            case .total, .added:
-                seed = Estimators.round(input.blockStartLoad * Periodization.newBlockSeedMultiplier(),
-                                        to: input.loadIncrement)
             }
             return PrescriptionUpdate(
                 newLoad: input.loadMode == .added || input.loadMode == .total
@@ -144,10 +148,11 @@ enum ProgressionEngine {
         let minRIR = working.compactMap(\.rir).min()
         let clearedCeiling = minReps >= input.repMax
         let hitTarget = minReps >= input.currentRepTarget
-        // RIR is a coarse self-report. Hitting the reps with anything left in reserve still earns
-        // the step; hitting them at failure only earns it when failure was actually prescribed.
-        // This keeps early-block RIR targets advisory without progressing a true RIR-0 grind.
-        let effortOnTarget = minRIR.map { $0 > 0 || input.targetRIR <= 0 } ?? true
+        // RIR is coarse, so allow a one-rep tolerance — but keep it meaningful. The old `> 0` rule
+        // let 12 reps @ RIR 1 progress during an RIR 3 week, which quietly erased the early-block
+        // recovery margin and made prescriptions climb much faster than the periodisation promised.
+        let acceptableRIR = max(0, input.targetRIR - 1)
+        let effortOnTarget = minRIR.map { $0 + 0.0001 >= acceptableRIR } ?? true
         // Zero is the hardest value the UI can record. Missing reps there is the reachable signal
         // that the current prescription is too heavy; the former `< 0` gate could never fire.
         let overreached = !hitTarget && (minRIR ?? 1) <= 0

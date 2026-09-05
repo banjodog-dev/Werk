@@ -61,7 +61,7 @@ struct HistoryView: View {
                 CardSection {
                     VStack(alignment: .leading, spacing: 8) {
                         Label("No history yet", systemImage: "chart.line.uptrend.xyaxis")
-                            .font(.headline).foregroundStyle(.white)
+                            .font(.headline).foregroundStyle(Theme.text)
                         Text("Complete a session and your estimated-1RM trend will appear here.")
                             .font(.subheadline).foregroundStyle(Theme.secondaryText)
                     }
@@ -140,14 +140,14 @@ struct HistoryView: View {
             HStack(spacing: 9) {
                 Image(systemName: icon)
                     .font(.body.weight(.semibold))
-                    .foregroundStyle(selected ? AnyShapeStyle(Theme.accentGradient)
+                    .foregroundStyle(selected ? AnyShapeStyle(Theme.accent)
                                               : AnyShapeStyle(Theme.secondaryText))
                     .frame(width: 27, height: 27)
-                    .background(Color.white.opacity(selected ? 0.08 : 0.04), in: Circle())
+                    .background(Theme.text.opacity(selected ? 0.08 : 0.04), in: Circle())
                 VStack(alignment: .leading, spacing: 2) {
                     Text(insight.rawValue)
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(selected ? AnyShapeStyle(.white)
+                        .foregroundStyle(selected ? AnyShapeStyle(Theme.text)
                                                   : AnyShapeStyle(Theme.secondaryText))
                     Text(detail)
                         .font(.caption2)
@@ -191,7 +191,7 @@ struct HistoryView: View {
                     Image(systemName: isOpen ? "chevron.down" : "chevron.right")
                         .font(.caption2).foregroundStyle(Theme.secondaryText)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(trend.exercise).font(.subheadline.weight(.medium)).foregroundStyle(.white)
+                        Text(trend.exercise).font(.subheadline.weight(.medium)).foregroundStyle(Theme.text)
                         Text("est. 1RM \(Format.load(latest, units: programme.units, display: displayUnits))")
                             .font(.caption).foregroundStyle(Theme.secondaryText)
                     }
@@ -212,9 +212,9 @@ struct HistoryView: View {
             if isOpen {
                 Chart(trend.points, id: \.date) { point in
                     LineMark(x: .value("Date", point.date), y: .value("e1RM", point.e1rm))
-                        .foregroundStyle(Theme.accentGradient)
+                        .foregroundStyle(Theme.accent)
                     PointMark(x: .value("Date", point.date), y: .value("e1RM", point.e1rm))
-                        .foregroundStyle(Theme.accentGradient)
+                        .foregroundStyle(Theme.accent)
                 }
                 .frame(height: 150)
                 .chartYAxisLabel("est. 1RM (\(displayUnits.display.lowercased()))")
@@ -259,7 +259,7 @@ struct HistoryView: View {
                         .font(.caption2).foregroundStyle(Theme.secondaryText)
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Week \(session.week) · \(session.dayName)")
-                            .font(.subheadline.weight(.medium)).foregroundStyle(.white)
+                            .font(.subheadline.weight(.medium)).foregroundStyle(Theme.text)
                         Text("\(session.date.formatted(date: .abbreviated, time: .omitted)) · \(completedSets(session)) set\(completedSets(session) == 1 ? "" : "s")")
                             .font(.caption).foregroundStyle(Theme.secondaryText)
                     }
@@ -299,7 +299,7 @@ struct HistoryView: View {
                 let note = session.exerciseNote(forOrder: order)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(logs.first?.exerciseName ?? "")
-                        .font(.caption.weight(.medium)).foregroundStyle(.white)
+                        .font(.caption.weight(.medium)).foregroundStyle(Theme.text)
                     Text(logs.map(setText).joined(separator: "   "))
                         .font(.caption2.monospaced()).foregroundStyle(Theme.secondaryText)
                     // The athlete's own "how did it go" note for this lift, if they left one.
@@ -315,7 +315,7 @@ struct HistoryView: View {
             if !session.coachReview.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
                     Label("Session review", systemImage: "sparkles")
-                        .font(.caption.weight(.semibold)).foregroundStyle(Theme.accentGradient)
+                        .font(.caption.weight(.semibold)).foregroundStyle(Theme.accent)
                     MarkdownText(markdown: session.coachReview)
                         .font(.caption).foregroundStyle(Theme.secondaryText)
                 }
@@ -353,16 +353,18 @@ struct HistoryView: View {
 /// glowing "over" at full strength until it falls off a 7-day cliff. The landmark bands are scaled
 /// by the matching steady-state factor (see `heatColor`) so "on target" still means "training this
 /// muscle at target weekly volume".
+@MainActor
 private struct WeeklyMuscleHeat {
     /// True when at least one working set landed inside the window (drives the empty state).
     let hasData: Bool
     private let fill: [Muscle: Color]
 
     /// Barely-there neutral for untrained muscles and structural pieces (head, hands, …).
-    static let dim = Color.white.opacity(0.07)
+    static var dim: Color { Theme.text.opacity(0.07) }
     // Legend anchors — mid-band representatives of the four ramps below.
-    static let low = Color.white.opacity(0.16)
-    static let onTarget = Theme.accent
+    static var low: Color { Theme.text.opacity(0.16) }
+    // Recovery colours stay distinct from the warm brand accent and amber warning band.
+    static let onTarget = Color(red: 0.19, green: 0.35, blue: 0.51)
     static let high = Color(red: 0.99, green: 0.63, blue: 0.19)
     static let over = Color(red: 0.96, green: 0.28, blue: 0.26)
 
@@ -438,18 +440,18 @@ private struct WeeklyMuscleHeat {
 
     /// Fill colour for a muscle at a decay-weighted set count. The group landmark is apportioned to
     /// the muscle by `share` so every muscle gets its own MEV/MAV/MRV band, then:
-    /// 0 → dim neutral · below MEV → slowly brightening neutral · MEV→MAV → accent-green ramp ·
+    /// 0 → dim neutral · below MEV → slowly brightening neutral · MEV→MAV → accent-blue ramp ·
     /// MAV→MRV → amber ramp · at/above MRV → red. The band jumps are intentional — crossing a
     /// landmark should be readable at a glance, not smoothed away.
     private static func heatColor(sets: Double, muscle: Muscle, experience: Experience) -> Color {
         let (mev, mav, mrv) = MuscleFatigue.bands(for: muscle, experience: experience)
         guard sets > 0 else { return dim }
         if sets < mev {   // never entered with mev == 0 (core), so the division is safe
-            return Color.white.opacity(0.07 + 0.11 * (sets / mev))
+            return Theme.text.opacity(0.07 + 0.11 * (sets / mev))
         }
         if sets < mav {
             let f = (sets - mev) / max(mav - mev, 0.5)
-            return lerp((0.14, 0.40, 0.28), (0.44, 0.86, 0.51), f)   // deep emerald → Theme.accent
+            return lerp((0.50, 0.65, 0.77), (0.19, 0.35, 0.51), f)   // pale blue → onTarget
         }
         if sets < mrv {
             let f = (sets - mav) / max(mrv - mav, 0.5)
@@ -635,7 +637,7 @@ private struct BodyMapFigure: View {
             ctx.scaleBy(x: s, y: s)
             ctx.fill(BodyMap.silhouetteFill, with: .color(Self.bodyFill))
             // Hairline contour: width is specified in unit space, so divide the on-screen width out.
-            ctx.stroke(BodyMap.silhouetteStroke, with: .color(.white.opacity(0.30)), lineWidth: 1.2 / s)
+            ctx.stroke(BodyMap.silhouetteStroke, with: .color(Theme.text.opacity(0.30)), lineWidth: 1.2 / s)
             for (muscle, path) in regions {
                 ctx.fill(path, with: .color(colorForMuscle(muscle)))
             }
@@ -777,7 +779,7 @@ private struct StrengthBalanceCard: View {
                 } else {
                     VStack(alignment: .leading, spacing: 8) {
                         Label("Not enough comparable strength history", systemImage: "figure.strengthtraining.traditional")
-                            .font(.subheadline.weight(.semibold)).foregroundStyle(.white)
+                            .font(.subheadline.weight(.semibold)).foregroundStyle(Theme.text)
                         Text("Log a loaded squat, hinge, push or pull in at least two sessions. Timed holds, carries and isolation work stay out because their 1RMs are not directly comparable.")
                             .font(.caption).foregroundStyle(Theme.secondaryText)
                     }
@@ -808,7 +810,7 @@ private struct StrengthBalanceCard: View {
     @ViewBuilder private func pairView(_ pair: StrengthBalance.PairAssessment) -> some View {
         VStack(alignment: .leading, spacing: 9) {
             HStack(spacing: 8) {
-                Text(pair.title).font(.subheadline.weight(.semibold)).foregroundStyle(.white)
+                Text(pair.title).font(.subheadline.weight(.semibold)).foregroundStyle(Theme.text)
                 Spacer()
                 if let confidence = pair.confidence { confidenceBadge(confidence) }
             }
@@ -850,11 +852,11 @@ private struct StrengthBalanceCard: View {
             HStack {
                 Text(label).font(.caption).foregroundStyle(Theme.secondaryText)
                 Spacer()
-                Text("\(score)").font(.caption.monospacedDigit().weight(.semibold)).foregroundStyle(.white)
+                Text("\(score)").font(.caption.monospacedDigit().weight(.semibold)).foregroundStyle(Theme.text)
             }
             GeometryReader { geometry in
                 ZStack(alignment: .leading) {
-                    Capsule().fill(Color.white.opacity(0.07))
+                    Capsule().fill(Theme.text.opacity(0.07))
                     Capsule().fill(color)
                         .frame(width: geometry.size.width * min(Double(score) / Double(maximum), 1))
                 }
@@ -868,7 +870,7 @@ private struct StrengthBalanceCard: View {
             .font(.caption2.weight(.semibold))
             .foregroundStyle(confidence == .high ? AnyShapeStyle(Theme.accent) : AnyShapeStyle(Theme.secondaryText))
             .padding(.horizontal, 7).padding(.vertical, 3)
-            .background(Color.white.opacity(0.055), in: Capsule())
+            .background(Theme.text.opacity(0.055), in: Capsule())
     }
 
     private func summary(for pair: StrengthBalance.PairAssessment) -> String {
@@ -921,8 +923,9 @@ private struct StrengthBalanceCard: View {
 /// A cool blue-to-violet scale, intentionally unrelated to the green/amber/red recovery language.
 /// Missing evidence stays neutral; these colours represent performance relative to the athlete's
 /// selected experience standard, not fatigue or injury risk.
+@MainActor
 private enum StrengthMuscleScale {
-    static let dim = Color.white.opacity(0.07)
+    static var dim: Color { Theme.text.opacity(0.07) }
     static let developing = Color(red: 0.30, green: 0.48, blue: 0.94)
     static let atLevel = Color(red: 0.20, green: 0.74, blue: 0.90)
     static let ahead = Color(red: 0.68, green: 0.42, blue: 0.96)

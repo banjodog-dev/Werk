@@ -48,6 +48,44 @@ enum BiologicalSex: String, Codable, CaseIterable, Identifiable, Sendable {
     var display: String { rawValue.capitalized }
 }
 
+/// How much continuity the athlete wants when a programme is redesigned. A goal change should not
+/// silently randomise productive lifts, while a redesign prompted by boredom needs an explicit way
+/// to ask for genuinely different movements.
+enum ExerciseRotation: String, Codable, CaseIterable, Identifiable, Sendable {
+    case keepFamiliar, refreshAccessories, maximumVariety
+
+    var id: String { rawValue }
+    var display: String {
+        switch self {
+        case .keepFamiliar: return "Keep familiar"
+        case .refreshAccessories: return "Refresh accessories"
+        case .maximumVariety: return "Maximum variety"
+        }
+    }
+    var definition: String {
+        switch self {
+        case .keepFamiliar:
+            return "Keep successful movements where they still fit the new schedule."
+        case .refreshAccessories:
+            return "Keep the main lifts, but rotate accessory and isolation work."
+        case .maximumVariety:
+            return "Prefer fresh variations throughout while preserving the same movement patterns."
+        }
+    }
+}
+
+/// Why a prescription currently carries its load. `legacyUnknown` is the additive migration
+/// default for rows created before this distinction existed; it is the only state eligible for the
+/// old swap-repair pass. New cold-start estimates must never be mistaken for legacy broken swaps.
+enum PrescriptionLoadSource: String, Codable, Sendable {
+    case legacyUnknown
+    case coldStartEstimate
+    case historySeed
+    case demonstrated
+    case userAdjusted
+    case bodyweight
+}
+
 /// How an exercise's *displayed* load number relates to the total effective resistance the working
 /// muscles actually move. The strength model always computes targets in total/effective load and
 /// converts to the displayed number via this enum as the LAST step — the single guard against the
@@ -221,6 +259,9 @@ struct TrainingInput: Sendable {
     var dislikes: String
     var includeWarmups: Bool = true
     var sex: BiologicalSex = .male   // drives the strength-standards column for cold-start loads
+    var exerciseRotation: ExerciseRotation = .refreshAccessories
+    /// Generation-only context. Persist the preference above, not this snapshot of an old plan.
+    var previousExerciseIDs: Set<String> = []
 }
 
 enum SplitType: String, Codable, CaseIterable, Sendable {

@@ -58,9 +58,4 @@ enum Periodization {
         )
     }
 
-    /// When a new block starts, working loads resume slightly above the *previous* block's
-    /// starting load rather than where the prior block peaked — the "restart at week-2 levels"
-    /// wave. This returns the multiplier applied to the prior block's starting load to seed the
-    /// new block. >1 so the wave trends up over the programme.
-    static func newBlockSeedMultiplier() -> Double { 1.04 }
 }

@@ -77,7 +77,7 @@ enum ProgrammeInsights {
         let totalSlots = totalWeeks * days.count
 
         let resolved = Set(sessions.compactMap { session -> Slot? in
-            guard (session.isComplete || session.isSkipped),
+            guard (session.isSkipped || (session.isComplete && session.countsTowardProgrammeWeek)),
                   (1...totalWeeks).contains(session.week),
                   dayIndices.contains(session.dayIndex) else { return nil }
             return Slot(week: session.week, dayIndex: session.dayIndex)
@@ -280,7 +280,8 @@ enum ProgrammeInsights {
         let dayIndices = Set(days.map(\.dayIndex))
         let resolvedWeeks = Set((1...max(1, programme.totalWeeks)).filter { week in
             let resolvedDays = Set(sessions.compactMap { session -> Int? in
-                guard session.week == week, session.isComplete || session.isSkipped,
+                guard session.week == week,
+                      session.isSkipped || (session.isComplete && session.countsTowardProgrammeWeek),
                       dayIndices.contains(session.dayIndex) else { return nil }
                 return session.dayIndex
             })
@@ -288,7 +289,8 @@ enum ProgrammeInsights {
         })
 
         let currentResolvers = sessions.filter {
-            $0.week == insight.currentWeek && ($0.isComplete || $0.isSkipped)
+            $0.week == insight.currentWeek
+                && ($0.isSkipped || ($0.isComplete && $0.countsTowardProgrammeWeek))
         }
         let skippedDayIndices = Set(currentResolvers.filter(\.isSkipped).map(\.dayIndex))
         let weekPlan: WorkoutService.WeekPlan?

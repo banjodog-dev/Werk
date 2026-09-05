@@ -21,6 +21,50 @@ final class EstimatorTests: XCTestCase {
     }
 }
 
+final class ProgrammeRotationTests: XCTestCase {
+    private let catalog = ExerciseCatalog.shared
+
+    private var input: TrainingInput {
+        TrainingInput(goal: .hypertrophy, experience: .intermediate, daysPerWeek: 5,
+                      sessionMinutes: 60, units: .kg, bodyweight: 80,
+                      equipment: Set(Equipment.allCases), injuries: "", likes: "", dislikes: "")
+    }
+
+    func testRefreshAccessoriesRotatesIsolationButKeepsMainLift() throws {
+        let lateralRaise = try XCTUnwrap(catalog.exercise(id: "db_lateral_raise"))
+        var accessoryInput = input
+        accessoryInput.exerciseRotation = .refreshAccessories
+        accessoryInput.previousExerciseIDs = [lateralRaise.id]
+        let freshAccessory = ProgrammeFactory.rotatedExercise(
+            lateralRaise, role: .isolation, input: accessoryInput, catalog: catalog,
+            usedInDay: [], weeklyUsage: [:])
+        XCTAssertNotEqual(freshAccessory.id, lateralRaise.id)
+        XCTAssertEqual(freshAccessory.primaryMuscle, lateralRaise.primaryMuscle)
+
+        let bench = try XCTUnwrap(catalog.exercise(id: "bb_bench"))
+        var mainLiftInput = input
+        mainLiftInput.exerciseRotation = .refreshAccessories
+        mainLiftInput.previousExerciseIDs = [bench.id]
+        let familiarMainLift = ProgrammeFactory.rotatedExercise(
+            bench, role: .primary, input: mainLiftInput, catalog: catalog,
+            usedInDay: [], weeklyUsage: [:])
+        XCTAssertEqual(familiarMainLift.id, bench.id)
+    }
+
+    func testMaximumVarietyRotatesMainLiftWhenEquivalentExists() throws {
+        let bench = try XCTUnwrap(catalog.exercise(id: "bb_bench"))
+        var variedInput = input
+        variedInput.exerciseRotation = .maximumVariety
+        variedInput.previousExerciseIDs = [bench.id]
+        let replacement = ProgrammeFactory.rotatedExercise(
+            bench, role: .primary, input: variedInput, catalog: catalog,
+            usedInDay: [], weeklyUsage: [:])
+        XCTAssertNotEqual(replacement.id, bench.id)
+        XCTAssertEqual(replacement.primaryMuscle, bench.primaryMuscle)
+        XCTAssertEqual(replacement.pattern, bench.pattern)
+    }
+}
+
 final class StrengthBalanceTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 1_700_000_000)
     private let profile = StrengthBalance.Profile(sex: .male, experience: .intermediate,
@@ -178,7 +222,8 @@ final class ProgressionEngineTests: XCTestCase {
     private func input(load: Double = 100, target: Int = 9, repMin: Int = 8, repMax: Int = 12,
                        actual: Int, rir: Double?, rule: ProgressionRule = .doubleProgression,
                        sets: Int = 4, blockStart: Double = 100, targetRIR: Double = 0,
-                       loadMode: LoadMode = .total) -> ExerciseProgressInput {
+                       loadMode: LoadMode = .total,
+                       newBlockSeed: Double? = nil) -> ExerciseProgressInput {
         let results = (0..<sets).map {
             WorkingSetResult(prescribedReps: target, actualReps: actual, load: load, rir: rir,
                              completed: $0 < sets)
@@ -186,7 +231,8 @@ final class ProgressionEngineTests: XCTestCase {
         return ExerciseProgressInput(repMin: repMin, repMax: repMax, prescribedSets: sets,
                                      currentLoad: load, currentRepTarget: target, loadIncrement: 2.5,
                                      rule: rule, results: results, blockStartLoad: blockStart,
-                                     targetRIR: targetRIR, loadMode: loadMode)
+                                     targetRIR: targetRIR, loadMode: loadMode,
+                                     newBlockSeedLoad: newBlockSeed)
     }
 
     private let normalCompleted = Periodization.position(week: 2, accumulationWeeks: 5)
@@ -256,10 +302,18 @@ final class ProgressionEngineTests: XCTestCase {
 
     func testHitRepsFarBelowTargetRIRRepeatsInsteadOfProgressing() {
         let u = ProgressionEngine.advance(
-            input(target: 9, actual: 9, rir: 0, targetRIR: 3),
+            input(target: 9, actual: 9, rir: 1, targetRIR: 3),
             completedWeek: normalCompleted, nextWeek: normalNext)
         XCTAssertEqual(u.action, .hold)
         XCTAssertEqual(u.newRepTarget, 9)
+    }
+
+    func testHitRepsWithinOneRIROfTargetStillProgresses() {
+        let u = ProgressionEngine.advance(
+            input(target: 9, actual: 9, rir: 2, targetRIR: 3),
+            completedWeek: normalCompleted, nextWeek: normalNext)
+        XCTAssertEqual(u.action, .addReps)
+        XCTAssertEqual(u.newRepTarget, 10)
     }
 
     func testMissingRepsAtZeroRIRUsesReachableBackoffPath() {
@@ -298,12 +352,23 @@ final class ProgressionEngineTests: XCTestCase {
     func testNewBlockWaveRestart() {
         let completed = Periodization.position(week: 6, accumulationWeeks: 5)  // deload, block 1
         let next = Periodization.position(week: 7, accumulationWeeks: 5)       // block 2
-        let u = ProgressionEngine.advance(input(load: 90, target: 8, actual: 8, rir: 2, blockStart: 100),
+        let u = ProgressionEngine.advance(input(load: 90, target: 8, actual: 8, rir: 2,
+                                                blockStart: 100, newBlockSeed: 97.5),
                                           completedWeek: completed, nextWeek: next)
         XCTAssertEqual(u.action, .newBlock)
-        XCTAssertEqual(u.newLoad, 105, accuracy: 0.001)  // round(100 * 1.04, 2.5)
+        XCTAssertEqual(u.newLoad, 97.5, accuracy: 0.001) // history-derived Week-2/capped seed
         XCTAssertEqual(u.newSets, 4)                     // full volume restored
         XCTAssertEqual(u.newRepTarget, 8)
+    }
+
+    func testNewBlockWithoutHistoryRepeatsPriorOpeningLoad() {
+        let completed = Periodization.position(week: 6, accumulationWeeks: 5)
+        let next = Periodization.position(week: 7, accumulationWeeks: 5)
+        let u = ProgressionEngine.advance(
+            input(load: 90, target: 8, actual: 8, rir: 2, blockStart: 100),
+            completedWeek: completed, nextWeek: next)
+        XCTAssertEqual(u.action, .newBlock)
+        XCTAssertEqual(u.newLoad, 100, accuracy: 0.001)
     }
 
     func testRepsOnlyNeverAddsLoad() {
@@ -417,21 +482,25 @@ final class PersonalRecordTests: XCTestCase {
         return log
     }
 
-    func testFirstWeightedPullUpIsLoadPBEvenBelowBodyweightE1RM() {
+    func testFirstWeightedPullUpIsLoadMilestoneButNotStrengthPR() {
         let baseline = Estimators.e1RM(load: 80, reps: 11, rir: 1)
         let weighted = set(id: "pullup", load: 2.5, reps: 8, rir: 0, mode: .added)
         XCTAssertLessThan(weighted.e1RM, baseline, "reproduces the high-rep-BW vs low-rep-weighted case")
-        XCTAssertTrue(WorkoutService.isPersonalRecord(
-            weighted, among: [weighted], bestHistoricalE1RM: baseline, bestHistoricalLoad: 0),
-            "a never-before-used external load is a load PB even when it is not an e1RM PB")
+        let status = WorkoutService.recordStatus(
+            weighted, among: [weighted], bestHistoricalE1RM: baseline, bestHistoricalLoad: 0)
+        XCTAssertFalse(status.isStrengthPR)
+        XCTAssertTrue(status.isLoadMilestone,
+                      "a never-before-used external load is retained as a distinct milestone")
     }
 
-    func testPendlayRowHeavierLoadIsPBEvenAfterRepReset() {
+    func testPendlayRowHeavierLoadAfterRepResetIsOnlyLoadMilestone() {
         let baseline = Estimators.e1RM(load: 65, reps: 8, rir: 0)
         let heavier = set(id: "pendlay_row", load: 67.5, reps: 6, rir: 0, mode: .total)
         XCTAssertLessThan(heavier.e1RM, baseline, "reproduces the load-up/reps-down double progression step")
-        XCTAssertTrue(WorkoutService.isPersonalRecord(
-            heavier, among: [heavier], bestHistoricalE1RM: baseline, bestHistoricalLoad: 65))
+        let status = WorkoutService.recordStatus(
+            heavier, among: [heavier], bestHistoricalE1RM: baseline, bestHistoricalLoad: 65)
+        XCTAssertFalse(status.isStrengthPR)
+        XCTAssertTrue(status.isLoadMilestone)
     }
 
     /// Exact reported OHP case. RIR-adjusted capacity math makes 40 × 8 @ RIR 4 fractionally exceed
@@ -480,9 +549,9 @@ final class PersonalRecordTests: XCTestCase {
             bestHistoricalLoad: 6, historicalRecordSets: [record]))
     }
 
-    func testLaterImprovementAtNewLoadEarnsAnotherPBBadgeWithoutErasingFirst() {
+    func testLaterImprovementAtNewLoadEarnsAnotherLoadMilestoneWithoutStrengthPR() {
         // Exact reported case: the historical 90 × 11 @ RIR 1 remains the e1RM record, while 92.5
-        // is a new external-load PB. Set 1 earns the load milestone; an identical set 2 does not;
+        // is a new external-load milestone. Set 1 earns it; an identical set 2 does not;
         // set 3's 10 reps improve performance at that new load and earn another milestone badge.
         let historicalE1RM = Estimators.e1RM(load: 90, reps: 11, rir: 1)
         let first = set(id: "romanian_deadlift", load: 92.5, reps: 8, rir: 0,
@@ -493,17 +562,20 @@ final class PersonalRecordTests: XCTestCase {
                         mode: .total, index: 2)
 
         XCTAssertGreaterThan(historicalE1RM, third.e1RM,
-                             "this is a load PB, not a new all-time estimated-1RM PB")
-        XCTAssertTrue(WorkoutService.isPersonalRecord(
-            first, among: [first], bestHistoricalE1RM: historicalE1RM, bestHistoricalLoad: 90))
+                             "this is a load milestone, not a new all-time estimated-1RM PR")
+        let initial = WorkoutService.recordStatus(
+            first, among: [first], bestHistoricalE1RM: historicalE1RM, bestHistoricalLoad: 90)
+        XCTAssertFalse(initial.isStrengthPR)
+        XCTAssertTrue(initial.isLoadMilestone)
 
         let completed = [first, second, third]
-        XCTAssertTrue(WorkoutService.isPersonalRecord(
-            first, among: completed, bestHistoricalE1RM: historicalE1RM, bestHistoricalLoad: 90))
-        XCTAssertFalse(WorkoutService.isPersonalRecord(
-            second, among: completed, bestHistoricalE1RM: historicalE1RM, bestHistoricalLoad: 90))
-        XCTAssertTrue(WorkoutService.isPersonalRecord(
-            third, among: completed, bestHistoricalE1RM: historicalE1RM, bestHistoricalLoad: 90))
+        let statuses = completed.map {
+            WorkoutService.recordStatus($0, among: completed,
+                                        bestHistoricalE1RM: historicalE1RM,
+                                        bestHistoricalLoad: 90)
+        }
+        XCTAssertEqual(statuses.map(\.isStrengthPR), [false, false, false])
+        XCTAssertEqual(statuses.map(\.isLoadMilestone), [true, false, true])
     }
 
     func testSequentialStrengthPBsEachKeepTheirBadge() {
@@ -532,12 +604,12 @@ final class PersonalRecordTests: XCTestCase {
         let baseline = Estimators.e1RM(load: 80, reps: 11, rir: 1)
 
         let loadTarget = try XCTUnwrap(
-            WorkoutService.nextLoadPersonalBest(bestHistoricalLoad: 0, prescription: p))
+            WorkoutService.nextLoadMilestone(bestHistoricalLoad: 0, prescription: p))
         XCTAssertEqual(loadTarget, 2.5, accuracy: 0.001)
         let strengthTarget = try XCTUnwrap(
             WorkoutService.loadToBeat(e1RM: baseline, reps: 8, prescription: p, bodyweight: 80))
         XCTAssertGreaterThan(strengthTarget, 2.5,
-                             "the two targets should explain why today's +2.5 is a load PB, not an e1RM PB")
+                             "the two targets should explain why today's +2.5 is a load milestone, not an e1RM PR")
     }
 
     func testToBeatTargetStrictlyBeatsInsteadOfRoundingToATie() throws {
@@ -554,7 +626,7 @@ final class PersonalRecordTests: XCTestCase {
     func testAssistedLoadPBUsesLessAssistance() throws {
         let p = prescription(mode: .assisted)
         let target = try XCTUnwrap(
-            WorkoutService.nextLoadPersonalBest(bestHistoricalLoad: 20, prescription: p))
+            WorkoutService.nextLoadMilestone(bestHistoricalLoad: 20, prescription: p))
         XCTAssertEqual(target, 17.5, accuracy: 0.001)
         XCTAssertTrue(WorkoutService.isHarderLoad(17.5, than: 20, mode: .assisted))
     }
@@ -583,7 +655,7 @@ final class RestActivityStateTests: XCTestCase {
 }
 
 /// End-to-end: a lifter who crushes every working set should climb within each block, deload at
-/// weeks 6 & 12, and start block 2 above block 1 — a net-upward wave.
+/// weeks 6 & 12, and restart a new block from the prior block's demonstrated Week-2 load.
 final class WaveSimulationTests: XCTestCase {
     func testTwelveWeekWaveTrendsUpward() {
         let accumulation = 5
@@ -604,10 +676,14 @@ final class WaveSimulationTests: XCTestCase {
             let results = (0..<sets).map { _ in
                 WorkingSetResult(prescribedReps: target, actualReps: repMax, load: load, rir: 1, completed: true)
             }
+            let blockStartWeek = (completed.blockNumber - 1) * (accumulation + 1) + 1
+            let reference = next.blockNumber > completed.blockNumber
+                ? loadByWeek[blockStartWeek + 1] : nil
             let input = ExerciseProgressInput(repMin: repMin, repMax: repMax, prescribedSets: 4,
                                               currentLoad: load, currentRepTarget: target,
                                               loadIncrement: increment, rule: .doubleProgression,
-                                              results: results, blockStartLoad: blockStart)
+                                              results: results, blockStartLoad: blockStart,
+                                              newBlockSeedLoad: reference)
             let u = ProgressionEngine.advance(input, completedWeek: completed, nextWeek: next)
             load = u.newLoad
             target = u.newRepTarget
@@ -620,8 +696,8 @@ final class WaveSimulationTests: XCTestCase {
         // Deloads are lighter than the build peak that precedes them.
         XCTAssertLessThan(loadByWeek[6]!, loadByWeek[5]!)
         XCTAssertLessThan(loadByWeek[12]!, loadByWeek[11]!)
-        // Block 2 opens above block 1's opening load (the upward wave).
-        XCTAssertGreaterThan(loadByWeek[7]!, loadByWeek[1]!)
+        // Block 2 opens at Block 1's demonstrated Week-2 load, not an unconditional percentage bump.
+        XCTAssertEqual(loadByWeek[7]!, loadByWeek[2]!, accuracy: 0.001)
         // Volume is halved on deload weeks and restored for the new block.
         XCTAssertEqual(setsByWeek[6], 2)
         XCTAssertEqual(setsByWeek[7], 4)
@@ -1016,6 +1092,17 @@ final class CustomExerciseAttributionTests: XCTestCase {
         XCTAssertEqual(def.metric, .duration)
         XCTAssertEqual(def.loadMode, .total)
         XCTAssertGreaterThan(def.loadIncrementKg, 0, "a carry's weight must be loggable")
+    }
+
+    func testEZBarIsOneTotalWeightNotPerHand() throws {
+        let skullcrusher = try XCTUnwrap(ExerciseCatalog.shared.exercise(id: "skullcrusher"))
+        XCTAssertEqual(skullcrusher.equipment.first, .barbell)
+        XCTAssertEqual(skullcrusher.unitCount, 1,
+                       "a primary EZ/barbell implement is one weight even when dumbbells are an alternative")
+
+        let custom = recommender.fallbackClassification(name: "EZ-bar curl variation", input: input).draft
+        XCTAssertEqual(custom.equipment.first, .barbell)
+        XCTAssertEqual(custom.unitCount, 1, "a typed EZ-bar movement must never be logged per hand")
     }
 
     /// An unrecognisable name must NOT be silently attributed. The old code called it chest, and

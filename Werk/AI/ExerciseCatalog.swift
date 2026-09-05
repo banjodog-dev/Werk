@@ -76,10 +76,12 @@ struct ExerciseDef: Codable, Identifiable, Hashable, Sendable {
     }
 
     /// How many implements share the entered weight. A two-dumbbell movement is logged per-hand, so
-    /// the real (combined) external load is `displayed × 2`. Unilateral work (one-arm row, split
-    /// squat) uses a single implement and is logged as that one weight, so the count is 1. A JSON
-    /// `unitCount` overrides this for single-implement bilateral holds (goblet squat, KB swing).
-    var unitCount: Int { declaredUnitCount ?? ((equipment.contains(.dumbbell) && !unilateral) ? 2 : 1) }
+    /// the real (combined) external load is `displayed × 2`. Only the first-listed (primary)
+    /// implement controls this: an EZ/barbell movement that merely offers dumbbells as an alternative
+    /// is still one bar and must show one total weight. Unilateral work (one-arm row, split squat)
+    /// uses a single implement and is logged as that one weight. A JSON `unitCount` overrides this
+    /// for single-implement bilateral holds (goblet squat, KB swing).
+    var unitCount: Int { declaredUnitCount ?? ((equipment.first == .dumbbell && !unilateral) ? 2 : 1) }
 
     init(id: String, name: String, primaryMuscle: Muscle, secondaryMuscles: [Muscle],
          equipment: [Equipment], pattern: MovementPattern, unilateral: Bool, loadIncrementKg: Double,

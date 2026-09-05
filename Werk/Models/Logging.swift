@@ -16,6 +16,10 @@ final class WorkoutSession {
     var isSkipped: Bool = false      // advanced past without training
     var isTravel: Bool = false       // a limited-gym maintenance session: logged for credit, but
                                      // never progresses lifts and is ignored by the re-entry clock
+    /// Whether this completed session closes its (week, day) programme slot. Normal sessions and
+    /// skips do; a travel workout explicitly logged as maintenance does not. Additive/default true
+    /// preserves the scheduling semantics of existing stores.
+    var countsTowardProgrammeWeek: Bool = true
     var isReentry: Bool = false      // first session back after a layoff — loads reduced
     var reentryGapDays: Int = 0      // days off that triggered the re-entry (for display)
     var reentryPercent: Int = 0      // how much lighter the re-entry is (for display)
@@ -110,11 +114,14 @@ final class SetLog {
     /// load or make the post-session coach treat the adaptation as a failed prescription.
     /// Additive default-valued field, so existing stores migrate without a data rewrite.
     var excludesProgrammeProgression: Bool = false
-    /// Stamped when the set is ticked (and re-checked if its load/reps/RIR are edited afterwards)
-    /// when it establishes either the best demonstrated load × reps or the hardest external load on record for the
-    /// exercise (see `WorkoutService.isPersonalRecord`); cleared on untick.
+    /// Stamped when the set establishes the best demonstrated load × reps for the exercise. A
+    /// heaviest-ever external load is tracked separately below so a high-RIR early-block set is not
+    /// presented as a strength PR.
     /// Additive default-valued field, so it's a safe lightweight SwiftData/CloudKit migration.
     var isPR: Bool = false
+    /// A heaviest-ever external load, distinct from a strength PR. Additive/default false keeps the
+    /// model migration lightweight; the chronological repair pass backfills historical milestones.
+    var isLoadMilestone: Bool = false
     /// Per-exercise "how did it go" note, held on the exercise's canonical row (see
     /// `WorkoutSession.exerciseNote`). Fed to the post-session coach reflection. Additive
     /// default-valued field — a safe lightweight SwiftData/CloudKit migration.

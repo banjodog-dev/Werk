@@ -20,6 +20,7 @@ struct TodayView: View {
     @State private var completion: CompletionResult?
     @State private var weekCarryover: WorkoutService.WeekCarryover?
     @State private var showWeekCarryover = false
+    @State private var showTravelCompletionChoice = false
     @AppStorage("werk.week-carryover-dismissed") private var dismissedWeekCarryoverID = ""
 
     private var plan: WorkoutService.WeekPlan? { WorkoutService.weekPlan(for: programme, context: context) }
@@ -92,18 +93,11 @@ struct TodayView: View {
                             selectedDayIndex = idx
                             reloadToken += 1
                         }, onComplete: {
-                            let finished = session
-                            RestActivityController.end()   // workout over — tear down the Live Activity
-                            let result = WorkoutService.complete(finished, programme: programme, context: context)
-                            Task { await HealthKitManager.shared.save(session: finished) }
-                            // Build the review seed BEFORE clearing the session (complete() keeps the
-                            // logs, so notes stay readable here). Needs the summary for the progress
-                            // bookend, so it's built only when there's a result to show.
-                            let reflection = result.map { makeReflectionContext(for: finished, summary: $0) }
-                            self.session = nil
-                            self.selectedDayIndex = nil       // snap back to the new recommendation
-                            if let result { completion = CompletionResult(summary: result, reflection: reflection) }
-                            reloadToken += 1
+                            if session.isTravel {
+                                showTravelCompletionChoice = true
+                            } else {
+                                finish(session)
+                            }
                         }, onTravel: { focus, equipment, minutes in
                             let idx = selectedDayIndex ?? plan.recommendedDayIndex
                             let slots = WorkoutService.travelSlots(for: programme, dayIndex: idx, focus: focus)
@@ -202,6 +196,21 @@ struct TodayView: View {
                      : "A new Monday has arrived with \(count) Week \(carryover.week) \(count == 1 ? "workout" : "workouts") left (\(names)). Continue the training week, or explicitly skip the remainder—nothing will be skipped automatically.")
             }
         }
+        .confirmationDialog("How should this travel workout count?",
+                            isPresented: $showTravelCompletionChoice,
+                            titleVisibility: .visible) {
+            if let session, session.isTravel {
+                Button("Count as Week \(session.week) workout") {
+                    finish(session, travelDisposition: .programmeSlot)
+                }
+                Button("Log as maintenance — keep Week \(session.week) open") {
+                    finish(session, travelDisposition: .maintenanceOnly)
+                }
+                Button("Keep training", role: .cancel) {}
+            }
+        } message: {
+            Text("Both choices save this workout to History, Health and your streak. Maintenance leaves the programmed workout available and does not advance the training week.")
+        }
         .sheet(item: $completion) {
             SessionSummaryView(summary: $0.summary, reflection: $0.reflection, programme: programme)
         }
@@ -214,6 +223,21 @@ struct TodayView: View {
             RestActivityController.end()   // skip/cancel ends the workout — clear its Live Activity (no-op if none)
             session = nil; selectedDayIndex = nil; reloadToken += 1
         }
+    }
+
+    private func finish(_ finished: WorkoutSession,
+                        travelDisposition: WorkoutService.TravelCompletionDisposition = .programmeSlot) {
+        RestActivityController.end()
+        let result = WorkoutService.complete(finished, programme: programme, context: context,
+                                             travelDisposition: travelDisposition)
+        Task { await HealthKitManager.shared.save(session: finished) }
+        // Build the review seed before clearing the session; completion retains its log rows.
+        let reflection = result.map { makeReflectionContext(for: finished, summary: $0) }
+        session = nil
+        selectedDayIndex = nil
+        showTravelCompletionChoice = false
+        if let result { completion = CompletionResult(summary: result, reflection: reflection) }
+        reloadToken += 1
     }
 
     private func resolveSession() {
@@ -305,12 +329,6 @@ private struct SessionScroll: View {
     /// Per-exercise "last time" sets + best-ever e1RM, loaded ONCE per session (see `.task` below)
     /// and handed to each card — never fetched inside card/row bodies, which would wreck scrolling.
     @State private var history: [String: WorkoutService.ExerciseHistory] = [:]
-    // Pre-start AI "what's on deck" line, owned by the parent so it fetches once per session AFTER
-    // history loads (so the grounding can cite last loads / PRs) and survives tab-switch task restarts.
-    @State private var onDeckLine: String?
-    @State private var onDeckLoading = false
-    @State private var onDeckFetchedFor: PersistentIdentifier?
-
     /// What the lifter moves to after this rest, formatted for the lock-screen Live Activity
     /// ("82.5 kg × 8", prefixed with the exercise name when the rest crosses into a new movement).
     /// Called at rest-start, when the just-ticked set is already marked complete — so the first
@@ -379,92 +397,6 @@ private struct SessionScroll: View {
     private var pos: BlockPosition { Periodization.position(week: session.week, accumulationWeeks: programme.accumulationWeeks) }
     private var orders: [Int] { Array(Set(session.sortedLogs.map(\.order))).sorted() }
 
-    /// Athlete bodyweight in the programme's stored unit (matches the loads/e1RM math).
-    private var previewBodyweight: Double { profiles.first?.bodyweight ?? 80 }
-
-    /// The exercise actually performed in a slot — a this-session swap rewrites the logs but leaves the
-    /// prescription on the old movement, so history/target keys must follow the log (as the live path does).
-    private func performedExerciseID(order: Int) -> String {
-        session.sortedLogs.first { $0.order == order && !$0.isWarmup }?.exerciseID
-            ?? prescriptionsByOrder[order]?.exerciseID ?? ""
-    }
-
-    /// Rules-based pre-workout preview: block phase, what's moving up, a PR in reach, and the session's
-    /// shape (sets / volume / time / muscles). Computed from data already in memory; pre-start only.
-    private var preview: SessionPreview {
-        let ps = orders.compactMap { prescriptionsByOrder[$0] }.filter { !$0.oneOff }
-        let bw = previewBodyweight
-        var movingUp: [String] = []
-        var totalSets = 0
-        var volume = 0.0
-        var muscles: [Muscle] = []
-        var bestPR: (name: String, text: String, gap: Double)?
-        for p in ps {
-            totalSets += p.sets
-            // Effective load uses the COMBINED implement load (per-hand × unitCount), matching
-            // SetLog.effectiveLoad / e1RM — otherwise two-dumbbell lifts read half-scale, halving the
-            // volume stat and pushing the PR gate permanently out of reach.
-            let combined = p.currentLoad * Double(max(1, p.unitCount))
-            if p.metric == .reps {
-                let mid = Double(p.repMin + p.repMax) / 2
-                let eff = p.loadMode.effectiveLoad(displayed: combined, bodyweight: bw, factor: p.bodyweightFactor)
-                volume += Double(p.sets) * mid * eff
-            }
-            if !muscles.contains(p.primaryMuscle) { muscles.append(p.primaryMuscle) }
-            // Keyed by the PERFORMED exercise id (a this-session swap rewrites the logs, not the
-            // prescription) so the stats match the cards.
-            let h = history[performedExerciseID(order: p.order)]
-            let previousLoads = h?.lastSets.map(\.load) ?? []
-            let lastTop = p.loadMode == .assisted ? previousLoads.min() : previousLoads.max()
-            if let lastTop {
-                let lastReps = h?.lastSets.map(\.reps).max() ?? 0
-                let harder = WorkoutService.isHarderLoad(p.currentLoad, than: lastTop, mode: p.loadMode)
-                let sameLoadMoreReps = abs(p.currentLoad - lastTop) < 0.01 && p.currentRepTarget > lastReps
-                if harder || sameLoadMoreReps { movingUp.append(p.exerciseName) }   // same rule as the card arrow
-            }
-            if let loadBest = h?.bestLoad, p.metric == .reps,
-               WorkoutService.isHarderLoad(p.currentLoad, than: loadBest, mode: p.loadMode) {
-                let text = "\(Format.load(p.currentLoad, units: programme.units, display: displayUnits, increment: p.loadIncrement, mode: p.loadMode)) × \(p.currentRepTarget) · load PB"
-                if bestPR == nil || bestPR!.gap < 2 { bestPR = (p.exerciseName, text, 2) }
-            } else if let best = h?.bestE1RM, best > 0, p.metric == .reps {
-                let eff = p.loadMode.effectiveLoad(displayed: combined, bodyweight: bw, factor: p.bodyweightFactor)
-                let gap = Estimators.e1RM(load: eff, reps: p.currentRepTarget, rir: 0) / best
-                if gap >= 0.98,
-                   let toBeat = WorkoutService.loadToBeat(e1RM: best, reps: p.currentRepTarget, prescription: p, bodyweight: bw) {
-                    let text = "\(Format.load(toBeat, units: programme.units, display: displayUnits, increment: p.loadIncrement, mode: p.loadMode)) × \(p.currentRepTarget)"
-                    if bestPR == nil || gap > bestPR!.gap { bestPR = (p.exerciseName, text, gap) }
-                }
-            }
-        }
-        let rir = Format.rir(Periodization.targetRIR(at: pos))
-        let phase = pos.isDeload
-            ? "Deload week — lighter loads, bank some recovery"
-            : "Build week \(pos.accumulationWeek ?? 1) of \(pos.accumulationWeeksInBlock) · target \(rir)"
-        let volDisp = UnitConvert(stored: programme.units, display: displayUnits).toDisplay(volume)
-        let volText = volDisp >= 1000 ? String(format: "%.1fk", volDisp / 1000) : String(format: "%.0f", volDisp)
-        let estMin = ps.reduce(0) { $0 + $1.sets * ($1.restSeconds + 40) } / 60
-        return SessionPreview(phaseLine: phase, isDeload: pos.isDeload, movingUp: movingUp,
-                              prInReach: bestPR.map { "\($0.name): \($0.text)" },
-                              totalSets: totalSets, volumeText: volText,
-                              volumeUnit: displayUnits.display.lowercased(),
-                              estMinutes: max(1, estMin), muscles: muscles.map(\.display))
-    }
-
-    /// Compact grounding for the AI "what's on deck" line — today's day, phase, and each lift's
-    /// last→today. Kept small so the call is cheap.
-    private var previewGrounding: String {
-        let p = preview
-        var lines = ["TODAY: \(session.dayName). \(p.phaseLine)."]
-        for pr in orders.compactMap({ prescriptionsByOrder[$0] }).filter({ !$0.oneOff }).prefix(8) {
-            let target = Format.load(pr.currentLoad, units: programme.units, display: displayUnits,
-                                     increment: pr.loadIncrement, mode: pr.loadMode)
-            let last = history[performedExerciseID(order: pr.order)]?.lastSets.map(\.load).max()
-                .map { "last \(Format.load($0, units: programme.units, display: displayUnits, increment: pr.loadIncrement, mode: pr.loadMode))" } ?? "no history"
-            lines.append("- \(pr.exerciseName): today \(target) × \(pr.currentRepTarget), \(last)")
-        }
-        if let pr = p.prInReach { lines.append("PR in reach — \(pr).") }
-        return lines.joined(separator: "\n")
-    }
     /// Working sets (warm-ups excluded) the lifter hasn't ticked — drives the "finish anyway?" warning.
     private var unfinishedWorkingSets: Int {
         session.sortedLogs.filter { !$0.isWarmup && !$0.completed }.count
@@ -491,7 +423,7 @@ private struct SessionScroll: View {
                     .padding(.top, 8)
 
                 if session.isTravel {
-                    Label("Travel session — logged for credit, but it won't change your loads. Your programme resumes where it left off.",
+                    Label("Travel session — it won't change your loads. When you finish, choose whether it counts for this programme week or stays maintenance-only.",
                           systemImage: "airplane")
                         .font(.caption).foregroundStyle(Theme.rir)
                         .padding(.horizontal, 4)
@@ -502,11 +434,6 @@ private struct SessionScroll: View {
                           systemImage: "scalemass")
                         .font(.caption).foregroundStyle(Theme.accent)
                         .padding(.horizontal, 4)
-                }
-
-                // Pre-start: an enticing commentary + stat preview above the (tick-mark-free) cards.
-                if session.startedAt == nil {
-                    SessionPreviewCard(preview: preview, aiLine: onDeckLine, aiLoading: onDeckLoading)
                 }
 
                 ForEach(orders, id: \.self) { order in
@@ -580,7 +507,7 @@ private struct SessionScroll: View {
                     Label("Add exercise", systemImage: "plus")
                         .font(.subheadline.weight(.medium))
                         .frame(maxWidth: .infinity).padding(.vertical, 13)
-                        .foregroundStyle(Theme.accentGradient)
+                        .foregroundStyle(Theme.accent)
                         .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.cardStroke))
                 }
 
@@ -590,7 +517,7 @@ private struct SessionScroll: View {
                     Button { showCompleteConfirm = true } label: {
                         Text("Complete session").font(.headline)
                             .frame(maxWidth: .infinity).padding(.vertical, 15)
-                            .background(Theme.accentGradient, in: RoundedRectangle(cornerRadius: 14))
+                            .background(Theme.accent, in: RoundedRectangle(cornerRadius: 14))
                             .foregroundStyle(Theme.background)
                     }
                     .disabled(!WorkoutService.canComplete(session))
@@ -673,22 +600,7 @@ private struct SessionScroll: View {
             // History arrives asynchronously. Re-stamp now so a badge cached by an older formula is
             // repaired on reopen, even before the athlete ticks or edits another set.
             WorkoutService.restampPersonalRecords(in: session, histories: history)
-            // Pre-start "what's on deck" hype line. Generated ONCE for the upcoming session and cached
-            // on the session (session.onDeckPreview), so reopening the app re-presents the saved line
-            // instead of paying for a fresh Sonnet call each launch. The in-lifetime fetchedFor guard
-            // still stops a tab switch from re-issuing while the first call is in flight.
-            if session.startedAt == nil {
-                if !session.onDeckPreview.isEmpty {
-                    onDeckLine = session.onDeckPreview                 // saved on an earlier open — reuse verbatim
-                } else if onDeckFetchedFor != session.persistentModelID {
-                    onDeckFetchedFor = session.persistentModelID
-                    onDeckLoading = true
-                    let line = await SessionPreviewCoach.onDeck(grounding: previewGrounding)
-                    onDeckLoading = false
-                    onDeckLine = line
-                    if let line { session.onDeckPreview = line; try? context.save() }   // persist for future opens
-                }
-            }
+
         }
         #if DEBUG
         .onAppear {
@@ -734,12 +646,12 @@ private struct SessionScroll: View {
         let barShowing = (timer.isActive || continuationCue != nil)
         if !keyboardUp {
             Button { showCoach = true } label: {
-                Image(systemName: "sparkles")
+                Image(systemName: "bubble.left")
                     .font(.title3.weight(.semibold))
                     .foregroundStyle(Theme.background)
                     .frame(width: 52, height: 52)
-                    .background(Theme.accentGradient, in: Circle())
-                    .shadow(color: .black.opacity(0.35), radius: 8, y: 3)
+                    .background(Theme.accent, in: Circle())
+                    .shadow(color: Theme.text.opacity(0.10), radius: 6, y: 2)
             }
             .buttonStyle(.plain)
             .padding(.trailing, 20)
@@ -756,22 +668,10 @@ private struct SessionScroll: View {
                     .font(.subheadline.weight(.bold))
                     .foregroundStyle(Theme.background)
                     .frame(width: 30, height: 30)
-                    .background(Theme.accentGradient, in: RoundedRectangle(cornerRadius: 8))
+                    .background(Theme.accent, in: RoundedRectangle(cornerRadius: 8))
                 Text(session.isTravel ? "Travel session" : "Week \(session.week) · Block \(session.blockNumber)")
-                    .font(.title3.weight(.semibold)).foregroundStyle(.white)
+                    .font(.subheadline.weight(.medium)).foregroundStyle(Theme.secondaryText)
                 Spacer()
-                if session.isTravel {
-                    Text("TRAVEL").font(.caption2.bold()).foregroundStyle(Theme.rir)
-                        .padding(.horizontal, 8).padding(.vertical, 3)
-                        .background(Theme.rir.opacity(0.15), in: Capsule())
-                } else if programme.designSource != .unknown {
-                    let isAI = programme.designSource == .ai
-                    Text(programme.designSource.badge)
-                        .font(.caption2.bold())
-                        .foregroundStyle(isAI ? Theme.accent : Theme.secondaryText)
-                        .padding(.horizontal, 8).padding(.vertical, 3)
-                        .background((isAI ? Theme.accent : Theme.secondaryText).opacity(0.15), in: Capsule())
-                }
                 if pos.isDeload {
                     Text("DELOAD").font(.caption.bold()).foregroundStyle(.orange)
                         .padding(.horizontal, 8).padding(.vertical, 3)
@@ -782,11 +682,7 @@ private struct SessionScroll: View {
                 // Tap the day to expand the week and pick a different workout to start.
                 Button { withAnimation(.easeInOut(duration: 0.2)) { daysExpanded.toggle() } } label: {
                     HStack(alignment: .firstTextBaseline) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(session.dayName).font(.title3.weight(.semibold)).foregroundStyle(.white)
-                            Text(session.isTravel ? "Maintenance · limited gym" : "target \(Format.rir(Periodization.targetRIR(at: pos)))")
-                                .font(.caption).foregroundStyle(Theme.secondaryText)
-                        }
+                        Text(session.dayName).font(.title3.weight(.semibold)).foregroundStyle(Theme.text)
                         Spacer()
                         Image(systemName: daysExpanded ? "chevron.up" : "chevron.down")
                             .font(.subheadline).foregroundStyle(Theme.secondaryText)
@@ -807,19 +703,17 @@ private struct SessionScroll: View {
                     .padding(.top, 4)
                 }
             } else {
-                Text(session.isTravel ? "\(session.dayName) · maintenance"
-                                      : "\(session.dayName) · target \(Format.rir(Periodization.targetRIR(at: pos)))")
-                    .font(.subheadline).foregroundStyle(Theme.secondaryText)
+                Text(session.dayName)
+                    .font(.title3.weight(.semibold)).foregroundStyle(Theme.text)
             }
             if session.isReentry {
                 Label("Back after \(session.reentryGapDays) days off — starting ~\(session.reentryPercent)% lighter.",
                       systemImage: "arrow.uturn.backward.circle")
                     .font(.caption).foregroundStyle(Theme.rir)
             }
-            Rectangle().fill(Theme.cardStroke).frame(height: 1).padding(.vertical, 2)
             WorkoutTimerRow(session: session) { WorkoutService.start(session, context: context) }
         }
-        .padding(18)
+        .padding(16)
         .werkCard()
     }
 
@@ -834,10 +728,10 @@ private struct SessionScroll: View {
         } label: {
             HStack(spacing: 12) {
                 Image(systemName: isSelected ? "largecircle.fill.circle" : "circle")
-                    .font(.body).foregroundStyle(isSelected ? AnyShapeStyle(Theme.accentGradient) : AnyShapeStyle(Theme.secondaryText))
+                    .font(.body).foregroundStyle(isSelected ? AnyShapeStyle(Theme.accent) : AnyShapeStyle(Theme.secondaryText))
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 5) {
-                        Text(day.name).font(.subheadline.weight(.medium)).foregroundStyle(.white)
+                        Text(day.name).font(.subheadline.weight(.medium)).foregroundStyle(Theme.text)
                         if day.resolvedThisWeek {
                             Image(systemName: day.resolvedByTravel ? "airplane.circle.fill" : "checkmark.circle.fill")
                                 .font(.caption2)
@@ -864,9 +758,9 @@ private struct SessionScroll: View {
             HStack(spacing: 12) {
                 Image(systemName: session.isTravel ? "airplane.circle.fill" : "airplane.circle")
                     .font(.body)
-                    .foregroundStyle(session.isTravel ? AnyShapeStyle(Theme.accentGradient) : AnyShapeStyle(Theme.rir))
+                    .foregroundStyle(session.isTravel ? AnyShapeStyle(Theme.accent) : AnyShapeStyle(Theme.rir))
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Travel / limited gym").font(.subheadline.weight(.medium)).foregroundStyle(.white)
+                    Text("Travel / limited gym").font(.subheadline.weight(.medium)).foregroundStyle(Theme.text)
                     Text("Maintenance session — won't change your loads")
                         .font(.caption2).foregroundStyle(Theme.secondaryText)
                 }
@@ -913,14 +807,14 @@ private struct WorkoutTimerRow: View {
                     Label("Workout time", systemImage: "stopwatch").font(.subheadline).foregroundStyle(Theme.secondaryText)
                     Spacer()
                     Text(Format.duration(elapsed)).font(.title3.monospacedDigit().weight(.semibold))
-                        .foregroundStyle(.white).contentTransition(.numericText())
+                        .foregroundStyle(Theme.text).contentTransition(.numericText())
                 }
             }
         } else {
             Button(action: onStart) {
                 Label("Start workout", systemImage: "play.fill")
                     .font(.headline).frame(maxWidth: .infinity).padding(.vertical, 10)
-                    .background(Theme.accentGradient, in: RoundedRectangle(cornerRadius: 11))
+                    .background(Theme.accent, in: RoundedRectangle(cornerRadius: 11))
                     .foregroundStyle(Theme.background)
             }
         }
@@ -1006,7 +900,9 @@ private struct ExerciseCard: View {
         } else {
             reps = Format.reps(min: prescription.repMin, max: prescription.repMax)
         }
-        return "\(sets)×\(reps)\(side) · \(displayedSpecialSet.display) · \(rest)"
+        let technique = displayedSpecialSet == .none ? nil : displayedSpecialSet.display
+        let prescriptionText = isActive ? "\(sets)×\(reps)\(side)" : nil
+        return [prescriptionText, technique, rest].compactMap { $0 }.joined(separator: " · ")
     }
 
     /// One-line recap of the previous performance, e.g. "Last: 80 kg × 8, 8, 8 · RIR 2 · 3 days ago".
@@ -1049,7 +945,7 @@ private struct ExerciseCard: View {
         Menu {
             // Informational, so it leads the menu — but only when a demo clip actually ships for this
             // movement (catalog lifts with imported media; never custom "type your own" exercises).
-            if ExerciseMedia.hasClip(prescription.exerciseID) {
+            if ExerciseMedia.hasClip(performedExerciseID) {
                 Button { showHowTo = true } label: {
                     Label("How to perform", systemImage: "play.circle")
                 }
@@ -1104,10 +1000,10 @@ private struct ExerciseCard: View {
             // Centre-aligned (not baseline): a caption-sized icon on a 24pt serif baseline sat
             // visually low — centring puts the chevron at the title's optical middle.
             HStack(alignment: .center, spacing: 7) {
-                Text(displayName).font(.serif(24, .regular)).foregroundStyle(.white)
+                Text(displayName).font(.display(20, .semibold)).foregroundStyle(Theme.text)
                     .multilineTextAlignment(.leading)
                 Image(systemName: "chevron.right")
-                    .font(.subheadline.weight(.semibold)).foregroundStyle(Theme.accentGradient)
+                    .font(.subheadline.weight(.semibold)).foregroundStyle(Theme.accent)
             }
             .contentShape(Rectangle())
         }
@@ -1115,7 +1011,7 @@ private struct ExerciseCard: View {
         .sheet(isPresented: $showNotes) {
             ExerciseNotesSheet(exerciseName: displayName, prescription: prescription, sessionNote: sessionNote)
         }
-        .sheet(isPresented: $showHowTo) { ExerciseHowToSheet(exerciseID: prescription.exerciseID, name: displayName) }
+        .sheet(isPresented: $showHowTo) { ExerciseHowToSheet(exerciseID: performedExerciseID, name: displayName) }
         .sheet(isPresented: $showHistory) {
             ExerciseHistorySheet(exerciseID: performedExerciseID, name: displayName,
                                  prescription: prescription, units: units, displayUnits: displayUnits)
@@ -1155,11 +1051,13 @@ private struct ExerciseCard: View {
     /// record type retains its badge, and unticking an overtaking set restores the earlier badge.
     private func restampPRs() {
         for candidate in logs where !candidate.isWarmup {
-            candidate.isPR = WorkoutService.isPersonalRecord(
+            let status = WorkoutService.recordStatus(
                 candidate, among: logs,
                 bestHistoricalE1RM: history?.bestE1RM ?? 0,
                 bestHistoricalLoad: history?.bestLoad,
                 historicalRecordSets: history?.recordSets ?? [])
+            candidate.isPR = status.isStrengthPR
+            candidate.isLoadMilestone = status.isLoadMilestone
         }
     }
 
@@ -1202,13 +1100,6 @@ private struct ExerciseCard: View {
     /// swapped card's preview target matches its log-derived title rather than the stale prescription.
     private var performedTarget: SetLog? { logs.first(where: { !$0.isWarmup }) }
 
-    /// A no-rest continuation sub-set (reduced drop / rest-pause burst / myo set) — grouped flush with
-    /// its working set: no divider above it, and it keeps its Drop/R-P/Myo label rather than "Set".
-    private func isClusterSub(_ log: SetLog) -> Bool {
-        !log.isWarmup && !log.countsForProgression
-            && (log.specialSet == .dropSet || log.specialSet == .restPause || log.specialSet == .myoReps)
-    }
-
     private var targetText: String {
         let load0 = performedTarget?.actualLoad ?? prescription.currentLoad
         let mode = performedTarget?.loadMode ?? prescription.loadMode
@@ -1243,20 +1134,13 @@ private struct ExerciseCard: View {
 
     private var previewBody: some View {
         HStack(alignment: .center, spacing: 12) {
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 5) {
-                    Text("Today").font(.caption2.bold()).tracking(1.5).foregroundStyle(Theme.secondaryText)
-                    if targetProgressed {
-                        Image(systemName: "arrow.up.right").font(.caption2.weight(.bold)).foregroundStyle(Theme.accent)
-                    }
-                }
-                Text(targetText)
-                    .font(.title3.weight(.semibold).monospacedDigit())
-                    .foregroundStyle(targetProgressed ? AnyShapeStyle(Theme.accentGradient) : AnyShapeStyle(.white))
+            Text(targetText)
+                .font(.title3.weight(.medium).monospacedDigit())
+                .foregroundStyle(targetProgressed ? AnyShapeStyle(Theme.accent) : AnyShapeStyle(Theme.text))
+            if targetProgressed {
+                Image(systemName: "arrow.up.right")
+                    .font(.caption.weight(.semibold)).foregroundStyle(Theme.accent)
             }
-            Spacer()
-            Text(prescription.primaryMuscle.display)
-                .font(.caption2).foregroundStyle(Theme.secondaryText)
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1278,7 +1162,7 @@ private struct ExerciseCard: View {
                             .lineLimit(1)
                     }
                     if prescription.unitCount > 1 {
-                        Text("Dumbbells · weight per hand")
+                        Text("Weight per hand")
                             .font(.caption2).foregroundStyle(Theme.accent)
                     }
                     // The lifter's own setup memo (seat height, grip…) — the whole point is seeing
@@ -1309,12 +1193,11 @@ private struct ExerciseCard: View {
                 // Live workout: the tickable set table.
                 VStack(spacing: 0) {
                     SetColumns.header(timed: prescription.metric == .duration)
-                    Keyline().padding(.bottom, 2)
                     ForEach(Array(logs.enumerated()), id: \.element.id) { index, log in
-                        // No divider above a no-rest continuation (reduced drop / rest-pause burst /
-                        // myo set) — it renders flush with the working set it belongs to, so a cluster
-                        // reads as one grouped row rather than separate lines.
-                        if index > 0 && !isClusterSub(log) { Rectangle().fill(Theme.cardStroke).frame(height: 1) }
+                        // A single separator marks the end of warm-ups; working rows use spacing.
+                        if index > 0 && logs[index - 1].isWarmup && !log.isWarmup {
+                            Rectangle().fill(Theme.cardStroke).frame(height: 1).padding(.vertical, 4)
+                        }
                         SetRow(log: log, units: units, displayUnits: displayUnits,
                                loadIncrement: prescription.loadIncrement, isActive: isActive,
                                onCompletedWorkingSet: {
@@ -1332,9 +1215,9 @@ private struct ExerciseCard: View {
                     }
                 }
                 .padding(14)
-                .werkCard()
+                .background(Theme.card, in: RoundedRectangle(cornerRadius: 14))
             } else {
-                // Pre-start: an enticing preview of today's target — no tick marks, no fields.
+                // Pre-start: a compact preview of today's target — no tick marks, no fields.
                 previewBody
             }
         }
@@ -1397,14 +1280,14 @@ private struct ExerciseNotesSheet: View {
             }
         }
         .presentationDetents([.medium, .large])
-        .preferredColorScheme(.dark)
+        .preferredColorScheme(Theme.colorScheme)
     }
 
     @ViewBuilder private func field(title: String, subtitle: String, placeholder: String,
                                     text: Binding<String>, which: Field, icon: String) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Label(title, systemImage: icon)
-                .font(.subheadline.weight(.semibold)).foregroundStyle(.white)
+                .font(.subheadline.weight(.semibold)).foregroundStyle(Theme.text)
             TextField(placeholder, text: text, axis: .vertical)
                 .lineLimit(3...8)
                 .focused($focused, equals: which)
@@ -1424,7 +1307,7 @@ private enum SetColumns {
     static let repsW: CGFloat = 64
     static let rirW: CGFloat = 46
 
-    @ViewBuilder static func header(timed: Bool) -> some View {
+    @MainActor @ViewBuilder static func header(timed: Bool) -> some View {
         HStack(spacing: 8) {
             Text("SET").frame(width: setW, alignment: .leading)
             Spacer(minLength: 0)
@@ -1507,11 +1390,11 @@ private struct SetRow: View {
     /// any platform without UIKit.
     @ViewBuilder private var weightEntry: some View {
         #if canImport(UIKit)
-        SelectAllNumberField(value: loadField).frame(width: 52)
+        SelectAllNumberField(value: loadField, fieldLabel: "\(log.exerciseName), \(label), weight in \(displayUnits.display)").frame(width: 52)
         #else
         TextField("", value: loadField, format: .number)
             .keyboardType(.decimalPad).multilineTextAlignment(.trailing)
-            .font(.title3.weight(.medium)).foregroundStyle(.white).frame(width: 52)
+            .font(.title3.weight(.medium)).foregroundStyle(Theme.text).frame(width: 52)
         #endif
     }
 
@@ -1543,7 +1426,7 @@ private struct SetRow: View {
                 HStack(spacing: 1) {
                     #if canImport(UIKit)
                     SelectAllNumberField(value: secondsField, decimal: false, alignment: .right,
-                                         textColor: UIColor(Theme.accent)).frame(width: 34)
+                                         textColor: UIColor(Theme.accent), fieldLabel: "\(log.exerciseName), hold duration in seconds").frame(width: 34)
                     #else
                     TextField("", value: secondsField, format: .number)
                         .keyboardType(.numberPad).multilineTextAlignment(.trailing)
@@ -1555,7 +1438,7 @@ private struct SetRow: View {
                     Image(systemName: "play.circle.fill").font(.title2)
                 }
                 .buttonStyle(.plain)
-                .foregroundStyle(isActive ? AnyShapeStyle(Theme.accentGradient) : AnyShapeStyle(Theme.secondaryText))
+                .foregroundStyle(isActive ? AnyShapeStyle(Theme.accent) : AnyShapeStyle(Theme.secondaryText))
                 .disabled(!isActive)
             }
         }
@@ -1600,16 +1483,15 @@ private struct SetRow: View {
     }
 
     /// The editable reps number — same select-all-on-focus bridge as the weight. Solid accent (the
-    /// colour pulled from the middle of `accentGradient`) rather than the gradient, since UITextField
-    /// text can't take a SwiftUI gradient fill.
+    /// colour shared with the rest of the editable controls).
     @ViewBuilder private var repsEntry: some View {
         #if canImport(UIKit)
         SelectAllNumberField(value: repsField, decimal: false, alignment: .left,
-                             textColor: UIColor(Theme.accent)).frame(width: 34)
+                             textColor: UIColor(Theme.accent), fieldLabel: "\(log.exerciseName), \(label), repetitions").frame(width: 34)
         #else
         TextField("", value: $log.actualReps, format: .number)
             .keyboardType(.numberPad).multilineTextAlignment(.leading)
-            .font(.title3.weight(.medium)).foregroundStyle(Theme.accentGradient).frame(width: 34)
+            .font(.title3.weight(.medium)).foregroundStyle(Theme.accent).frame(width: 34)
         #endif
     }
 
@@ -1618,22 +1500,28 @@ private struct SetRow: View {
             HStack(spacing: 10) {
                 Button { toggle() } label: {
                     Image(systemName: log.completed ? "checkmark.circle.fill" : "circle")
-                        .font(.title3).foregroundStyle(log.completed ? AnyShapeStyle(Theme.accentGradient) : AnyShapeStyle(Theme.secondaryText))
+                        .font(.title3).foregroundStyle(log.completed ? AnyShapeStyle(Theme.accent) : AnyShapeStyle(Theme.secondaryText))
                         .symbolEffect(.bounce, value: completionPulse)
                         .scaleEffect(iconPop ? 1.25 : 1)
                 }
                 .buttonStyle(.plain)
                 .disabled(!isActive)
+                .accessibilityLabel("\(log.exerciseName), \(label) \(log.setIndex + 1)")
+                .accessibilityValue(log.completed ? "Completed" : "Not completed")
+                .accessibilityHint("Double-tap to change set completion")
                 Text(label).font(.subheadline)
-                    .foregroundStyle(log.isWarmup ? Theme.secondaryText : .white)
+                    .foregroundStyle(log.isWarmup ? Theme.secondaryText : Theme.text)
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)   // "AMRAP" + PR badge overflows the fixed SET column; shrink, never wrap
                 if log.isPR {
                     PRBadge().transition(.scale.combined(with: .opacity))
+                } else if log.isLoadMilestone {
+                    LoadMilestoneBadge().transition(.scale.combined(with: .opacity))
                 }
             }
             .frame(width: SetColumns.setW, alignment: .leading)
-            .animation(.spring(response: 0.35, dampingFraction: 0.6), value: log.isPR)
+            .animation(.spring(response: 0.35, dampingFraction: 0.6),
+                       value: log.isPR || log.isLoadMilestone)
 
             Spacer(minLength: 0)
 
@@ -1652,10 +1540,7 @@ private struct SetRow: View {
                         Text("BW").font(.subheadline).foregroundStyle(Theme.secondaryText)
                     }
                 }
-                if log.unitCount > 1 && log.actualLoad > 0 {
-                    Text("\(Format.load(log.actualLoad * Double(log.unitCount), units: units, display: displayUnits, increment: loadIncrement)) total")
-                        .font(.caption2).foregroundStyle(Theme.secondaryText)
-                }
+
             }
             .frame(width: SetColumns.weightW, alignment: .center)
 
@@ -1712,6 +1597,7 @@ private struct SetRow: View {
         guard log.completed else {
             // Untick: nothing celebratory — revoke any PR stamp and stop the rest timer.
             log.isPR = false
+            log.isLoadMilestone = false
             if !log.isWarmup { onUncompleted() }
             return
         }
@@ -1729,6 +1615,8 @@ private struct SetRow: View {
         #if canImport(UIKit)
         if log.isPR {
             UINotificationFeedbackGenerator().notificationOccurred(.success)
+        } else if log.isLoadMilestone {
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         } else {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
         }
@@ -1779,7 +1667,19 @@ private struct PRBadge: View {
             .foregroundStyle(Theme.background)
             .fixedSize()   // never let a tight row wrap it into a vertical P-over-R
             .padding(.horizontal, 6).padding(.vertical, 2)
-            .background(Theme.prGradient, in: Capsule())
+            .background(Theme.record, in: Capsule())
+    }
+}
+
+/// A new hardest external load is useful context, but it is not automatically a strength PR.
+private struct LoadMilestoneBadge: View {
+    var body: some View {
+        Text("LOAD")
+            .font(.system(size: 8, weight: .bold))
+            .foregroundStyle(Theme.background)
+            .fixedSize()
+            .padding(.horizontal, 5).padding(.vertical, 2)
+            .background(Theme.rir, in: Capsule())
     }
 }
 
@@ -1811,7 +1711,7 @@ private struct ExerciseHowToSheet: View {
                     if !howTo.isEmpty {
                         Text(howTo)
                             .font(.callout)
-                            .foregroundStyle(.white.opacity(0.85))
+                            .foregroundStyle(Theme.text.opacity(0.85))
                             .lineSpacing(3)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(14)
@@ -1828,7 +1728,7 @@ private struct ExerciseHowToSheet: View {
             }
         }
         .presentationDetents([.medium, .large])
-        .preferredColorScheme(.dark)
+        .preferredColorScheme(Theme.colorScheme)
     }
 }
 
@@ -1884,7 +1784,7 @@ private struct ExerciseHistorySheet: View {
             }
         }
         .presentationDetents([.medium, .large])
-        .preferredColorScheme(.dark)
+        .preferredColorScheme(Theme.colorScheme)
         .task {
             bodyweight = (try? context.fetch(FetchDescriptor<TrainingProfile>()))?.first?.bodyweight ?? 80
             history = WorkoutService.exerciseFullHistory(exerciseID: exerciseID, targetUnit: units, context: context)
@@ -1894,24 +1794,24 @@ private struct ExerciseHistorySheet: View {
     @ViewBuilder private func prBanner(_ h: WorkoutService.ExerciseFullHistory) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Label("Personal best", systemImage: "trophy.fill")
-                .font(.subheadline.weight(.semibold)).foregroundStyle(Theme.accentGradient)
+                .font(.subheadline.weight(.semibold)).foregroundStyle(Theme.accent)
             if h.isDuration {
                 if h.bestHoldSeconds > 0 {
                     Text("Longest hold: \(Format.hold(h.bestHoldSeconds))\(h.bestHoldLoad > 0 ? " · \(fmt(h.bestHoldLoad))" : "")")
-                        .font(.title3.weight(.semibold)).foregroundStyle(.white)
+                        .font(.title3.weight(.semibold)).foregroundStyle(Theme.text)
                 } else {
                     Text("No completed holds yet.").font(.callout).foregroundStyle(Theme.secondaryText)
                 }
             } else if h.bestE1RM > 0 {
                 Text("Est. 1RM \(fmtE1RM(h.bestE1RM))")
-                    .font(.title3.weight(.semibold)).foregroundStyle(.white)
+                    .font(.title3.weight(.semibold)).foregroundStyle(Theme.text)
                 if h.recordReps > 0 {
                     Text("from \(fmt(h.recordLoad)) × \(h.recordReps)\(h.recordDate.map { " · \(SessionScroll.relativeDay($0))" } ?? "")")
                         .font(.caption).foregroundStyle(Theme.secondaryText)
                 }
-                if let target = WorkoutService.nextLoadPersonalBest(bestHistoricalLoad: h.bestLoad,
-                                                                    prescription: prescription) {
-                    Label("Next load PB: \(fmt(target)) × \(prescription.currentRepTarget)",
+                if let target = WorkoutService.nextLoadMilestone(bestHistoricalLoad: h.bestLoad,
+                                                                 prescription: prescription) {
+                    Label("Next load milestone: \(fmt(target)) × \(prescription.currentRepTarget)",
                           systemImage: "scalemass.fill")
                         .font(.subheadline.weight(.medium)).foregroundStyle(Theme.accent)
                         .padding(.top, 4)
@@ -1942,9 +1842,9 @@ private struct ExerciseHistorySheet: View {
                 Text("Est. 1RM over time").font(.caption).tracking(1.5).foregroundStyle(Theme.secondaryText)
                 Chart(points, id: \.date) { p in
                     LineMark(x: .value("Date", p.date), y: .value("e1RM", p.e1rm))
-                        .foregroundStyle(Theme.accentGradient)
+                        .foregroundStyle(Theme.accent)
                     PointMark(x: .value("Date", p.date), y: .value("e1RM", p.e1rm))
-                        .foregroundStyle(Theme.accentGradient)
+                        .foregroundStyle(Theme.accent)
                 }
                 .frame(height: 150)
                 .chartYAxisLabel("est. 1RM (\(displayUnits.display.lowercased()))")
@@ -1964,8 +1864,9 @@ private struct ExerciseHistorySheet: View {
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 6) {
                         Text(SessionScroll.relativeDay(s.date))
-                            .font(.subheadline.weight(.medium)).foregroundStyle(.white)
+                            .font(.subheadline.weight(.medium)).foregroundStyle(Theme.text)
                         if s.holdsPR { PRBadge() }
+                        else if s.holdsLoadMilestone { LoadMilestoneBadge() }
                         if s.isTravel {
                             Label("Travel", systemImage: "airplane").font(.caption2).foregroundStyle(Theme.rir)
                                 .labelStyle(.titleAndIcon)
@@ -1976,7 +1877,7 @@ private struct ExerciseHistorySheet: View {
                                 .font(.caption2.monospaced()).foregroundStyle(Theme.secondaryText)
                         }
                     }
-                    Text(setsLine(s)).font(.caption.monospaced()).foregroundStyle(.white)
+                    Text(setsLine(s)).font(.caption.monospaced()).foregroundStyle(Theme.text)
                 }
                 .padding(.vertical, 2)
             }
@@ -2041,109 +1942,6 @@ private struct LoopingVideoView: View {
 }
 #endif
 
-// MARK: - Pre-start preview
-
-/// Rules-based pre-workout preview model (computed in SessionScroll from in-memory data).
-private struct SessionPreview {
-    let phaseLine: String
-    let isDeload: Bool
-    let movingUp: [String]
-    let prInReach: String?
-    let totalSets: Int
-    let volumeText: String
-    let volumeUnit: String
-    let estMinutes: Int
-    let muscles: [String]
-}
-
-/// The enticing pre-start commentary shown above the (tick-mark-free) preview cards: block phase,
-/// what's moving up, a PR in reach, an AI "what's on deck" line, and a stat strip.
-private struct SessionPreviewCard: View {
-    let preview: SessionPreview
-    /// The AI "what's on deck" line + its loading state, owned and fetched once by the parent.
-    let aiLine: String?
-    let aiLoading: Bool
-    @State private var glow = false
-
-    /// A green→teal→blue sweep for the "this is the AI/commentary module" border — cohesive with the
-    /// accent but distinct from the plain hairline cards below.
-    private static let aiBorder = LinearGradient(
-        colors: [Color(red: 0.55, green: 0.95, blue: 0.60),
-                 Color(red: 0.30, green: 0.85, blue: 0.82),
-                 Color(red: 0.42, green: 0.70, blue: 1.00)],
-        startPoint: .topLeading, endPoint: .bottomTrailing)
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            VStack(alignment: .leading, spacing: 8) {
-                Label(preview.phaseLine, systemImage: preview.isDeload ? "leaf" : "flame")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(preview.isDeload ? AnyShapeStyle(Theme.rir) : AnyShapeStyle(Theme.accentGradient))
-                if !preview.movingUp.isEmpty {
-                    Label(movingUpText, systemImage: "arrow.up.right")
-                        .font(.caption).foregroundStyle(Theme.accent)
-                }
-                if let pr = preview.prInReach {
-                    Label("PR in reach — \(pr)", systemImage: "trophy")
-                        .font(.caption.weight(.medium)).foregroundStyle(Theme.accentGradient)
-                }
-            }
-
-            if aiLoading {
-                HStack(spacing: 8) {
-                    ProgressView().tint(Theme.accent)
-                    Text("Sizing up today…").font(.caption).foregroundStyle(Theme.secondaryText)
-                }
-            } else if let aiLine {
-                HStack(alignment: .top, spacing: 8) {
-                    Image(systemName: "sparkles").font(.caption).foregroundStyle(Theme.accentGradient)
-                    Text(aiLine).font(.callout).foregroundStyle(.white)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .transition(.opacity)
-            }
-
-            Rectangle().fill(Theme.cardStroke).frame(height: 1)
-
-            HStack(spacing: 14) {
-                stat("\(preview.totalSets)", "sets")
-                stat(preview.volumeText, preview.volumeUnit)
-                stat("~\(preview.estMinutes)", "min")
-                stat("\(preview.muscles.count)", preview.muscles.count == 1 ? "muscle" : "muscles")
-            }
-            if !preview.muscles.isEmpty {
-                Text(preview.muscles.prefix(4).joined(separator: " · ") + (preview.muscles.count > 4 ? " · …" : ""))
-                    .font(.caption2).foregroundStyle(Theme.secondaryText)
-            }
-        }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 16))
-        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Self.aiBorder, lineWidth: 1.5))
-        // A slow breathing glow so the AI/commentary module reads as "alive" and separates itself
-        // from the plain-hairline exercise cards below.
-        .shadow(color: Color(red: 0.35, green: 0.85, blue: 0.72).opacity(glow ? 0.5 : 0.18),
-                radius: glow ? 16 : 8)
-        .animation(.easeInOut(duration: 2.4).repeatForever(autoreverses: true), value: glow)
-        .animation(.easeInOut(duration: 0.3), value: aiLine)
-        .onAppear { glow = true }
-    }
-
-    private var movingUpText: String {
-        preview.movingUp.count <= 2
-            ? "\(preview.movingUp.joined(separator: " & ")) moving up today"
-            : "\(preview.movingUp.count) lifts moving up today"
-    }
-
-    private func stat(_ value: String, _ label: String) -> some View {
-        VStack(alignment: .leading, spacing: 1) {
-            Text(value).font(.title3.weight(.semibold).monospacedDigit()).foregroundStyle(.white)
-            Text(label).font(.caption2).foregroundStyle(Theme.secondaryText)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-}
-
 /// Bottom rest-timer bar with progress, ±15s and skip. Tapping the header (not the buttons) scrolls
 /// the exercise list back to the lift being rested for.
 private struct RestTimerBar: View {
@@ -2157,11 +1955,11 @@ private struct RestTimerBar: View {
             // own actions; the chevron hints the row jumps you back to the exercise.
             Button(action: onTap) {
                 HStack(spacing: 6) {
-                    Image(systemName: "timer").foregroundStyle(Theme.accentGradient)
-                    Text("Rest · \(timer.exerciseName)").font(.subheadline).lineLimit(1).foregroundStyle(.white)
+                    Image(systemName: "timer").foregroundStyle(Theme.accent)
+                    Text("Rest · \(timer.exerciseName)").font(.subheadline).lineLimit(1).foregroundStyle(Theme.text)
                     Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).foregroundStyle(Theme.secondaryText)
                     Spacer()
-                    Text(timer.label).font(.title3.monospacedDigit().bold()).foregroundStyle(Theme.accentGradient)
+                    Text(timer.label).font(.title3.monospacedDigit().bold()).foregroundStyle(Theme.accent)
                 }
                 .contentShape(Rectangle())
             }
@@ -2192,10 +1990,10 @@ private struct ContinuationCueBar: View {
 
     private var headline: String {
         switch label {
-        case "drop set":   return "Drop set next — strip weight & go!"
-        case "myo-reps":   return "Myo-reps next — short breaths, keep going!"
-        case "rest-pause": return "Rest-pause next — brief pause, then go!"
-        default:           return "Keep going — no rest!"
+        case "drop set":   return "Drop set next — no rest"
+        case "myo-reps":   return "Myo-reps next — no rest"
+        case "rest-pause": return "Rest-pause next"
+        default:           return "Next set — no rest"
         }
     }
 
@@ -2203,10 +2001,8 @@ private struct ContinuationCueBar: View {
         HStack(spacing: 12) {
             Image(systemName: "arrow.down.circle.fill")
                 .font(.title2).foregroundStyle(.orange)
-                .symbolEffect(.bounce, options: .repeat(2))
             VStack(alignment: .leading, spacing: 1) {
-                Text("NO REST").font(.caption2.bold()).tracking(1.5).foregroundStyle(.orange)
-                Text(headline).font(.subheadline.weight(.semibold)).foregroundStyle(.white)
+                Text(headline).font(.subheadline.weight(.semibold)).foregroundStyle(Theme.text)
             }
             Spacer()
             Button { onDismiss() } label: {
@@ -2216,7 +2012,7 @@ private struct ContinuationCueBar: View {
         }
         .padding(14)
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16))
-        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(.orange.opacity(0.6), lineWidth: 1.5))
+        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Theme.cardStroke))
         .padding(.horizontal, 16)
         .padding(.bottom, 6)
         .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -2284,7 +2080,14 @@ private struct SessionSummaryView: View {
                                                    : "\(summary.prCount) personal records",
                               systemImage: "trophy.fill")
                             .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(Theme.accentGradient)
+                            .foregroundStyle(Theme.accent)
+                    }
+                    if summary.loadMilestoneCount > 0 {
+                        Label(summary.loadMilestoneCount == 1 ? "1 load milestone"
+                                                             : "\(summary.loadMilestoneCount) load milestones",
+                              systemImage: "scalemass.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Theme.rir)
                     }
 
                     VStack(alignment: .leading, spacing: 12) {
@@ -2292,13 +2095,14 @@ private struct SessionSummaryView: View {
                         ForEach(summary.lifts) { lift in
                             VStack(alignment: .leading, spacing: 4) {
                                 HStack(spacing: 6) {
-                                    Text(lift.name).font(.subheadline.weight(.medium)).foregroundStyle(.white)
+                                    Text(lift.name).font(.subheadline.weight(.medium)).foregroundStyle(Theme.text)
                                     if lift.isPR { PRBadge() }
+                                    else if lift.isLoadMilestone { LoadMilestoneBadge() }
                                 }
                                 HStack(spacing: 8) {
                                     // What you actually logged this session.
                                     Text("You: \(youText(lift))")
-                                        .font(.caption.monospaced()).foregroundStyle(.white)
+                                        .font(.caption.monospaced()).foregroundStyle(Theme.text)
                                     Spacer(minLength: 8)
                                     // What's programmed for next time (green if it went up).
                                     if lift.progressed {
@@ -2306,7 +2110,7 @@ private struct SessionSummaryView: View {
                                     }
                                     Text("Next: \(nextText(lift))")
                                         .font(.caption.monospaced())
-                                        .foregroundStyle(lift.progressed ? AnyShapeStyle(Theme.accentGradient) : AnyShapeStyle(Theme.secondaryText))
+                                        .foregroundStyle(lift.progressed ? AnyShapeStyle(Theme.accent) : AnyShapeStyle(Theme.secondaryText))
                                 }
                             }
                             Rectangle().fill(Theme.cardStroke).frame(height: 1)
@@ -2336,7 +2140,7 @@ private struct SessionSummaryView: View {
             }
         }
         .overlay { if celebrate { ConfettiView() } }
-        .preferredColorScheme(.dark)
+        .preferredColorScheme(Theme.colorScheme)
         .task {
             #if canImport(UIKit)
             UINotificationFeedbackGenerator().notificationOccurred(.success)
@@ -2363,13 +2167,13 @@ private struct SessionSummaryView: View {
             ForEach(pendingAdjustments) { adjustment in
                 VStack(alignment: .leading, spacing: 8) {
                     adjustmentText(adjustment)
-                        .font(.subheadline).foregroundStyle(.white)
+                        .font(.subheadline).foregroundStyle(Theme.text)
                         .fixedSize(horizontal: false, vertical: true)
                     if accepted.contains(adjustment.id) {
                         // A receipt, not a disappearing row: accepting and declining used to look
                         // identical, and `apply` can legitimately no-op (already in the template).
                         Label("Updated your plan", systemImage: "checkmark.circle.fill")
-                            .font(.caption.weight(.medium)).foregroundStyle(Theme.accentGradient)
+                            .font(.caption.weight(.medium)).foregroundStyle(Theme.accent)
                     } else {
                         HStack(spacing: 10) {
                             Button {
@@ -2454,7 +2258,7 @@ private struct SessionSummaryView: View {
 
     private func stat(_ value: String, _ label: String) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(value).font(.title2.weight(.semibold).monospacedDigit()).foregroundStyle(.white)
+            Text(value).font(.title2.weight(.semibold).monospacedDigit()).foregroundStyle(Theme.text)
             Text(label).font(.caption).foregroundStyle(Theme.secondaryText)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -2477,8 +2281,8 @@ private struct PostSessionReflectionCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Label("Session review", systemImage: "sparkles")
-                .font(.subheadline.weight(.semibold)).foregroundStyle(Theme.accentGradient)
+            Label("Session review", systemImage: "text.bubble")
+                .font(.subheadline.weight(.semibold)).foregroundStyle(Theme.accent)
             if reflector.thinking {
                 HStack(spacing: 8) {
                     ProgressView().tint(Theme.accent)
@@ -2572,11 +2376,13 @@ struct SelectAllNumberField: UIViewRepresentable {
     @Binding var value: Double
     var decimal: Bool = true
     var alignment: NSTextAlignment = .right
-    var textColor: UIColor = .white
+    var textColor: UIColor = UIColor(Theme.text)
+    var fieldLabel: String = ""
 
     func makeUIView(context: Context) -> UITextField {
         let field = UITextField()
         field.delegate = context.coordinator
+        field.accessibilityLabel = fieldLabel
         field.keyboardType = decimal ? .decimalPad : .numberPad
         field.textAlignment = alignment
         field.textColor = textColor
@@ -2592,6 +2398,9 @@ struct SelectAllNumberField: UIViewRepresentable {
 
     func updateUIView(_ field: UITextField, context: Context) {
         context.coordinator.value = $value
+        field.textColor = textColor
+        field.tintColor = UIColor(Theme.accent)
+        field.accessibilityLabel = fieldLabel
         // Never overwrite what the user is mid-way through typing — only resync when unfocused, so
         // the value can't jump under the caret (and the plate-rounded display lands on commit).
         if !field.isFirstResponder {

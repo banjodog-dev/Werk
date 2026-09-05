@@ -132,6 +132,9 @@ final class ExercisePrescription {
     var loadModeRaw: String = LoadMode.total.rawValue
     var bodyweightFactor: Double = 1      // share of bodyweight that is resistance (added/assisted/bodyweight)
     var loadEstimated: Bool = false       // currentLoad came from the cold-start estimator; calibrate after first log
+    /// Distinguishes a fresh estimate from history-backed/user-demonstrated state. The legacy
+    /// default lets the one-time old-swap repair remain possible without touching new programmes.
+    var loadSourceRaw: String = PrescriptionLoadSource.legacyUnknown.rawValue
     var unitCount: Int = 1                // implements sharing the entered weight (2 = per-hand dumbbells)
     var unilateral: Bool = false          // trained one side at a time (reps are per-side)
 
@@ -157,4 +160,8 @@ final class ExercisePrescription {
     var progressionRule: ProgressionRule { ProgressionRule(rawValue: progressionRuleRaw) ?? .doubleProgression }
     var loadMode: LoadMode { LoadMode(rawValue: loadModeRaw) ?? .total }
     var metric: SetMetric { SetMetric(rawValue: metricRaw) ?? .reps }
+    var loadSource: PrescriptionLoadSource {
+        get { PrescriptionLoadSource(rawValue: loadSourceRaw) ?? .legacyUnknown }
+        set { loadSourceRaw = newValue.rawValue }
+    }
 }

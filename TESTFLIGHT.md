@@ -37,6 +37,58 @@ Required on the first external submission — fill these in ASC:
 
 ## 4. "What to Test" (per-build notes — optional but recommended)
 
+**Build 48 (1.2.2) — safer new programmes and intentional exercise variety:**
+
+> This build fixes programme regeneration carrying old personal-best progression into a supposedly
+> fresh Week 1, and makes exercise reuse an explicit choice.
+>
+> - **Safe Week 1 loads:** create a new programme after training an exercise in an older programme.
+>   The new target should be recalculated for its new rep range and Week 1 RIR, never exceed the
+>   latest demonstrated load, and never add an automatic progression step.
+> - **Manual corrections stay yours:** lower a recommended load and complete the workout. That load
+>   should remain the demonstrated starting point rather than being overwritten by an estimate.
+> - **Exercise rotation:** choose Keep familiar, Refresh accessories, or Maximum variety during
+>   programme setup. Compounds may remain familiar under the default option, while accessories
+>   should rotate where suitable alternatives exist.
+> - **Programme history is preserved:** starting again archives the previous programme instead of
+>   deleting it, keeping its completed sessions and load metadata available for safe recommendations.
+> - **Profile changes take effect:** changing goal, days per week, units, or rotation should update
+>   the active training profile rather than leaving an older duplicate in control.
+
+**Build 47 (1.2.2) — calmer block restarts and travel-week control:**
+
+> This build fixes Block 2 opening too aggressively and lets a travel workout remain maintenance
+> instead of silently consuming a programmed workout.
+>
+> - **Week 7 restart:** the first week of a new block should return to demonstrated early-block work
+>   (roughly the prior block's Week 2), capped by what you showed at the new high-RIR target. It must
+>   not apply a blanket percentage bump or manufacture a load PR.
+> - **Existing Week 7 repair:** an open, untouched Week 7 that was staged by the old rule should
+>   correct itself on launch. A workout where you already logged a set, and later manual edits, must
+>   remain untouched.
+> - **RIR gate:** hitting the reps far below the prescribed RIR should hold the target instead of
+>   progressing; being within one RIR remains acceptable.
+> - **PR wording:** a genuine strength improvement shows **PR**. Merely using the hardest external
+>   load so far shows the separate **LOAD** milestone and must not be presented as a strength PR.
+> - **Travel completion choice:** finish a travel session and choose either **Count as Week N
+>   workout** or **Log as maintenance — keep Week N open**. Both choices should save History, Health
+>   and streak credit; maintenance must leave the programmed workout available and must not advance
+>   its load, reps or training week.
+
+**Build 46 (1.2.2) — EZ-bar weight is one total, not per hand:**
+
+> EZ-bar and other primary barbell movements now show one total bar weight instead of being
+> mistaken for a pair of dumbbells merely because the exercise also supports a dumbbell variant.
+>
+> - **Single total weight:** open an EZ-bar curl or skullcrusher. It must not show the blue
+>   “Dumbbells · weight per hand” label; the entered load is the total weight of the bar and plates.
+> - **Existing programmes migrate cleanly:** an older 15 kg-per-hand representation should become
+>   one 30 kg total without changing effective load, estimated strength or training volume.
+> - **Custom EZ-bar exercises:** add an exercise with “EZ bar” or “EZ-bar” in its name and confirm it
+>   is treated as one bar, including when the offline fallback classifier is used.
+> - **Dumbbells stay per hand:** ordinary two-dumbbell movements such as dumbbell curls and presses
+>   should still show and calculate weight per hand.
+
 **Build 45 (1.2.2) — travel loads grounded in your real strength:**
 
 > Build 45 supersedes build 44. Travel sessions no longer let a generic cold-start estimate drag a

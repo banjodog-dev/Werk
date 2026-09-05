@@ -1,7 +1,6 @@
 import SwiftUI
 
-/// Shared screen scaffold: near-black background, the WERK wordmark + subtle pride keyline,
-/// a serif title, and scrollable content. Used by the Programme / Progress / Settings tabs so
+/// Shared screen scaffold: warm canvas, plain title, and scrollable content. Used by the Programme / Progress / Settings tabs so
 /// they match the Today screen's chrome exactly.
 struct WerkScreen<Content: View, Trailing: View>: View {
     let title: LocalizedStringKey
@@ -35,7 +34,7 @@ extension WerkScreen where Trailing == EmptyView {
     }
 }
 
-/// A titled dark card section (small tracked caption header + a card of content).
+/// A titled card section (small tracked caption header + a card of content).
 struct CardSection<Content: View>: View {
     var title: LocalizedStringKey? = nil
     @ViewBuilder var content: Content
@@ -54,7 +53,7 @@ struct CardSection<Content: View>: View {
     }
 }
 
-/// Label on the left (muted), value on the right (white).
+/// Label on the left (muted), value on the right.
 struct InfoRow: View {
     let label: String
     let value: String
@@ -62,7 +61,7 @@ struct InfoRow: View {
         HStack {
             Text(label).foregroundStyle(Theme.secondaryText)
             Spacer()
-            Text(value).foregroundStyle(.white).multilineTextAlignment(.trailing)
+            Text(value).foregroundStyle(Theme.text).multilineTextAlignment(.trailing)
         }
         .font(.subheadline)
     }

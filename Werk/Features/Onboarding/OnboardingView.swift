@@ -20,6 +20,7 @@ struct OnboardingQuestionnaire: View {
     let mode: OnboardingMode
     @Environment(\.modelContext) private var context
     @Environment(\.dismiss) private var dismiss
+    @Query(sort: \Programme.createdAt, order: .reverse) private var programmes: [Programme]
 
     @State private var goal: Goal = .hypertrophy
     @State private var experience: Experience = .intermediate
@@ -33,6 +34,7 @@ struct OnboardingQuestionnaire: View {
     @State private var likes = ""
     @State private var dislikes = ""
     @State private var includeWarmups = true
+    @State private var exerciseRotation: ExerciseRotation = .refreshAccessories
 
     @State private var step = 0
     @State private var isGenerating = false
@@ -61,7 +63,7 @@ struct OnboardingQuestionnaire: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Theme.background.ignoresSafeArea())
-        .preferredColorScheme(.dark)
+        .preferredColorScheme(Theme.colorScheme)
         .presentationDetents([.large])   // full-height when shown as the Settings-preview sheet
         .onChange(of: step) { previewBlueprint = nil }   // don't show a preview that no longer matches edited answers
     }
@@ -78,7 +80,7 @@ struct OnboardingQuestionnaire: View {
                     .buttonStyle(.plain)
                 }
                 Spacer()
-                Text("WERK").font(.serif(20, .semibold)).tracking(3).foregroundStyle(.white)
+                Text("WERK").font(.display(20, .semibold)).tracking(3).foregroundStyle(Theme.text)
                 Spacer()
                 // Balance the X button so WERK stays centred. MUST fix the height — a Color with only
                 // its width set is greedy VERTICALLY and would stretch the whole header to fill the
@@ -88,7 +90,7 @@ struct OnboardingQuestionnaire: View {
             HStack(spacing: 6) {
                 ForEach(0..<stepCount, id: \.self) { i in
                     Capsule()
-                        .fill(i == step ? AnyShapeStyle(Theme.accentGradient) : AnyShapeStyle(Theme.cardStroke))
+                        .fill(i == step ? AnyShapeStyle(Theme.accent) : AnyShapeStyle(Theme.cardStroke))
                         .frame(width: i == step ? 22 : 6, height: 6)
                 }
             }
@@ -114,7 +116,7 @@ struct OnboardingQuestionnaire: View {
                     HStack(spacing: 4) { Text("Next"); Image(systemName: "chevron.right") }
                         .font(.subheadline.weight(.semibold)).foregroundStyle(Theme.background)
                         .padding(.horizontal, 20).padding(.vertical, 11)
-                        .background(Theme.accentGradient, in: Capsule())
+                        .background(Theme.accent, in: Capsule())
                 }
                 .buttonStyle(.plain)
                 .disabled(!canAdvance)
@@ -129,7 +131,7 @@ struct OnboardingQuestionnaire: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(title).font(.serif(28, .regular)).foregroundStyle(.white)
+                    Text(title).font(.display(28, .regular)).foregroundStyle(Theme.text)
                         .fixedSize(horizontal: false, vertical: true)
                     if let subtitle {
                         Text(subtitle).font(.subheadline).foregroundStyle(Theme.secondaryText)
@@ -189,7 +191,7 @@ struct OnboardingQuestionnaire: View {
                 }
                 Toggle(isOn: $includeWarmups) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Include warm-up sets").font(.subheadline.weight(.medium)).foregroundStyle(.white)
+                        Text("Include warm-up sets").font(.subheadline.weight(.medium)).foregroundStyle(Theme.text)
                         Text("Ramp-up sets before your working sets.").font(.caption).foregroundStyle(Theme.secondaryText)
                     }
                 }
@@ -234,7 +236,7 @@ struct OnboardingQuestionnaire: View {
                     HStack {
                         TextField("Bodyweight", value: $bodyweight, format: .number)
                             .keyboardType(.decimalPad).multilineTextAlignment(.leading)
-                            .font(.title3.weight(.medium)).foregroundStyle(.white)
+                            .font(.title3.weight(.medium)).foregroundStyle(Theme.text)
                         Text(units.display.lowercased()).foregroundStyle(Theme.secondaryText)
                     }
                     .padding(14).background(Theme.card, in: RoundedRectangle(cornerRadius: 14))
@@ -260,6 +262,15 @@ struct OnboardingQuestionnaire: View {
     private var preferencesStep: some View {
         stepScaffold("Anything else?", "All optional — leave blank to skip.") {
             VStack(alignment: .leading, spacing: 18) {
+                VStack(alignment: .leading, spacing: 10) {
+                    fieldLabel("Exercise rotation")
+                    ForEach(ExerciseRotation.allCases) { option in
+                        ChoiceCard(icon: rotationIcon(option), title: option.display,
+                                   subtitle: option.definition, selected: exerciseRotation == option) {
+                            exerciseRotation = option
+                        }
+                    }
+                }
                 textArea("Injuries or limitations", "e.g. cranky left shoulder, no deadlifts", $injuries)
                 textArea("Exercises you like", "e.g. love hack squats and cables", $likes)
                 textArea("Exercises to avoid", "e.g. no barbell back squat", $dislikes)
@@ -291,7 +302,7 @@ struct OnboardingQuestionnaire: View {
                         }
                         .font(.headline).foregroundStyle(Theme.background)
                         .frame(maxWidth: .infinity).padding(.vertical, 15)
-                        .background(Theme.accentGradient, in: RoundedRectangle(cornerRadius: 14))
+                        .background(Theme.accent, in: RoundedRectangle(cornerRadius: 14))
                     }
                     .buttonStyle(.plain)
                     .disabled(isGenerating || equipment.isEmpty)
@@ -312,6 +323,7 @@ struct OnboardingQuestionnaire: View {
             summaryRow("Goal", goal.display)
             summaryRow("Experience", experience.display)
             summaryRow("Schedule", "\(daysPerWeek) days · \(sessionMinutes) min")
+            summaryRow("Exercise rotation", exerciseRotation.display)
             summaryRow("Equipment", "\(equipment.count) selected")
         }
         .padding(16).frame(maxWidth: .infinity, alignment: .leading).werkCard()
@@ -321,7 +333,7 @@ struct OnboardingQuestionnaire: View {
         HStack {
             Text(label).font(.subheadline).foregroundStyle(Theme.secondaryText)
             Spacer()
-            Text(value).font(.subheadline.weight(.medium)).foregroundStyle(.white)
+            Text(value).font(.subheadline.weight(.medium)).foregroundStyle(Theme.text)
         }
     }
 
@@ -333,7 +345,7 @@ struct OnboardingQuestionnaire: View {
         VStack(alignment: .leading, spacing: 8) {
             fieldLabel(title)
             TextField(placeholder, text: text, axis: .vertical)
-                .lineLimit(2...5).foregroundStyle(.white)
+                .lineLimit(2...5).foregroundStyle(Theme.text)
                 .padding(12).background(Theme.card, in: RoundedRectangle(cornerRadius: 12))
                 .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.cardStroke))
         }
@@ -357,6 +369,13 @@ struct OnboardingQuestionnaire: View {
         case .advanced: return "bolt.fill"
         }
     }
+    private func rotationIcon(_ option: ExerciseRotation) -> String {
+        switch option {
+        case .keepFamiliar: return "arrow.trianglehead.2.clockwise.rotate.90"
+        case .refreshAccessories: return "arrow.left.arrow.right"
+        case .maximumVariety: return "shuffle"
+        }
+    }
     private func experienceBlurb(_ e: Experience) -> String {
         switch e {
         case .beginner: return "New to structured lifting, or returning after a long break."
@@ -370,24 +389,24 @@ struct OnboardingQuestionnaire: View {
     private func design() {
         isGenerating = true
         statusMessage = nil
+        let reference = programmes.first(where: \Programme.isActive) ?? programmes.first
+        let previousExerciseIDs = Set(reference?.sortedDays.flatMap { day in
+            day.sortedPrescriptions.filter { !$0.oneOff }.map(\.exerciseID)
+        } ?? [])
         let snapshot = TrainingInput(
             goal: goal, experience: experience, daysPerWeek: daysPerWeek, sessionMinutes: sessionMinutes,
             units: units, bodyweight: bodyweight, equipment: equipment,
-            injuries: injuries, likes: likes, dislikes: dislikes, includeWarmups: includeWarmups, sex: sex)
+            injuries: injuries, likes: likes, dislikes: dislikes, includeWarmups: includeWarmups, sex: sex,
+            exerciseRotation: exerciseRotation, previousExerciseIDs: previousExerciseIDs)
         Task {
             let (blueprint, source) = await ProgrammeDesigner().design(input: snapshot)
             await MainActor.run {
                 let label: String = { if case .fallback(let reason) = source { return reason } ; return "Designed by Claude." }()
                 switch mode {
                 case .create:
-                    let profile = TrainingProfile()
-                    profile.goal = goal; profile.experience = experience
-                    profile.daysPerWeek = daysPerWeek; profile.sessionMinutes = sessionMinutes
-                    profile.units = units; profile.bodyweight = bodyweight; profile.sex = sex
-                    profile.equipment = equipment; profile.injuries = injuries
-                    profile.likes = likes; profile.dislikes = dislikes; profile.includeWarmups = includeWarmups
-                    context.insert(profile)
+                    WorkoutService.upsertTrainingProfile(snapshot, context: context)
                     let programme = WorkoutService.insert(blueprint, into: context)
+                    WorkoutService.seedNewProgrammeLoadsFromHistory(programme, context: context)
                     programme.applyDesign(source)
                     statusMessage = label
                     // RootView's active-programme query fires and swaps in the main app.
@@ -415,16 +434,16 @@ private struct BlueprintPreview: View {
             Label("Preview only — your programme is unchanged.", systemImage: "eye")
                 .font(.caption).foregroundStyle(Theme.rir)
             VStack(alignment: .leading, spacing: 4) {
-                Text(blueprint.title).font(.serif(22, .regular)).foregroundStyle(.white)
+                Text(blueprint.title).font(.display(22, .regular)).foregroundStyle(Theme.text)
                 Text("\(blueprint.split.display) · \(blueprint.daysPerWeek) days · \(blueprint.totalWeeks) weeks · \(sourceLabel)")
                     .font(.caption).foregroundStyle(Theme.secondaryText)
             }
             ForEach(Array(blueprint.days.enumerated()), id: \.offset) { _, day in
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(day.name).font(.subheadline.weight(.semibold)).foregroundStyle(Theme.accentGradient)
+                    Text(day.name).font(.subheadline.weight(.semibold)).foregroundStyle(Theme.accent)
                     ForEach(Array(day.exercises.enumerated()), id: \.offset) { _, ex in
                         HStack(spacing: 8) {
-                            Text(ex.exerciseName).font(.caption).foregroundStyle(.white)
+                            Text(ex.exerciseName).font(.caption).foregroundStyle(Theme.text)
                             Spacer(minLength: 8)
                             Text(scheme(ex)).font(.caption2.monospaced()).foregroundStyle(Theme.secondaryText)
                         }
@@ -458,18 +477,18 @@ private struct ChoiceCard: View {
             HStack(spacing: 14) {
                 Image(systemName: icon)
                     .font(.title3)
-                    .foregroundStyle(selected ? AnyShapeStyle(Theme.background) : AnyShapeStyle(Theme.accentGradient))
+                    .foregroundStyle(selected ? AnyShapeStyle(Theme.background) : AnyShapeStyle(Theme.accent))
                     .frame(width: 42, height: 42)
-                    .background(selected ? AnyShapeStyle(Theme.accentGradient) : AnyShapeStyle(Theme.card),
+                    .background(selected ? AnyShapeStyle(Theme.accent) : AnyShapeStyle(Theme.card),
                                 in: RoundedRectangle(cornerRadius: 11))
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(title).font(.headline).foregroundStyle(.white)
+                    Text(title).font(.headline).foregroundStyle(Theme.text)
                     Text(subtitle).font(.caption).foregroundStyle(Theme.secondaryText)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 4)
                 Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                    .foregroundStyle(selected ? AnyShapeStyle(Theme.accentGradient) : AnyShapeStyle(Theme.secondaryText))
+                    .foregroundStyle(selected ? AnyShapeStyle(Theme.accent) : AnyShapeStyle(Theme.secondaryText))
             }
             .padding(14).frame(maxWidth: .infinity, alignment: .leading)
             .background(Theme.card, in: RoundedRectangle(cornerRadius: 14))
@@ -489,8 +508,8 @@ private struct EquipmentTile: View {
         Button(action: action) {
             HStack(spacing: 8) {
                 Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                    .foregroundStyle(selected ? AnyShapeStyle(Theme.accentGradient) : AnyShapeStyle(Theme.secondaryText))
-                Text(title).font(.subheadline.weight(.medium)).foregroundStyle(.white)
+                    .foregroundStyle(selected ? AnyShapeStyle(Theme.accent) : AnyShapeStyle(Theme.secondaryText))
+                Text(title).font(.subheadline.weight(.medium)).foregroundStyle(Theme.text)
                     .lineLimit(1).minimumScaleFactor(0.8)
                 Spacer(minLength: 0)
             }
@@ -512,9 +531,9 @@ private struct NumberPill: View {
     var body: some View {
         Button(action: action) {
             Text(label).font(.subheadline.weight(.semibold))
-                .foregroundStyle(selected ? AnyShapeStyle(Theme.background) : AnyShapeStyle(.white))
+                .foregroundStyle(selected ? AnyShapeStyle(Theme.background) : AnyShapeStyle(Theme.text))
                 .frame(maxWidth: .infinity).padding(.vertical, 11)
-                .background(selected ? AnyShapeStyle(Theme.accentGradient) : AnyShapeStyle(Theme.card), in: Capsule())
+                .background(selected ? AnyShapeStyle(Theme.accent) : AnyShapeStyle(Theme.card), in: Capsule())
                 .overlay(Capsule().strokeBorder(selected ? Color.clear : Theme.cardStroke))
         }
         .buttonStyle(.plain)

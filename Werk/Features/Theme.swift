@@ -1,45 +1,77 @@
 import SwiftUI
 
-/// Central design tokens. Tweak here to retune the whole look.
-enum Theme {
-    /// Punchy green accent (solid) — used for system tints that require a Color. A clean vivid green
-    /// pulled from the middle of the gradient below (no olive/yellow muddiness).
-    static let accent = Color(red: 0.44, green: 0.86, blue: 0.51)
+import Observation
 
-    /// The accent gradient: a bright lime up top travelling to a clean emerald at the bottom. The
-    /// hue travel (not just light→dark) gives the "emanating" text/fills their punch without tipping
-    /// into generic neon green.
-    static var accentGradient: LinearGradient {
-        LinearGradient(
-            colors: [
-                Color(red: 0.82, green: 0.97, blue: 0.44),
-                Color(red: 0.16, green: 0.74, blue: 0.52),
-            ],
-            startPoint: .top, endPoint: .bottom
-        )
+enum AppTheme: String, CaseIterable, Identifiable {
+    case classic, slate, spice
+    var id: String { rawValue }
+    var name: String {
+        switch self {
+        case .classic: "Classic"
+        case .slate: "Slate"
+        case .spice: "Spice"
+        }
     }
-    /// Electric-blue gradient for the PR badge — deliberately outside the green family so a record
-    /// reads as its own event, not just another accent fill.
-    static var prGradient: LinearGradient {
-        LinearGradient(
-            colors: [
-                Color(red: 0.45, green: 0.85, blue: 1.0),
-                Color(red: 0.13, green: 0.45, blue: 1.0),
-            ],
-            startPoint: .top, endPoint: .bottom
-        )
+    var colorScheme: ColorScheme { self == .classic ? .dark : .light }
+    var accent: Color {
+        switch self {
+        case .classic: Color(red: 0.44, green: 0.86, blue: 0.51)
+        case .slate: Color(red: 0.19, green: 0.35, blue: 0.51)
+        case .spice: Color(red: 0.76, green: 0.22, blue: 0.10)
+        }
     }
-    /// Near-black app background.
-    static let background = Color(red: 0.035, green: 0.045, blue: 0.05)
-    /// Subtle elevated card fill + hairline stroke.
-    static let card = Color.white.opacity(0.045)
-    static let cardStroke = Color.white.opacity(0.075)
-    /// Opaque twin of `card` — the colour `card` composites to over `background`. Used where a row
-    /// must be opaque (e.g. sliding over a swipe-to-delete action) yet read identical to a card.
-    static let cardSolid = Color(red: 0.078, green: 0.088, blue: 0.093)
-    /// Blue used for RIR.
-    static let rir = Color(red: 0.36, green: 0.62, blue: 1.0)
-    static let secondaryText = Color.white.opacity(0.55)
+    var background: Color {
+        switch self {
+        case .classic: Color(red: 0.035, green: 0.045, blue: 0.05)
+        case .slate: Color(red: 0.97, green: 0.965, blue: 0.95)
+        case .spice: Color(red: 0.99, green: 0.975, blue: 0.97)
+        }
+    }
+    var text: Color {
+        switch self {
+        case .classic: .white
+        case .slate: Color(red: 0.16, green: 0.18, blue: 0.20)
+        case .spice: Color(red: 0.29, green: 0.10, blue: 0.17)
+        }
+    }
+    var secondaryText: Color {
+        switch self {
+        case .classic: .white.opacity(0.55)
+        case .slate: Color(red: 0.43, green: 0.45, blue: 0.46)
+        case .spice: Color(red: 0.46, green: 0.37, blue: 0.39)
+        }
+    }
+}
+
+/// Observation updates colour consumers in place, preserving workout and navigation state.
+@MainActor @Observable
+final class ThemePreferences {
+    static let shared = ThemePreferences()
+    static let storageKey = "appearance.theme"
+    @ObservationIgnored private let defaults: UserDefaults
+    var selection: AppTheme {
+        didSet { defaults.set(selection.rawValue, forKey: Self.storageKey) }
+    }
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        selection = AppTheme(rawValue: defaults.string(forKey: Self.storageKey) ?? "") ?? .classic
+    }
+}
+
+/// Central design tokens, read from the persisted selection by SwiftUI's observation tracking.
+@MainActor
+enum Theme {
+    static var selected: AppTheme { ThemePreferences.shared.selection }
+    static var colorScheme: ColorScheme { selected.colorScheme }
+    static var accent: Color { selected.accent }
+    static var record: Color { selected == .classic ? .cyan : Color(red: 0.55, green: 0.36, blue: 0.16) }
+    static var background: Color { selected.background }
+    static var card: Color { selected == .classic ? Color(red: 0.078, green: 0.088, blue: 0.093) : .white }
+    static var cardSolid: Color { card }
+    static var text: Color { selected.text }
+    static var cardStroke: Color { text.opacity(0.08) }
+    static var rir: Color { accent }
+    static var secondaryText: Color { selected.secondaryText }
 
     /// The subtle pride keyline — six-stripe flag, reads as a hairline unless you look closely.
     static var prideGradient: LinearGradient {
@@ -85,7 +117,7 @@ struct Keyline: View {
 }
 
 extension View {
-    /// Dark rounded card container with a hairline stroke.
+    /// White card with a quiet boundary against the warm canvas.
     func werkCard(cornerRadius: CGFloat = 16) -> some View {
         background(Theme.card, in: RoundedRectangle(cornerRadius: cornerRadius))
             .overlay(RoundedRectangle(cornerRadius: cornerRadius).strokeBorder(Theme.cardStroke, lineWidth: 1))
@@ -93,8 +125,8 @@ extension View {
 }
 
 extension Font {
-    /// Serif display font.
-    static func serif(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font {
-        .system(size: size, weight: weight, design: .serif)
+    /// Clean system display typography shared by headings.
+    static func display(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font {
+        .system(size: size, weight: weight == .regular ? .semibold : weight, design: .default)
     }
 }

@@ -18,19 +18,19 @@ struct MarkdownText: View {
                 switch block {
                 case .heading(let text):
                     Text(inline(text))
-                        .font(.headline).foregroundStyle(.white)
+                        .font(.headline).foregroundStyle(Theme.text)
                         .padding(.top, 6)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 case .bullet(let text):
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text("•").foregroundStyle(Theme.accent)
-                        Text(inline(text)).foregroundStyle(.white)
+                        Text(inline(text)).foregroundStyle(Theme.text)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .font(.callout)
                 case .paragraph(let text):
                     Text(inline(text))
-                        .font(.callout).foregroundStyle(.white)
+                        .font(.callout).foregroundStyle(Theme.text)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }

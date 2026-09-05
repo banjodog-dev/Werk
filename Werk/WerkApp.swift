@@ -69,6 +69,7 @@ struct WerkApp: App {
         // the main-actor context here; doing it now means the first render is already deterministic.
         MainActor.assumeIsolated {
             WorkoutService.deduplicateProgrammes(context: container.mainContext)
+            WorkoutService.deduplicateTrainingProfiles(context: container.mainContext)
             WorkoutService.repairStoredPersonalRecordsIfNeeded(context: container.mainContext)
         }
     }

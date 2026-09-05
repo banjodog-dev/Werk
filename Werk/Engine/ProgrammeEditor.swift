@@ -74,6 +74,7 @@ enum ProgrammeEditor {
                 p.blockStartLoad = seed
                 p.currentRepTarget = p.repMin
                 p.loadEstimated = seed > 0
+                p.loadSource = seed > 0 ? .coldStartEstimate : .bodyweight
                 count += 1
             }
         }
@@ -179,6 +180,7 @@ enum ProgrammeEditor {
         p.loadModeRaw = bp.loadMode.rawValue
         p.bodyweightFactor = bp.bodyweightFactor
         p.loadEstimated = bp.loadEstimated
+        p.loadSource = bp.loadSource
         p.unitCount = bp.unitCount
         p.unilateral = bp.unilateral
         p.metricRaw = bp.metric.rawValue

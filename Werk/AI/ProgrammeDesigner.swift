@@ -51,6 +51,17 @@ struct ProgrammeDesigner {
 
         let (split, dayKinds) = SplitLibrary.days(for: input.daysPerWeek, experience: input.experience)
         let perSession = ProgrammeFactory.exerciseBudget(minutes: input.sessionMinutes)
+        let previous = input.previousExerciseIDs.sorted()
+        let rotationInstruction: String = {
+            switch input.exerciseRotation {
+            case .keepFamiliar:
+                return "Keep successful exercises from the previous programme when they fit the new structure."
+            case .refreshAccessories:
+                return "Keep suitable foundational lifts, but replace previous accessory and isolation exercises whenever a sound equivalent is available."
+            case .maximumVariety:
+                return "Prefer exercises not used in the previous programme throughout, including close compound variations, while preserving the required movement patterns."
+            }
+        }()
 
         let system = """
         You are an expert strength & hypertrophy coach. Design a weekly training split by \
@@ -81,6 +92,8 @@ struct ProgrammeDesigner {
         - Injuries/limitations: \(input.injuries.isEmpty ? "none" : input.injuries)
         - Likes: \(input.likes.isEmpty ? "none stated" : input.likes)
         - Dislikes/avoid: \(input.dislikes.isEmpty ? "none stated" : input.dislikes)
+        - Exercise rotation: \(input.exerciseRotation.display). \(rotationInstruction)
+        - Previous programme exercise ids: \(previous.isEmpty ? "none — this is the first programme" : previous.joined(separator: ", "))
 
         Exercise catalog (id: name [primaryMuscle, pattern]):
         \(menu)
@@ -128,12 +141,19 @@ struct ProgrammeDesigner {
 
     private func map(_ design: AIDesign, input: TrainingInput) -> ProgrammeBlueprint? {
         var days: [DayBlueprint] = []
+        var weeklyUsage: [String: Int] = [:]
         for day in design.days {
             var prescriptions: [PrescriptionBlueprint] = []
             var targets = Set<Muscle>()
+            var usedInDay = Set<String>()
             for item in day.exercises {
-                guard let def = catalog.exercise(id: item.exerciseID) else { continue }
+                guard let proposed = catalog.exercise(id: item.exerciseID) else { continue }
                 let role = ExerciseRole(rawValue: item.role) ?? .accessory
+                let def = ProgrammeFactory.rotatedExercise(
+                    proposed, role: role, input: input, catalog: catalog,
+                    usedInDay: usedInDay, weeklyUsage: weeklyUsage)
+                guard usedInDay.insert(def.id).inserted else { continue }
+                weeklyUsage[def.id, default: 0] += 1
                 prescriptions.append(ProgrammeFactory.makePrescription(def: def, role: role, input: input))
                 targets.insert(def.primaryMuscle)
             }

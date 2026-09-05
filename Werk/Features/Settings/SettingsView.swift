@@ -29,6 +29,7 @@ struct SettingsView: View {
 
     var body: some View {
         WerkScreen(title: "Settings") {
+            themesSection
             apiKeySection
             healthSection
             restAlertsSection
@@ -36,29 +37,36 @@ struct SettingsView: View {
             if let programme = activePrograms.first { programmeSection(programme) }
             aboutSection
         }
-        .confirmationDialog("Delete the current programme and start over?",
+        .confirmationDialog("Archive the current programme and start over?",
                             isPresented: $showDeleteConfirm, titleVisibility: .visible) {
-            Button("Delete & restart", role: .destructive) { deleteActive() }
+            Button("Archive & restart", role: .destructive) { archiveActive() }
             Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Keeps your completed workout history and the old programme's load metadata, then opens the questionnaire for a new design.")
         }
         .confirmationDialog("Regenerate programme with AI?",
                             isPresented: $showRegenConfirm, titleVisibility: .visible) {
             Button("Regenerate", role: .destructive) { regenerate() }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Builds a fresh split from your saved profile and replaces the current programme and its logs. Use this to confirm AI design is working — the result shows whether Claude or the built-in template was used.")
+            Text("Builds a fresh split from your saved profile, archives the current programme, and keeps your workout history. The result shows whether Claude or the built-in template was used.")
         }
         .fileExporter(isPresented: $showExporter, document: exportDocument,
                       contentType: .json, defaultFilename: "werk-backup") { result in
-            if case .success = result { backupNote = "Backup exported." }
+            switch result {
+            case .success: backupNote = "Backup exported."
+            case .failure: backupNote = "Couldn't export the backup. Please try again."
+            }
         }
         .fileImporter(isPresented: $showImporter, allowedContentTypes: [.json]) { result in
-            guard case .success(let url) = result else { return }
-            guard url.startAccessingSecurityScopedResource() else { return }
-            defer { url.stopAccessingSecurityScopedResource() }
-            if let data = try? Data(contentsOf: url) {
-                pendingRestore = data
+            do {
+                let url = try result.get()
+                let scoped = url.startAccessingSecurityScopedResource()
+                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                pendingRestore = try Data(contentsOf: url)
                 showRestoreConfirm = true
+            } catch {
+                backupNote = "Couldn't open the backup. Please try again."
             }
         }
         .confirmationDialog("Restore from this backup?",
@@ -66,7 +74,7 @@ struct SettingsView: View {
             Button("Replace everything", role: .destructive) {
                 if let data = pendingRestore {
                     do { try BackupService.restore(from: data, context: context); backupNote = "Backup restored." }
-                    catch { backupNote = "Couldn't read that backup." }
+                    catch { backupNote = "Couldn't restore the backup: \(error.localizedDescription)" }
                 }
                 pendingRestore = nil
             }
@@ -76,18 +84,51 @@ struct SettingsView: View {
         }
     }
 
+    private var themesSection: some View {
+        CardSection(title: "Themes") {
+            ForEach(AppTheme.allCases) { option in
+                Button {
+                    ThemePreferences.shared.selection = option
+                } label: {
+                    HStack(spacing: 12) {
+                        HStack(spacing: 3) {
+                            Circle().fill(option.text)
+                            Circle().fill(option.accent)
+                        }
+                        .frame(width: 40, height: 17)
+                        .padding(9)
+                        .background(option.background, in: RoundedRectangle(cornerRadius: 9))
+                        .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Theme.cardStroke))
+                        Text(option.name).foregroundStyle(Theme.text)
+                        Spacer()
+                        Image(systemName: Theme.selected == option ? "checkmark.circle.fill" : "circle")
+                            .foregroundStyle(Theme.selected == option ? Theme.accent : Theme.secondaryText)
+                    }
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(option.name)
+                .accessibilityValue(Theme.selected == option ? "Selected" : "Not selected")
+                .accessibilityAddTraits(Theme.selected == option ? .isSelected : [])
+            }
+        }
+    }
+
     private var backupSection: some View {
         CardSection(title: "Backup") {
             Button("Export backup") {
                 if let data = BackupService.export(context: context) {
                     exportDocument = BackupDocument(data: data); showExporter = true
+                } else {
+                    backupNote = "Couldn't create a complete backup. Please try again."
                 }
             }
             Button("Restore from backup", role: .destructive) { showImporter = true }
             if let backupNote {
                 Text(backupNote).font(.footnote).foregroundStyle(Theme.accent)
             }
-            Text("Save your programme + logs to a file, or restore one. iCloud also backs you up automatically across reinstalls.")
+            Text("Save your programme + logs to a file, or restore one. iCloud syncs your data across devices. Keep an exported backup for a separate recovery copy.")
                 .font(.footnote).foregroundStyle(Theme.secondaryText)
         }
     }
@@ -96,7 +137,7 @@ struct SettingsView: View {
         CardSection(title: "Anthropic API key") {
             if keySaved {
                 // User supplied their own key — it takes precedence over the hosted proxy.
-                Label("Using your own key", systemImage: "checkmark.shield").foregroundStyle(Theme.accentGradient)
+                Label("Using your own key", systemImage: "checkmark.shield").foregroundStyle(Theme.accent)
                 Text("AI design calls Anthropic directly with your key (stored in this device's Keychain). Remove it to use Werk's built-in AI service instead.")
                     .font(.footnote).foregroundStyle(Theme.secondaryText)
                 Button("Remove key", role: .destructive) {
@@ -104,7 +145,7 @@ struct SettingsView: View {
                 }
             } else if APIKeyProvider.usingHostedProxy {
                 // Default shipping state — AI works with no key, via the proxy.
-                Label("AI runs through Werk's service", systemImage: "checkmark.shield").foregroundStyle(Theme.accentGradient)
+                Label("AI runs through Werk's service", systemImage: "checkmark.shield").foregroundStyle(Theme.accent)
                 Text("No key needed — AI design works out of the box. Optionally add your own Anthropic key below to use your own account instead.")
                     .font(.footnote).foregroundStyle(Theme.secondaryText)
                 keyEntryField
@@ -123,7 +164,7 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 8) {
             // White, not black — same dark-field/black-text invisibility as the add-exercise field.
             SecureField("sk-ant-…", text: $apiKey)
-                .textFieldStyle(.roundedBorder).foregroundStyle(.white).tint(Theme.accent)
+                .textFieldStyle(.roundedBorder).foregroundStyle(Theme.text).tint(Theme.accent)
             Button("Save key") {
                 let trimmed = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !trimmed.isEmpty else { return }
@@ -175,7 +216,7 @@ struct SettingsView: View {
     private var restAlertsSection: some View {
         CardSection(title: "Rest alerts") {
             Label("Chime and notification", systemImage: "bell.and.waves.left.and.right")
-                .foregroundStyle(Theme.accentGradient)
+                .foregroundStyle(Theme.accent)
             Text("Werk plays a two-note chime when rest ends and posts the next exercise as a notification fallback. It does not generate a coach voice.")
                 .font(.footnote).foregroundStyle(Theme.secondaryText)
             Text("If Siri speaks the notification through AirPods, CarPlay or Apple Watch, that is Apple's Announce Notifications setting. It can differ by person and device.")
@@ -224,27 +265,32 @@ struct SettingsView: View {
         }
     }
 
-    private func deleteActive() {
-        RestActivityController.end()   // deleting the programme abandons any in-progress workout — clear its Live Activity
-        for programme in activePrograms { context.delete(programme) }
+    private func archiveActive() {
+        RestActivityController.end()   // starting over abandons any in-progress workout — clear its Live Activity
+        for programme in activePrograms { programme.isActive = false }
         try? context.save()
     }
 
     /// Re-run the designer from the saved profile and replace the active programme, recording
     /// whether Claude or the built-in template produced it — a verifiable, on-demand check.
     private func regenerate() {
-        guard let input = profiles.first?.input else {
+        guard var input = profiles.first?.input else {
             regenNote = "No saved profile to regenerate from."
             return
         }
+        input.previousExerciseIDs = Set(activePrograms.flatMap { programme in
+            programme.sortedDays.flatMap { day in
+                day.sortedPrescriptions.filter { !$0.oneOff }.map(\.exerciseID)
+            }
+        })
         isRegenerating = true
         regenNote = nil
         Task {
             let (blueprint, source) = await ProgrammeDesigner().design(input: input)
             await MainActor.run {
                 RestActivityController.end()   // replacing the programme abandons any in-progress workout
-                for programme in activePrograms { context.delete(programme) }
                 let programme = WorkoutService.insert(blueprint, into: context)
+                WorkoutService.seedNewProgrammeLoadsFromHistory(programme, context: context)
                 programme.applyDesign(source)
                 try? context.save()
                 switch source {

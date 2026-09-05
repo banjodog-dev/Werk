@@ -30,7 +30,7 @@ struct AddExerciseView: View {
                                 Text("Finding a good addition…").foregroundStyle(Theme.secondaryText)
                             }
                         } else if let rec = recommendation {
-                            Text(rec.def.name).font(.serif(22)).foregroundStyle(.white)
+                            Text(rec.def.name).font(.display(22)).foregroundStyle(Theme.text)
                             Text("\(rec.def.primaryMuscle.display) · \(rec.role.rawValue.capitalized)")
                                 .font(.caption).foregroundStyle(Theme.secondaryText)
                             Text(rec.rationale).font(.subheadline).foregroundStyle(Theme.secondaryText)
@@ -51,7 +51,7 @@ struct AddExerciseView: View {
                         // DARK background and black text was invisible as you typed it.
                         TextField("Exercise name", text: $customName)
                             .textFieldStyle(.roundedBorder)
-                            .foregroundStyle(.white)
+                            .foregroundStyle(Theme.text)
                             .tint(Theme.accent)
                             .autocorrectionDisabled()
                             .textInputAutocapitalization(.words)
