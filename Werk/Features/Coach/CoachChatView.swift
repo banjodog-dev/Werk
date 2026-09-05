@@ -44,7 +44,7 @@ struct CoachChatView: View {
                 }
                 inputBar
             }
-            .background(Theme.background)
+            .background { ThemeCanvas() }
             .navigationTitle("Coach")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Done") { dismiss() }.bold() } }
@@ -161,7 +161,7 @@ struct ProposedActionCard: View {
                     Button(action: onApply) {
                         Text(action.applyLabel).font(.subheadline.weight(.semibold))
                             .frame(maxWidth: .infinity).padding(.vertical, 10)
-                            .background(Theme.accent, in: RoundedRectangle(cornerRadius: 11))
+                            .background(Theme.accentFill, in: RoundedRectangle(cornerRadius: 11))
                             .foregroundStyle(Theme.background)
                     }
                     .buttonStyle(.plain)

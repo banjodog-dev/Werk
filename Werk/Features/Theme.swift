@@ -3,13 +3,14 @@ import SwiftUI
 import Observation
 
 enum AppTheme: String, CaseIterable, Identifiable {
-    case classic, slate, spice
+    case classic, slate, spice, prism
     var id: String { rawValue }
     var name: String {
         switch self {
         case .classic: "Classic"
         case .slate: "Slate"
         case .spice: "Spice"
+        case .prism: "Prism"
         }
     }
     var colorScheme: ColorScheme { self == .classic ? .dark : .light }
@@ -18,6 +19,7 @@ enum AppTheme: String, CaseIterable, Identifiable {
         case .classic: Color(red: 0.44, green: 0.86, blue: 0.51)
         case .slate: Color(red: 0.19, green: 0.35, blue: 0.51)
         case .spice: Color(red: 0.76, green: 0.22, blue: 0.10)
+        case .prism: Color(red: 0.36, green: 0.24, blue: 0.67)
         }
     }
     var background: Color {
@@ -25,6 +27,7 @@ enum AppTheme: String, CaseIterable, Identifiable {
         case .classic: Color(red: 0.035, green: 0.045, blue: 0.05)
         case .slate: Color(red: 0.97, green: 0.965, blue: 0.95)
         case .spice: Color(red: 0.99, green: 0.975, blue: 0.97)
+        case .prism: Color(red: 0.95, green: 0.95, blue: 0.99)
         }
     }
     var text: Color {
@@ -32,6 +35,7 @@ enum AppTheme: String, CaseIterable, Identifiable {
         case .classic: .white
         case .slate: Color(red: 0.16, green: 0.18, blue: 0.20)
         case .spice: Color(red: 0.29, green: 0.10, blue: 0.17)
+        case .prism: Color(red: 0.16, green: 0.15, blue: 0.29)
         }
     }
     var secondaryText: Color {
@@ -39,6 +43,7 @@ enum AppTheme: String, CaseIterable, Identifiable {
         case .classic: .white.opacity(0.55)
         case .slate: Color(red: 0.43, green: 0.45, blue: 0.46)
         case .spice: Color(red: 0.46, green: 0.37, blue: 0.39)
+        case .prism: Color(red: 0.39, green: 0.38, blue: 0.49)
         }
     }
 }
@@ -72,6 +77,13 @@ enum Theme {
     static var cardStroke: Color { text.opacity(0.08) }
     static var rir: Color { accent }
     static var secondaryText: Color { selected.secondaryText }
+
+    static var accentFill: AnyShapeStyle {
+        selected == .prism
+            ? AnyShapeStyle(LinearGradient(colors: [accent, Color(red: 0.19, green: 0.37, blue: 0.57)],
+                                           startPoint: .topLeading, endPoint: .bottomTrailing))
+            : AnyShapeStyle(accent)
+    }
 
     /// The subtle pride keyline — six-stripe flag, reads as a hairline unless you look closely.
     static var prideGradient: LinearGradient {
@@ -116,11 +128,56 @@ struct Keyline: View {
     }
 }
 
+/// Stationary pools of colour give the glass depth without distracting from a running workout.
+struct ThemeCanvas: View {
+    var body: some View {
+        ZStack {
+            Theme.background
+            if Theme.selected == .prism {
+                GeometryReader { proxy in
+                    RadialGradient(colors: [Color(red: 0.77, green: 0.68, blue: 0.98).opacity(0.65), .clear],
+                                   center: .topLeading, startRadius: 0, endRadius: proxy.size.height * 0.72)
+                    RadialGradient(colors: [Color(red: 0.60, green: 0.86, blue: 0.92).opacity(0.62), .clear],
+                                   center: .trailing, startRadius: 0, endRadius: proxy.size.height * 0.6)
+                    RadialGradient(colors: [Color(red: 0.98, green: 0.76, blue: 0.86).opacity(0.52), .clear],
+                                   center: .bottomLeading, startRadius: 0, endRadius: proxy.size.height * 0.5)
+                }
+            }
+        }
+        .ignoresSafeArea()
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
+private struct WerkSurface: ViewModifier {
+    let cornerRadius: CGFloat
+    let outlined: Bool
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius)
+        if Theme.selected == .prism && !reduceTransparency {
+            content
+                .background(.ultraThinMaterial, in: shape)
+                .background(Color.white.opacity(0.32), in: shape)
+                .overlay(shape.strokeBorder(
+                    LinearGradient(colors: [.white.opacity(0.95), .white.opacity(0.25), Color.white.opacity(0.7)],
+                                   startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 1))
+                .shadow(color: Theme.accent.opacity(0.06), radius: 16, y: 6)
+        } else {
+            content.background(Theme.card, in: shape)
+                .overlay(shape.strokeBorder(outlined ? Theme.cardStroke : .clear, lineWidth: 1))
+        }
+    }
+}
+
 extension View {
-    /// White card with a quiet boundary against the warm canvas.
     func werkCard(cornerRadius: CGFloat = 16) -> some View {
-        background(Theme.card, in: RoundedRectangle(cornerRadius: cornerRadius))
-            .overlay(RoundedRectangle(cornerRadius: cornerRadius).strokeBorder(Theme.cardStroke, lineWidth: 1))
+        modifier(WerkSurface(cornerRadius: cornerRadius, outlined: true))
+    }
+    func werkSurface(cornerRadius: CGFloat = 14) -> some View {
+        modifier(WerkSurface(cornerRadius: cornerRadius, outlined: false))
     }
 }
 
@@ -128,5 +185,24 @@ extension Font {
     /// Clean system display typography shared by headings.
     static func display(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font {
         .system(size: size, weight: weight == .regular ? .semibold : weight, design: .default)
+    }
+}
+
+
+/// A short, interruptible press response. No idle animation or delayed action dispatch.
+struct WerkPressStyle: ButtonStyle {
+    var filled = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .padding(.horizontal, filled ? 13 : 0)
+            .padding(.vertical, filled ? 8 : 0)
+            .background(Theme.accent.opacity(filled ? 0.10 : 0), in: Capsule())
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.97 : 1)
+            .opacity(!isEnabled ? 0.45 : configuration.isPressed ? 0.78 : 1)
+            .animation(reduceMotion ? nil : .spring(response: 0.24, dampingFraction: 0.78),
+                       value: configuration.isPressed)
     }
 }

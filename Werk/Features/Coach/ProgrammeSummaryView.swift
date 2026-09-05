@@ -20,7 +20,7 @@ struct ProgrammeSummaryView: View {
                         Image(systemName: "sparkles")
                             .font(.subheadline.weight(.bold)).foregroundStyle(Theme.background)
                             .frame(width: 30, height: 30)
-                            .background(Theme.accent, in: RoundedRectangle(cornerRadius: 8))
+                            .background(Theme.accentFill, in: RoundedRectangle(cornerRadius: 8))
                         Text(programme.designSource == .ai ? "Designed by Claude" : "How this was built")
                             .font(.title3.weight(.semibold)).foregroundStyle(Theme.text)
                         Spacer()
@@ -40,7 +40,7 @@ struct ProgrammeSummaryView: View {
                 .padding(20)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .background(Theme.background)
+            .background { ThemeCanvas() }
             .navigationTitle("Your programme")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Done") { dismiss() }.bold() } }

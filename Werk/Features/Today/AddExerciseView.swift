@@ -72,7 +72,7 @@ struct AddExerciseView: View {
                 }
                 .padding(20)
             }
-            .background(Theme.background)
+            .background { ThemeCanvas() }
             .navigationTitle("Add exercise")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }

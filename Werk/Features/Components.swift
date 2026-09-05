@@ -18,7 +18,7 @@ struct WerkScreen<Content: View, Trailing: View>: View {
                 .padding(.bottom, 30)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .background(Theme.background)
+            .background { ThemeCanvas() }
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.large)
             .toolbar { ToolbarItem(placement: .topBarTrailing) { trailing } }

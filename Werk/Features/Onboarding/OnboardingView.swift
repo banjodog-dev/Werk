@@ -116,7 +116,7 @@ struct OnboardingQuestionnaire: View {
                     HStack(spacing: 4) { Text("Next"); Image(systemName: "chevron.right") }
                         .font(.subheadline.weight(.semibold)).foregroundStyle(Theme.background)
                         .padding(.horizontal, 20).padding(.vertical, 11)
-                        .background(Theme.accent, in: Capsule())
+                        .background(Theme.accentFill, in: Capsule())
                 }
                 .buttonStyle(.plain)
                 .disabled(!canAdvance)
@@ -302,7 +302,7 @@ struct OnboardingQuestionnaire: View {
                         }
                         .font(.headline).foregroundStyle(Theme.background)
                         .frame(maxWidth: .infinity).padding(.vertical, 15)
-                        .background(Theme.accent, in: RoundedRectangle(cornerRadius: 14))
+                        .background(Theme.accentFill, in: RoundedRectangle(cornerRadius: 14))
                     }
                     .buttonStyle(.plain)
                     .disabled(isGenerating || equipment.isEmpty)

@@ -124,7 +124,7 @@ struct TodayView: View {
                                            description: Text("You've logged every session. Add or regenerate a programme in Settings."))
                 }
             }
-            .background(Theme.background)
+            .background { ThemeCanvas() }
             .navigationTitle("Today")
             .navigationBarTitleDisplayMode(.large)
             .toolbar {
@@ -517,7 +517,7 @@ private struct SessionScroll: View {
                     Button { showCompleteConfirm = true } label: {
                         Text("Complete session").font(.headline)
                             .frame(maxWidth: .infinity).padding(.vertical, 15)
-                            .background(Theme.accent, in: RoundedRectangle(cornerRadius: 14))
+                            .background(Theme.accentFill, in: RoundedRectangle(cornerRadius: 14))
                             .foregroundStyle(Theme.background)
                     }
                     .disabled(!WorkoutService.canComplete(session))
@@ -650,10 +650,10 @@ private struct SessionScroll: View {
                     .font(.title3.weight(.semibold))
                     .foregroundStyle(Theme.background)
                     .frame(width: 52, height: 52)
-                    .background(Theme.accent, in: Circle())
+                    .background(Theme.accentFill, in: Circle())
                     .shadow(color: Theme.text.opacity(0.10), radius: 6, y: 2)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(WerkPressStyle())
             .padding(.trailing, 20)
             .padding(.bottom, barShowing ? 104 : 28)
             .animation(.easeInOut(duration: 0.2), value: barShowing)
@@ -668,7 +668,7 @@ private struct SessionScroll: View {
                     .font(.subheadline.weight(.bold))
                     .foregroundStyle(Theme.background)
                     .frame(width: 30, height: 30)
-                    .background(Theme.accent, in: RoundedRectangle(cornerRadius: 8))
+                    .background(Theme.accentFill, in: RoundedRectangle(cornerRadius: 8))
                 Text(session.isTravel ? "Travel session" : "Week \(session.week) · Block \(session.blockNumber)")
                     .font(.subheadline.weight(.medium)).foregroundStyle(Theme.secondaryText)
                 Spacer()
@@ -689,7 +689,7 @@ private struct SessionScroll: View {
                     }
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(WerkPressStyle())
 
                 if daysExpanded {
                     VStack(spacing: 0) {
@@ -745,7 +745,7 @@ private struct SessionScroll: View {
             .contentShape(Rectangle())
             .padding(.vertical, 8)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(WerkPressStyle())
     }
 
     /// A "limited gym" entry at the foot of the week list — opens the travel-session setup instead
@@ -769,7 +769,7 @@ private struct SessionScroll: View {
             .contentShape(Rectangle())
             .padding(.vertical, 8)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(WerkPressStyle())
     }
 
     private func dayDetail(_ day: WorkoutService.DaySchedule) -> String {
@@ -814,9 +814,10 @@ private struct WorkoutTimerRow: View {
             Button(action: onStart) {
                 Label("Start workout", systemImage: "play.fill")
                     .font(.headline).frame(maxWidth: .infinity).padding(.vertical, 10)
-                    .background(Theme.accent, in: RoundedRectangle(cornerRadius: 11))
+                    .background(Theme.accentFill, in: RoundedRectangle(cornerRadius: 11))
                     .foregroundStyle(Theme.background)
             }
+            .buttonStyle(WerkPressStyle())
         }
     }
 }
@@ -1007,7 +1008,7 @@ private struct ExerciseCard: View {
             }
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(WerkPressStyle())
         .sheet(isPresented: $showNotes) {
             ExerciseNotesSheet(exerciseName: displayName, prescription: prescription, sessionNote: sessionNote)
         }
@@ -1215,7 +1216,7 @@ private struct ExerciseCard: View {
                     }
                 }
                 .padding(14)
-                .background(Theme.card, in: RoundedRectangle(cornerRadius: 14))
+                .werkSurface(cornerRadius: 14)
             } else {
                 // Pre-start: a compact preview of today's target — no tick marks, no fields.
                 previewBody
@@ -1272,7 +1273,7 @@ private struct ExerciseNotesSheet: View {
                 }
                 .padding(20)
             }
-            .background(Theme.background)
+            .background { ThemeCanvas() }
             .navigationTitle(exerciseName)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -1332,7 +1333,7 @@ private struct RIRHeaderLabel: View {
         Button { showInfo = true } label: {
             Text("RIR").foregroundStyle(Theme.accent)   // subtle tint = "tap me"
         }
-        .buttonStyle(.plain)
+        .buttonStyle(WerkPressStyle())
         .popover(isPresented: $showInfo) {
             Text("RIR — reps in reserve: how many more reps you could have done before failure. Lower is harder; 0 means all-out.")
                 .font(.footnote)
@@ -1354,6 +1355,7 @@ enum RestCue: Equatable {
 }
 
 private struct SetRow: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Bindable var log: SetLog
     let units: Units
     let displayUnits: Units
@@ -1368,7 +1370,6 @@ private struct SetRow: View {
     // Completion micro-animation state — all local to the row, so celebrating one set never
     // re-renders its siblings (each row already observes only its own log).
     @State private var completionPulse = 0    // bumped ONLY on tick, so untick stays silent
-    @State private var iconPop = false        // brief scale-up of the checkmark
     @State private var rowFlash = false       // one-shot accent wash over the row
 
     // Timed-hold state (duration metric only). `holding` gates the countdown loop; `holdRemaining`
@@ -1418,7 +1419,7 @@ private struct SetRow: View {
                 Button { stopHold() } label: {
                     Image(systemName: "stop.circle.fill").font(.title2)
                 }
-                .buttonStyle(.plain).foregroundStyle(Theme.secondaryText)
+                .buttonStyle(WerkPressStyle()).foregroundStyle(Theme.secondaryText)
             } else if log.completed {
                 Text(Format.hold(log.actualReps))
                     .font(.title3.weight(.medium).monospacedDigit()).foregroundStyle(Theme.accent)
@@ -1437,7 +1438,7 @@ private struct SetRow: View {
                 Button { startHold() } label: {
                     Image(systemName: "play.circle.fill").font(.title2)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(WerkPressStyle())
                 .foregroundStyle(isActive ? AnyShapeStyle(Theme.accent) : AnyShapeStyle(Theme.secondaryText))
                 .disabled(!isActive)
             }
@@ -1501,10 +1502,9 @@ private struct SetRow: View {
                 Button { toggle() } label: {
                     Image(systemName: log.completed ? "checkmark.circle.fill" : "circle")
                         .font(.title3).foregroundStyle(log.completed ? AnyShapeStyle(Theme.accent) : AnyShapeStyle(Theme.secondaryText))
-                        .symbolEffect(.bounce, value: completionPulse)
-                        .scaleEffect(iconPop ? 1.25 : 1)
+                        .symbolEffect(.bounce, options: .speed(1.5), value: reduceMotion ? 0 : completionPulse)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(WerkPressStyle())
                 .disabled(!isActive)
                 .accessibilityLabel("\(log.exerciseName), \(label) \(log.setIndex + 1)")
                 .accessibilityValue(log.completed ? "Completed" : "Not completed")
@@ -1520,7 +1520,7 @@ private struct SetRow: View {
                 }
             }
             .frame(width: SetColumns.setW, alignment: .leading)
-            .animation(.spring(response: 0.35, dampingFraction: 0.6),
+            .animation(reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.85),
                        value: log.isPR || log.isLoadMilestone)
 
             Spacer(minLength: 0)
@@ -1605,10 +1605,10 @@ private struct SetRow: View {
         celebrate()
     }
 
-    /// The set-completion moment: checkmark bounce + spring pop, a fading accent wash over the row,
+    /// The set-completion moment: a quick checkmark bounce, a fading accent wash over the row,
     /// and a haptic — notification-success for a PR, light impact otherwise (the PR haptic REPLACES
-    /// the normal one; they never stack). Pop/flash are switched on un-animated so they render with
-    /// the very tick, then eased back a runloop later — doing both writes in one update would let
+    /// the normal one; they never stack). The highlight is switched on without animation with
+    /// the tick, then eased back a runloop later — doing both writes in one update would let
     /// SwiftUI coalesce them into no visible change at all.
     private func celebrate() {
         completionPulse += 1
@@ -1621,10 +1621,9 @@ private struct SetRow: View {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
         }
         #endif
-        iconPop = true
+        guard !reduceMotion else { return }
         rowFlash = true
         Task { @MainActor in
-            withAnimation(.spring(response: 0.3, dampingFraction: 0.55)) { iconPop = false }
             withAnimation(.easeOut(duration: 0.5)) { rowFlash = false }
         }
     }
@@ -1720,7 +1719,7 @@ private struct ExerciseHowToSheet: View {
                 }
                 .padding(20)
             }
-            .background(Theme.background)
+            .background { ThemeCanvas() }
             .navigationTitle(name)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -1776,7 +1775,7 @@ private struct ExerciseHistorySheet: View {
                 }
                 .padding(20)
             }
-            .background(Theme.background)
+            .background { ThemeCanvas() }
             .navigationTitle(name)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -1945,6 +1944,16 @@ private struct LoopingVideoView: View {
 /// Bottom rest-timer bar with progress, ±15s and skip. Tapping the header (not the buttons) scrolls
 /// the exercise list back to the lift being rested for.
 private struct RestTimerBar: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var adjustmentCount = 0
+
+    private func adjust(_ seconds: Int) {
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) {
+            timer.add(seconds)
+            adjustmentCount += 1
+        }
+    }
+
     let timer: RestTimer
     /// Fired when the header row is tapped — scrolls the list back to this rest's exercise.
     var onTap: () -> Void = {}
@@ -1960,19 +1969,21 @@ private struct RestTimerBar: View {
                     Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).foregroundStyle(Theme.secondaryText)
                     Spacer()
                     Text(timer.label).font(.title3.monospacedDigit().bold()).foregroundStyle(Theme.accent)
+                        .contentTransition(reduceMotion ? .identity : .numericText())
                 }
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(WerkPressStyle())
             ProgressView(value: timer.remainingFraction).tint(Theme.accent)
             HStack {
-                Button("−15s") { timer.add(-15) }
+                Button("−15s") { adjust(-15) }
                 Spacer()
-                Button("+15s") { timer.add(15) }
+                Button("+15s") { adjust(15) }
                 Spacer()
                 Button("Skip") { timer.skip() }.bold()
             }
-            .font(.subheadline).buttonStyle(.bordered).tint(Theme.accent)
+            .font(.subheadline).buttonStyle(WerkPressStyle(filled: true)).tint(Theme.accent)
+            .sensoryFeedback(.selection, trigger: adjustmentCount)
         }
         .padding(14)
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16))
@@ -2008,7 +2019,7 @@ private struct ContinuationCueBar: View {
             Button { onDismiss() } label: {
                 Image(systemName: "xmark.circle.fill").font(.title3).foregroundStyle(Theme.secondaryText)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(WerkPressStyle())
         }
         .padding(14)
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16))
@@ -2132,7 +2143,7 @@ private struct SessionSummaryView: View {
                 .padding(.horizontal, 20)
                 .padding(.bottom, 30)
             }
-            .background(Theme.background)
+            .background { ThemeCanvas() }
             .navigationTitle("\(summary.dayName) · Week \(summary.week)")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

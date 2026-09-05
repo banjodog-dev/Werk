@@ -50,7 +50,7 @@ struct EditSessionView: View {
                 .padding(.bottom, 30)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .background(Theme.background)
+            .background { ThemeCanvas() }
             .navigationTitle("Edit workout")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

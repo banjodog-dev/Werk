@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 import UIKit
 
 struct SettingsView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.modelContext) private var context
     @Environment(\.openURL) private var openURL
     @Query(filter: #Predicate<Programme> { $0.isActive }) private var activePrograms: [Programme]
@@ -88,12 +89,16 @@ struct SettingsView: View {
         CardSection(title: "Themes") {
             ForEach(AppTheme.allCases) { option in
                 Button {
-                    ThemePreferences.shared.selection = option
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.25)) {
+                        ThemePreferences.shared.selection = option
+                    }
                 } label: {
                     HStack(spacing: 12) {
                         HStack(spacing: 3) {
                             Circle().fill(option.text)
-                            Circle().fill(option.accent)
+                            Circle().fill(option == .prism
+                                ? AnyShapeStyle(LinearGradient(colors: [option.accent, .cyan], startPoint: .topLeading, endPoint: .bottomTrailing))
+                                : AnyShapeStyle(option.accent))
                         }
                         .frame(width: 40, height: 17)
                         .padding(9)
@@ -107,12 +112,13 @@ struct SettingsView: View {
                     .frame(minHeight: 44)
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(WerkPressStyle())
                 .accessibilityLabel(option.name)
                 .accessibilityValue(Theme.selected == option ? "Selected" : "Not selected")
                 .accessibilityAddTraits(Theme.selected == option ? .isSelected : [])
             }
         }
+        .sensoryFeedback(.selection, trigger: Theme.selected)
     }
 
     private var backupSection: some View {

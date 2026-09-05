@@ -137,7 +137,7 @@ struct ProgrammeView: View {
                     .font(.title3.weight(.bold))
                     .foregroundStyle(Theme.background)
                     .frame(width: 40, height: 40)
-                    .background(Theme.accent, in: RoundedRectangle(cornerRadius: 11))
+                    .background(Theme.accentFill, in: RoundedRectangle(cornerRadius: 11))
                 VStack(alignment: .leading, spacing: 3) {
                     Text(insight.isComplete ? "Programme complete" : "Week \(insight.currentWeek) of \(programme.totalWeeks)")
                         .font(.display(27, .semibold)).foregroundStyle(Theme.text)
@@ -579,7 +579,7 @@ struct ProgrammeView: View {
                     Image(systemName: "sparkles")
                         .font(.subheadline.weight(.bold)).foregroundStyle(Theme.background)
                         .frame(width: 30, height: 30)
-                        .background(Theme.accent, in: RoundedRectangle(cornerRadius: 8))
+                        .background(Theme.accentFill, in: RoundedRectangle(cornerRadius: 8))
                     VStack(alignment: .leading, spacing: 2) {
                         Text("How this was designed").font(.subheadline.weight(.medium)).foregroundStyle(Theme.text)
                         Text("The logic behind your exercise selection and structure")

@@ -37,6 +37,15 @@ Required on the first external submission — fill these in ASC:
 
 ## 4. "What to Test" (per-build notes — optional but recommended)
 
+**Build 49 (1.2.2) — selectable themes and workout polish:**
+
+> - Choose Classic, Slate, Spice or the new frosted-glass Prism theme in Settings → Themes. Your selection should persist after relaunch.
+> - Check that switching themes keeps your running workout, entered sets and timer intact.
+> - Try the refined workout list, exercise demo/notes/swap menus, and drop-set/rest-pause flows.
+> - Try the subtle button and set-completion feedback, plus rolling rest-timer digits when adding or subtracting 15 seconds. Check Reduce Motion and Reduce Transparency.
+> - Check accurate load display, swapped exercise demos, and backup export/restore including notes and setup reminders.
+> - Flag readability, touch-target or contrast issues, particularly with larger text and on a physical iPhone.
+
 **Build 48 (1.2.2) — safer new programmes and intentional exercise variety:**
 
 > This build fixes programme regeneration carrying old personal-best progression into a supposedly
