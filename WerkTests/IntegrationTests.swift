@@ -23,6 +23,39 @@ final class IntegrationTests: XCTestCase {
         injuries: "", likes: "", dislikes: ""
     )
 
+    func testNewProgrammeWorkoutRIRMatchesDashboardAfterPreviousProgramme() throws {
+        let context = try makeContext()
+        let previous = WorkoutService.insert(ProgrammeFactory.make(input: input), into: context)
+        let previousSession = try XCTUnwrap(WorkoutService.session(
+            for: previous, week: 2, dayIndex: 0, context: context))
+        WorkoutService.start(previousSession, context: context)
+        for log in previousSession.sortedLogs where !log.isWarmup {
+            log.rir = 2
+            log.completed = true
+        }
+        WorkoutService.complete(previousSession, programme: previous, context: context)
+
+        let programme = WorkoutService.insert(ProgrammeFactory.make(input: input), into: context)
+        WorkoutService.seedNewProgrammeLoadsFromHistory(programme, context: context)
+        let plan = try XCTUnwrap(WorkoutService.weekPlan(for: programme, context: context))
+        XCTAssertEqual(plan.week, 1)
+
+        for day in programme.sortedDays {
+            let workout = try XCTUnwrap(WorkoutService.session(
+                for: programme, week: plan.week, dayIndex: day.dayIndex, context: context))
+            let insight = ProgrammeInsights.snapshot(programme: programme, sessions: [workout])
+            let target = Periodization.targetRIR(at: Periodization.position(
+                week: insight.currentWeek, accumulationWeeks: programme.accumulationWeeks))
+            XCTAssertEqual(target, 3)
+            let rows = workout.sortedLogs.filter { !$0.isWarmup }
+            XCTAssertFalse(rows.isEmpty)
+            for row in rows {
+                XCTAssertEqual(row.prescribedRIR, target, "\(day.name): \(row.exerciseName)")
+                XCTAssertEqual(row.rir, target, "A new workout must not inherit the old recorded RIR")
+            }
+        }
+    }
+
     func testStoredWeightedPullUpFalsePRIsRepairedChronologically() throws {
         let context = try makeContext()
         let programme = Programme()

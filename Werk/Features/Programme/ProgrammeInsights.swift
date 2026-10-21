@@ -94,14 +94,12 @@ enum ProgrammeInsights {
         let isComplete = next == nil && totalSlots > 0
         let currentWeek = min(next?.week ?? totalWeeks, totalWeeks)
         let currentDayIndex = next?.dayIndex ?? days.first?.dayIndex ?? 0
-        let position = Periodization.position(week: currentWeek,
-                                              accumulationWeeks: programme.accumulationWeeks)
+        let position = programme.position(week: currentWeek)
 
         let blockSessions = sessions.filter {
-            $0.isComplete && !$0.isTravel &&
+            $0.isComplete && !$0.isTravel && !$0.isBonus &&
             (1...totalWeeks).contains($0.week) &&
-            Periodization.position(week: $0.week,
-                                   accumulationWeeks: programme.accumulationWeeks).blockNumber == position.blockNumber
+            programme.position(week: $0.week).blockNumber == position.blockNumber
         }
         let standingExerciseIDs = Set(days.flatMap(\.sortedPrescriptions)
             .filter { !$0.oneOff }
@@ -135,8 +133,7 @@ enum ProgrammeInsights {
         if position.isDeload {
             sessionsUntilDeload = 0
         } else if let deloadWeek = (currentWeek...totalWeeks).first(where: {
-            Periodization.position(week: $0,
-                                   accumulationWeeks: programme.accumulationWeeks).isDeload
+            programme.position(week: $0).isDeload
         }) {
             sessionsUntilDeload = (currentWeek..<deloadWeek).reduce(0) { count, week in
                 count + days.filter { !resolved.contains(Slot(week: week, dayIndex: $0.dayIndex)) }.count
@@ -155,7 +152,11 @@ enum ProgrammeInsights {
             $0.isComplete && $0.date >= windowStart && $0.date <= now
         }.count
         let cadence = Double(completedInWindow) / Double(elapsedDays) * 7
-        let forecastPace = cadence >= 0.25 ? cadence : Double(max(1, days.count))
+        let scheduledInWindow = sessions.filter {
+            $0.isComplete && !$0.isBonus && $0.countsTowardProgrammeWeek && $0.date >= windowStart && $0.date <= now
+        }.count
+        let scheduledCadence = Double(scheduledInWindow) / Double(elapsedDays) * 7
+        let forecastPace = scheduledCadence >= 0.25 ? scheduledCadence : Double(max(1, days.count))
         let projectedFinish = isComplete ? nil : calendar.date(
             byAdding: .day,
             value: Int(ceil(Double(max(0, totalSlots - resolved.count)) / forecastPace * 7)),
@@ -183,7 +184,7 @@ enum ProgrammeInsights {
     nonisolated static func recentAdaptations(programme: Programme, sessions: [WorkoutSession])
     -> [ProgrammeAdaptation] {
         let eligible = sessions
-            .filter { $0.isComplete && !$0.isTravel }
+            .filter { $0.isComplete && !$0.isTravel && !$0.isBonus && $0.date >= (programme.baselineResetAt ?? .distantPast) }
             .sorted { $0.date > $1.date }
 
         var latestByDay: [Int: WorkoutSession] = [:]
@@ -197,14 +198,8 @@ enum ProgrammeInsights {
             let logsByOrder = Dictionary(grouping: (session.setLogs ?? []).filter {
                 !$0.isWarmup && $0.completed && $0.countsForProgression
             }, by: \.order)
-            let completedPosition = Periodization.position(
-                week: session.week,
-                accumulationWeeks: programme.accumulationWeeks
-            )
-            let nextPosition = Periodization.position(
-                week: session.week + 1,
-                accumulationWeeks: programme.accumulationWeeks
-            )
+            let completedPosition = programme.position(week: session.week)
+            let nextPosition = programme.position(week: session.week + 1)
 
             for prescription in day.sortedPrescriptions where !prescription.oneOff {
                 let logs = (logsByOrder[prescription.order] ?? []).filter {
@@ -300,7 +295,7 @@ enum ProgrammeInsights {
             let schedules = days.map { day -> WorkoutService.DaySchedule in
                 let resolvers = currentResolvers.filter { $0.dayIndex == day.dayIndex }
                 let lastCompleted = sessions.lazy
-                    .filter { $0.dayIndex == day.dayIndex && $0.isComplete && !$0.isTravel }
+                    .filter { $0.dayIndex == day.dayIndex && $0.isComplete && !$0.isTravel && !$0.isBonus }
                     .map(\.date).max()
                 return WorkoutService.DaySchedule(
                     dayIndex: day.dayIndex,

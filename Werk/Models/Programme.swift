@@ -32,6 +32,13 @@ final class Programme {
     var title: String = String(localized: "Programme")   // localised at creation (e.g. "Program" in en-US)
     var goalRaw: String = Goal.hypertrophy.rawValue
     var splitTypeRaw: String = SplitType.upperLower.rawValue
+    var trainingModeRaw: String = "standard"
+    var baselineResetAt: Date? = nil
+    var isEssentials: Bool { trainingModeRaw == "essentials" }
+    func position(week: Int) -> BlockPosition {
+        Periodization.position(week: week, accumulationWeeks: isEssentials ? max(totalWeeks, accumulationWeeks) : accumulationWeeks, steadyRIR: isEssentials ? 2 : nil)
+    }
+    var isRebuild: Bool { trainingModeRaw == "rebuild" }
     var totalWeeks: Int = 12
     var accumulationWeeks: Int = 5   // progressive weeks before each deload
     var daysPerWeek: Int = 4
@@ -62,7 +69,9 @@ final class Programme {
     var goal: Goal { Goal(rawValue: goalRaw) ?? .hypertrophy }
     var splitType: SplitType { SplitType(rawValue: splitTypeRaw) ?? .upperLower }
     var units: Units { Units(rawValue: unitsRaw) ?? .kg }
-    var sortedDays: [TrainingDay] { (days ?? []).sorted { $0.dayIndex < $1.dayIndex } }
+    var allDays: [TrainingDay] { (days ?? []).sorted { $0.dayIndex < $1.dayIndex } }
+    /// Optional workouts are stored with the programme but never enter its required rotation.
+    var sortedDays: [TrainingDay] { allDays.filter { !$0.isBonus } }
 
     var designSource: DesignSource { DesignSource(rawValue: designSourceRaw) ?? .unknown }
 
@@ -85,6 +94,7 @@ final class Programme {
 @Model
 final class TrainingDay {
     var dayIndex: Int = 0
+    var isBonus: Bool = false
     var name: String = "Day"
     var targetMusclesRaw: [String] = []
 
@@ -116,6 +126,7 @@ final class ExercisePrescription {
     var secondaryMusclesRaw: [String] = []
     var roleRaw: String = ExerciseRole.accessory.rawValue
     var sets: Int = 3          // current week's working-set count (engine may halve on deload)
+    var rebuildSetLimit: Int? = nil  // temporary recovery cap, separate from the fixed phase
     var baseSets: Int = 3      // full-volume set count, restored after deloads / new blocks
     var repMin: Int = 8
     var repMax: Int = 12

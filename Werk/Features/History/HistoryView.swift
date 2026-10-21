@@ -228,7 +228,10 @@ struct HistoryView: View {
 
     @ViewBuilder private var workoutsTab: some View {
         CardSection(title: "Sessions completed") {
-            InfoRow(label: "Total", value: "\(sessions.count)")
+            InfoRow(label: "Total", value: "\(sessions.filter { $0.recoveryActivity.isEmpty }.count)")
+            if sessions.contains(where: { !$0.recoveryActivity.isEmpty }) {
+                InfoRow(label: "Recovery entries", value: "\(sessions.filter { !$0.recoveryActivity.isEmpty }.count)")
+            }
             if let last = sessions.last {
                 InfoRow(label: "Latest", value: "Week \(last.week) · \(last.dayName)")
             }
@@ -260,7 +263,9 @@ struct HistoryView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Week \(session.week) · \(session.dayName)")
                             .font(.subheadline.weight(.medium)).foregroundStyle(Theme.text)
-                        Text("\(session.date.formatted(date: .abbreviated, time: .omitted)) · \(completedSets(session)) set\(completedSets(session) == 1 ? "" : "s")")
+                        Text(session.recoveryActivity.isEmpty
+                             ? "\(session.date.formatted(date: .abbreviated, time: .omitted)) · \(completedSets(session)) set\(completedSets(session) == 1 ? "" : "s")"
+                             : "\(session.date.formatted(date: .abbreviated, time: .omitted)) · \(session.durationSeconds / 60) minutes recovery")
                             .font(.caption).foregroundStyle(Theme.secondaryText)
                     }
                     Spacer(minLength: 0)
@@ -272,11 +277,13 @@ struct HistoryView: View {
             if isOpen {
                 sessionDetail(session)
                 HStack(spacing: 22) {
-                    Button { sessionToEdit = session } label: {
-                        Label("Edit workout", systemImage: "square.and.pencil")
-                            .font(.subheadline.weight(.medium)).foregroundStyle(Theme.accent)
+                    if session.recoveryActivity.isEmpty {
+                        Button { sessionToEdit = session } label: {
+                            Label("Edit workout", systemImage: "square.and.pencil")
+                                .font(.subheadline.weight(.medium)).foregroundStyle(Theme.accent)
+                        }
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
                     Button(role: .destructive) { sessionToDelete = session } label: {
                         Label("Delete", systemImage: "trash")
                             .font(.subheadline.weight(.medium)).foregroundStyle(.red)
@@ -311,6 +318,11 @@ struct HistoryView: View {
                 }
             }
 
+            if session.isRebuild && session.recoveryActivity.isEmpty { RebuildRecoverySummary(session: session) }
+            if !session.recoveryActivity.isEmpty && !session.sessionNotes.isEmpty {
+                Label(session.sessionNotes, systemImage: "note.text")
+                    .font(.caption).foregroundStyle(Theme.secondaryText)
+            }
             // The saved post-session review bookend (empty only for pre-feature sessions).
             if !session.coachReview.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
@@ -334,7 +346,9 @@ struct HistoryView: View {
             let load = log.actualLoad > 0 && log.loadMode != .bodyweight ? "\(w) " : ""
             return "\(mark)\(load)\(Format.hold(log.actualReps))"
         }
-        return "\(mark)\(w)×\(log.actualReps)"
+        let feedback = log.session?.isRebuild == true
+            ? " · RIR \(log.recoveryRIRConfirmed ? String(Int(log.rir)) : "—") · pain \(log.painScore.map(String.init) ?? "—")\(log.sharpPain ? " sharp" : "")" : ""
+        return "\(mark)\(w)×\(log.actualReps)\(feedback)"
     }
 }
 
@@ -725,7 +739,7 @@ private struct StrengthBalanceCard: View {
         }
 
         let catalog = ExerciseCatalog.shared
-        let observations: [StrengthBalance.Observation] = sessions.flatMap { session in
+        let observations: [StrengthBalance.Observation] = sessions.filter { $0.date >= (profile?.baselineResetAt ?? .distantPast) }.flatMap { session in
             session.sortedLogs.compactMap { log in
                 guard log.completed, !log.isWarmup, log.metric == .reps, log.e1RM > 0 else { return nil }
                 let definition = catalog.exercise(id: log.exerciseID)

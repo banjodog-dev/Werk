@@ -4,10 +4,10 @@ import ActivityKit
 /// App-side wrapper around the workout Live Activity (lock screen + Dynamic Island + Apple Watch
 /// Smart Stack). ONE activity spans a whole workout: created at workout start, mutated as the lifter
 /// moves between sets and rests, ended at workout finish. Safe no-ops when Live Activities are
-/// disabled by the user. App target only.
+/// disabled by the user. Shared with the widget's interactive intents.
 ///
 /// **Serialization.** A single set completion fires two mutations in the same instant —
-/// `updateWorking` (advance the working card to the next set) and `enterRest` (overlay the
+/// `updateWorking` (advance the working card to the next set) and `install` (overlay the
 /// countdown). Each op reads the activity's *current* ContentState and mutates a copy, so two
 /// concurrent full-state writes would clobber one another. Every mutation is therefore funnelled
 /// through a serial task chain: each op awaits the previous one before it reads state, so the
@@ -33,7 +33,8 @@ enum RestActivityController {
 
     /// Workout-level stale bound — keeps the card fresh (not greyed) across idle-between-set stretches.
     private nonisolated static func workoutStale(_ activity: Activity<RestActivityAttributes>) -> Date {
-        activity.attributes.startedAt.addingTimeInterval(RestActivityAttributes.maxDuration)
+        (activity.content.state.elapsedStart ?? activity.attributes.startedAt)
+            .addingTimeInterval(RestActivityAttributes.maxDuration)
     }
 
     /// A normal local ActivityKit update refreshes the Smart Stack, but watchOS doesn't interrupt a
@@ -61,88 +62,130 @@ enum RestActivityController {
     /// Never duplicates, and never *adopts a stale card from a different workout* — an activity
     /// orphaned by a force-quit or a programme delete/regenerate carries immutable `startedAt`/`dayName`
     /// from the old session, so reconciling onto it would show the wrong header + elapsed clock.
-    static func startIfNeeded(exercise: String, setLabel: String?, startedAt: Date, dayName: String) {
+    static func startIfNeeded(exercise: String, setLabel: String?, startedAt: Date, dayName: String, workoutID: String,
+                              elapsedStart: Date? = nil, pausedAt: Date? = nil) {
         enqueue {
             guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
             // Already past the workout time-cap (e.g. an unfinished session reopened the next day)?
             // Don't birth a card the orphan sweep (`endIfExpired`) would immediately kill — which would
             // otherwise flicker: create-with-past-staleDate → grey → swept → recreated. Clear instead.
-            guard startedAt.addingTimeInterval(RestActivityAttributes.maxDuration) > Date() else {
+            guard pausedAt != nil || (elapsedStart ?? startedAt).addingTimeInterval(RestActivityAttributes.maxDuration) > Date() else {
                 await endAll()
                 return
             }
             if let activity = current {
                 // Same workout (matched on its immutable start) ⇒ reconcile the working fields, keeping
                 // any rest overlay. A DIFFERENT workout's leftover card must be ended first.
-                if abs(activity.attributes.startedAt.timeIntervalSince(startedAt)) < 1 {
+                if activity.attributes.workoutID == workoutID {
                     var s = activity.content.state
                     s.exercise = exercise
                     s.setLabel = setLabel
-                    await activity.update(ActivityContent(state: s, staleDate: workoutStale(activity)))
+                    s.elapsedStart = elapsedStart
+                    s.pausedAt = pausedAt
+                    await activity.update(ActivityContent(state: s, staleDate: s.isPaused ? nil
+                        : s.restEnd ?? (elapsedStart ?? startedAt).addingTimeInterval(RestActivityAttributes.maxDuration)))
                     return
                 }
                 await endAll()
             }
-            let state = RestActivityAttributes.ContentState(exercise: exercise, setLabel: setLabel)
-            let attrs = RestActivityAttributes(startedAt: startedAt, dayName: dayName)
+            let state = RestActivityAttributes.ContentState(exercise: exercise, setLabel: setLabel,
+                                                             elapsedStart: elapsedStart, pausedAt: pausedAt)
+            let attrs = RestActivityAttributes(startedAt: startedAt, dayName: dayName, workoutID: workoutID)
             let content = ActivityContent(state: state,
-                                          staleDate: startedAt.addingTimeInterval(RestActivityAttributes.maxDuration))
+                                          staleDate: pausedAt == nil
+                                            ? (elapsedStart ?? startedAt).addingTimeInterval(RestActivityAttributes.maxDuration) : nil)
             _ = try? Activity.request(attributes: attrs, content: content)
         }
     }
 
-    /// Refresh the working-phase fields (current exercise / set label). Preserves any rest overlay.
-    static func updateWorking(exercise: String, setLabel: String?) {
+    /// Freeze a rest in place and silence its alert, or move its deadline forward on resume.
+    /// The durable snapshot changes immediately, even when there is no Live Activity.
+    static func updateClock(workoutID: String, elapsedStart: Date, pausedAt: Date?, now: Date = Date()) {
+        if var countdown = RestCountdownStore.current, countdown.workoutID == workoutID {
+            let previousID = countdown.id
+            countdown.updateClock(elapsedStart: elapsedStart, pausedAt: pausedAt, now: now)
+            if let end = countdown.state.restEnd, end > (pausedAt ?? now) {
+                install(countdown, alert: false)
+                return
+            }
+            clearRest(expectedID: previousID)
+        }
         enqueue {
-            guard let activity = current else { return }
-            var s = activity.content.state
-            s.exercise = exercise
-            s.setLabel = setLabel
-            await activity.update(ActivityContent(state: s, staleDate: workoutStale(activity)))
+            guard let activity = current, activity.attributes.workoutID == workoutID else { return }
+            var state = activity.content.state
+            state.elapsedStart = elapsedStart
+            state.pausedAt = pausedAt
+            await activity.update(ActivityContent(state: state,
+                staleDate: pausedAt == nil ? elapsedStart.addingTimeInterval(RestActivityAttributes.maxDuration) : nil))
         }
     }
 
-    /// Begin a rest overlay (from `RestTimer.start`); preserves the working fields. This is an alerting
-    /// update so watchOS shows Werk's compact card even while another app (normally Workout) owns the
-    /// foreground. `staleDate` is the rest end so a rest that elapses while the app is suspended greys
-    /// out — matching the old lock-screen behaviour — instead of showing a live-but-frozen 0:00.
-    static func enterRest(end: Date, total: Int, exercise: String, nextSet: String?,
-                          workingExercise: String, workingSetLabel: String?) {
+    /// Refresh working content and any running countdown together, so edits/swaps cannot leave
+    /// the notification or the rest overlay preview showing an old load or an old exercise.
+    static func updateWorking(exercise: String, setLabel: String?, nextSet: String?, workoutID: String) {
+        if var countdown = RestCountdownStore.current, countdown.workoutID == workoutID {
+            countdown.state.exercise = exercise
+            countdown.state.setLabel = setLabel
+            countdown.state.nextSet = nextSet
+            install(countdown, alert: false)
+            return
+        }
         enqueue {
-            guard let activity = current else { return }   // no workout card yet ⇒ nothing to overlay
+            guard let activity = current, activity.attributes.workoutID == workoutID else { return }
             var s = activity.content.state
-            s.beginRest(end: end, total: total, restExercise: exercise, nextSet: nextSet,
-                        workingExercise: workingExercise, workingSetLabel: workingSetLabel)
-            let alert = restStartedAlert(total: s.restTotal, exercise: exercise, nextSet: nextSet)
-            await activity.update(ActivityContent(state: s, staleDate: end, relevanceScore: 100),
-                                  alertConfiguration: alert)
+            s.exercise = exercise; s.setLabel = setLabel
+            await activity.update(ActivityContent(state: s, staleDate: s.isPaused ? nil : s.restEnd ?? workoutStale(activity)))
         }
     }
 
-    /// Shift the running rest (±15s); preserves working fields, the rest header, and the next-up preview.
-    static func adjustRest(end: Date, total: Int) {
-        enqueue {
-            guard let activity = current, activity.content.state.isResting else { return }
-            var s = activity.content.state
-            s.restEnd = end
-            s.restTotal = max(1, total)
-            await activity.update(ActivityContent(state: s, staleDate: end))
+    /// All countdown writes (including Watch/lock-screen intents) enter through this same chain.
+    /// The saved snapshot changes synchronously; asynchronous ActivityKit writes retain that order.
+    static func install(_ countdown: RestCountdown, alert: Bool) {
+        guard let end = countdown.state.restEnd, end > (countdown.state.pausedAt ?? Date()) else { return }
+        if countdown.state.isPaused { NotificationManager.cancel() }
+        else {
+            NotificationManager.scheduleRestDone(after: max(1, Int(ceil(end.timeIntervalSinceNow))),
+                                                 nextExercise: countdown.state.exercise)
         }
+        enqueue {
+            guard let activity = current, activity.attributes.workoutID == countdown.workoutID else { return }
+            var state = countdown.state
+            if state.elapsedStart == nil { state.elapsedStart = activity.content.state.elapsedStart }
+            let content = ActivityContent(state: state, staleDate: state.isPaused ? nil : end, relevanceScore: 100)
+            if alert && !state.isPaused {
+                let announcement = restStartedAlert(total: countdown.state.restTotal,
+                    exercise: countdown.state.restExercise ?? "", nextSet: countdown.state.nextSet)
+                await activity.update(content, alertConfiguration: announcement)
+            } else { await activity.update(content) }
+        }
+        RestCountdownStore.save(countdown)
     }
 
-    /// Clear the rest overlay → back to the working card (from `RestTimer.finish` / skip / tick-to-zero).
-    static func endRest() {
+    static func adjustRest(by seconds: Int, expectedID: String? = nil) {
+        guard var countdown = RestCountdownStore.current,
+              !countdown.state.isPaused,
+              expectedID == nil || countdown.id == expectedID else { return }
+        guard countdown.adjust(by: seconds) else { clearRest(expectedID: countdown.id); return }
+        install(countdown, alert: false)
+    }
+
+    static func clearRest(expectedID: String? = nil, cancelNotification: Bool = true) {
+        if let expectedID, RestCountdownStore.current?.id != expectedID { return }
+        if cancelNotification { NotificationManager.cancel() }
         enqueue {
-            guard let activity = current else { return }
+            guard let activity = current,
+                  expectedID == nil || activity.content.state.restID == expectedID else { return }
             var s = activity.content.state
             s.clearRest()
-            await activity.update(ActivityContent(state: s, staleDate: workoutStale(activity)))
+            await activity.update(ActivityContent(state: s, staleDate: s.isPaused ? nil : workoutStale(activity)))
         }
+        RestCountdownStore.save(nil)
     }
 
     /// End the whole workout activity (completion / cancel / skip / programme delete). Safe no-op when
     /// none is running.
     static func end() {
+        clearRest()
         enqueue { await endAll() }
     }
 
@@ -159,13 +202,9 @@ enum RestActivityController {
     nonisolated static func endIfExpired() async {
         let now = Date()
         for activity in Activity<RestActivityAttributes>.activities
-        where activity.attributes.startedAt.addingTimeInterval(RestActivityAttributes.maxDuration) <= now {
+        where !activity.content.state.isPaused && workoutStale(activity) <= now {
             await activity.end(nil, dismissalPolicy: .immediate)
         }
     }
 
-    /// Live state of the running activity, for `RestTimer.resync`.
-    static func liveState() -> RestActivityAttributes.ContentState? {
-        current?.content.state
-    }
 }

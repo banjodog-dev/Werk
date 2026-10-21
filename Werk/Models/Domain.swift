@@ -81,6 +81,7 @@ enum PrescriptionLoadSource: String, Codable, Sendable {
     case legacyUnknown
     case coldStartEstimate
     case historySeed
+    case resetEstimate
     case demonstrated
     case userAdjusted
     case bodyweight
@@ -262,6 +263,7 @@ struct TrainingInput: Sendable {
     var exerciseRotation: ExerciseRotation = .refreshAccessories
     /// Generation-only context. Persist the preference above, not this snapshot of an old plan.
     var previousExerciseIDs: Set<String> = []
+    var essentials: Bool = false
 }
 
 enum SplitType: String, Codable, CaseIterable, Sendable {

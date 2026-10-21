@@ -13,7 +13,7 @@ settings:
   base:
     SWIFT_VERSION: "6.0"
     MARKETING_VERSION: "1.2.2"
-    CURRENT_PROJECT_VERSION: "49"   # build number — bump before each TestFlight upload
+    CURRENT_PROJECT_VERSION: "54"   # build number — bump before each TestFlight upload
     GENERATE_INFOPLIST_FILE: YES
     DEVELOPMENT_TEAM: BFVFN4P4M2   # "Ryan Hartigan" team — set here so it survives regeneration
     CODE_SIGN_STYLE: Automatic
@@ -47,6 +47,9 @@ targets:
       path: Werk/Info.plist
       properties:
         UIBackgroundModes: [audio]   # rest chime: playback session keeps the app alive while locked
+        CFBundleURLTypes:
+          - CFBundleURLName: com.banjodog.werk.workout
+            CFBundleURLSchemes: [werk]
     dependencies:
       - target: WerkWidgets   # embeds the widget extension (rest-timer Live Activity)
     settings:
@@ -76,6 +79,8 @@ targets:
       - path: Werk/Live/RestActivityAttributes.swift
       - path: Werk/Live/RestLiveActivityIntents.swift
       - path: Werk/Live/RestNotifications.swift
+      - path: Werk/Live/RestCountdown.swift
+      - path: Werk/Live/RestActivityController.swift
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.banjodog.werk.widgets

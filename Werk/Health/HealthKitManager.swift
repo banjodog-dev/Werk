@@ -50,7 +50,8 @@ final class HealthKitManager: ObservableObject {
     func save(session: WorkoutSession) async {
         guard savesWorkouts, canShareWorkouts,
               let start = session.startedAt, session.durationSeconds > 0 else { return }
-        let end = start.addingTimeInterval(TimeInterval(session.durationSeconds))
+        let end = session.endedAt ?? start.addingTimeInterval(TimeInterval(session.durationSeconds))
+        let pauseEvents = Self.pauseEvents(for: session)
         let overlapping = await strengthWorkouts(overlapping: start, end)
         guard !overlapping.contains(where: { !$0.isFromThisApp }) else { return }
         let config = HKWorkoutConfiguration()
@@ -58,10 +59,18 @@ final class HealthKitManager: ObservableObject {
         let builder = HKWorkoutBuilder(healthStore: store, configuration: config, device: .local())
         do {
             try await builder.beginCollection(at: start)
+            if !pauseEvents.isEmpty { try await builder.addWorkoutEvents(pauseEvents) }
             try await builder.endCollection(at: end)
             _ = try await builder.finishWorkout()
         } catch {
             // best-effort
+        }
+    }
+
+    static func pauseEvents(for session: WorkoutSession) -> [HKWorkoutEvent] {
+        session.pauseIntervals.flatMap { interval in
+            [HKWorkoutEvent(type: .pause, dateInterval: DateInterval(start: interval.start, duration: 0), metadata: nil),
+             HKWorkoutEvent(type: .resume, dateInterval: DateInterval(start: interval.end, duration: 0), metadata: nil)]
         }
     }
 

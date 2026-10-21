@@ -12,6 +12,7 @@ struct ProgrammeBlueprint: Sendable {
     var units: Units
     var includeWarmups: Bool
     var days: [DayBlueprint]
+    var essentials: Bool = false
 }
 
 struct DayBlueprint: Sendable {
@@ -137,6 +138,7 @@ enum SplitLibrary {
 enum ProgrammeFactory {
 
     static func make(input: TrainingInput, catalog: ExerciseCatalog = .shared) -> ProgrammeBlueprint {
+        if input.essentials { return EssentialsProgramme.make(input: input, catalog: catalog) }
         let (split, dayKinds) = SplitLibrary.days(for: input.daysPerWeek, experience: input.experience)
         let exercisesPerSession = exerciseBudget(minutes: input.sessionMinutes)
         let equipment = input.equipment
@@ -260,9 +262,9 @@ enum ProgrammeFactory {
         // (if loaded) adding weight. Intensity clusters (drop/rest-pause/top-set) don't apply to a
         // hold, so it's always straight sets.
         let range = timed ? (min: 20, max: 60) : VolumeLandmarks.repRange(role: role, goal: goal)
-        let special = timed ? SpecialSet.none : VolumeLandmarks.specialSet(role: role, goal: goal)
+        let special = (timed || input.essentials) ? SpecialSet.none : VolumeLandmarks.specialSet(role: role, goal: goal)
         let rest = VolumeLandmarks.restSeconds(role: role, goal: goal)
-        let sets = setCount(role: role, experience: input.experience)
+        let sets = input.essentials ? (role == .primary || role == .secondary ? 3 : 2) : setCount(role: role, experience: input.experience)
         let increment = loadIncrement(def: def, units: input.units)
         let rule: ProgressionRule = def.loadIncrementKg == 0 ? .repsOnly : .doubleProgression
         // Cold-start seed: a strength-standards estimate computed in total/effective load and backed
@@ -280,7 +282,7 @@ enum ProgrammeFactory {
             sets: sets,
             repMin: range.min,
             repMax: range.max,
-            targetRIR: 3,                      // week 1 starts submaximal; engine tightens it
+            targetRIR: input.essentials ? 2 : 3,                      // week 1 starts submaximal; engine tightens it
             restSeconds: rest,
             specialSet: special,
             progressionRule: rule,

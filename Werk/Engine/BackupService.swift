@@ -25,6 +25,8 @@ enum BackupService {
         var createdAt: Date
         var sexRaw: String?   // added later — optional so older backups still decode
         var exerciseRotationRaw: String?   // optional so older backups keep the default
+        var essentials: Bool?
+        var baselineResetAt: Date?
     }
 
     struct ProgrammeDTO: Codable {
@@ -36,6 +38,8 @@ enum BackupService {
         var loadModelMigrated: Bool?   // added later — optional so older backups still decode
         var designSourceRaw, designNote, designRationale: String?
         var designedAt: Date?
+        var trainingModeRaw: String?
+        var baselineResetAt: Date?
     }
 
     struct DayDTO: Codable {
@@ -43,6 +47,7 @@ enum BackupService {
         var name: String
         var targetMusclesRaw: [String]
         var prescriptions: [PrescriptionDTO]
+        var isBonus: Bool?
     }
 
     struct PrescriptionDTO: Codable {
@@ -59,6 +64,7 @@ enum BackupService {
         var metricRaw: String?         // added later — optional so older backups still decode
         var secondaryMusclesRaw: [String]?   // added later — optional so older backups still decode
         var setupNotes: String?
+        var rebuildSetLimit: Int?
     }
 
     struct SessionDTO: Codable {
@@ -67,11 +73,20 @@ enum BackupService {
         var dayName, programmeID, sessionNotes: String
         var startedAt: Date?
         var isComplete, isSkipped, isReentry: Bool
+        var isBonus: Bool?
         var isTravel: Bool?                    // optional so older backups still decode
         var countsTowardProgrammeWeek: Bool?  // maintenance-only travel sessions set false
         var coachReview: String?       // added later — optional so older backups still decode
         var onDeckPreview: String?
         var setLogs: [SetLogDTO]
+        var isRebuild: Bool?
+        var recoveryJSON: String?
+        var recoveryActivity: String?
+        var focusedExerciseOrder: Int?
+        var focusedSetIndex: Int?
+        var pausedAt: Date?
+        var endedAt: Date?
+        var pauseIntervalsJSON: String?
     }
 
     struct SetLogDTO: Codable {
@@ -91,6 +106,11 @@ enum BackupService {
         var primaryMuscleRaw: String?  // muscle attribution snapshot; optional so older backups decode
         var secondaryMusclesRaw: [String]?
         var note: String?
+        var painScore: Int?
+        var sharpPain: Bool?
+        var recoveryRIRConfirmed: Bool?
+        var prescribedRIR: Double?
+        var prescribedRIRUpperBound: Double?
     }
 
     // MARK: - Export
@@ -153,6 +173,9 @@ enum BackupService {
             throw error
         }
         WorkoutService.deduplicateTrainingProfiles(context: context)
+        RestActivityController.end()   // a restored graph must not inherit the replaced workout's timer
+        WorkoutService.repairStoredPersonalRecords(context: context)
+        RebuildService.refreshLegacyGuidance(context: context)
     }
 
     // MARK: - Model → DTO
@@ -162,7 +185,7 @@ enum BackupService {
                    daysPerWeek: p.daysPerWeek, sessionMinutes: p.sessionMinutes, equipmentRaw: p.equipmentRaw,
                    injuries: p.injuries, likes: p.likes, dislikes: p.dislikes, bodyweight: p.bodyweight,
                    includeWarmups: p.includeWarmups, createdAt: p.createdAt, sexRaw: p.sexRaw,
-                   exerciseRotationRaw: p.exerciseRotationRaw)
+                   exerciseRotationRaw: p.exerciseRotationRaw, essentials: p.essentials, baselineResetAt: p.baselineResetAt)
     }
 
     private static func programmeDTO(_ p: Programme) -> ProgrammeDTO {
@@ -171,14 +194,14 @@ enum BackupService {
                      accumulationWeeks: p.accumulationWeeks, daysPerWeek: p.daysPerWeek,
                      reentryGapDays: p.reentryGapDays, lastReentryReferenceDate: p.lastReentryReferenceDate,
                      startDate: p.startDate, createdAt: p.createdAt, includeWarmups: p.includeWarmups,
-                     isActive: p.isActive, days: p.sortedDays.map(dayDTO), loadModelMigrated: p.loadModelMigrated,
+                     isActive: p.isActive, days: p.allDays.map(dayDTO), loadModelMigrated: p.loadModelMigrated,
                      designSourceRaw: p.designSourceRaw, designNote: p.designNote,
-                     designRationale: p.designRationale, designedAt: p.designedAt)
+                     designRationale: p.designRationale, designedAt: p.designedAt, trainingModeRaw: p.trainingModeRaw, baselineResetAt: p.baselineResetAt)
     }
 
     private static func dayDTO(_ d: TrainingDay) -> DayDTO {
         DayDTO(dayIndex: d.dayIndex, name: d.name, targetMusclesRaw: d.targetMusclesRaw,
-               prescriptions: d.sortedPrescriptions.map(prescriptionDTO))
+               prescriptions: d.sortedPrescriptions.map(prescriptionDTO), isBonus: d.isBonus)
     }
 
     private static func prescriptionDTO(_ p: ExercisePrescription) -> PrescriptionDTO {
@@ -191,7 +214,7 @@ enum BackupService {
                         loadModeRaw: p.loadModeRaw, bodyweightFactor: p.bodyweightFactor,
                         loadEstimated: p.loadEstimated, loadSourceRaw: p.loadSourceRaw,
                         unitCount: p.unitCount, unilateral: p.unilateral,
-                        metricRaw: p.metricRaw, secondaryMusclesRaw: p.secondaryMusclesRaw, setupNotes: p.setupNotes)
+                        metricRaw: p.metricRaw, secondaryMusclesRaw: p.secondaryMusclesRaw, setupNotes: p.setupNotes, rebuildSetLimit: p.rebuildSetLimit)
     }
 
     private static func sessionDTO(_ s: WorkoutSession) -> SessionDTO {
@@ -199,10 +222,13 @@ enum BackupService {
                    durationSeconds: s.durationSeconds, reentryGapDays: s.reentryGapDays,
                    reentryPercent: s.reentryPercent, dayName: s.dayName, programmeID: s.programmeID,
                    sessionNotes: s.sessionNotes, startedAt: s.startedAt, isComplete: s.isComplete,
-                   isSkipped: s.isSkipped, isReentry: s.isReentry, isTravel: s.isTravel,
+                   isSkipped: s.isSkipped, isReentry: s.isReentry, isBonus: s.isBonus, isTravel: s.isTravel,
                    countsTowardProgrammeWeek: s.countsTowardProgrammeWeek,
                    coachReview: s.coachReview, onDeckPreview: s.onDeckPreview,
-                   setLogs: s.sortedLogs.map(setLogDTO))
+                   setLogs: s.sortedLogs.map(setLogDTO), isRebuild: s.isRebuild,
+                   recoveryJSON: s.recoveryJSON, recoveryActivity: s.recoveryActivity,
+                   focusedExerciseOrder: s.focusedExerciseOrder, focusedSetIndex: s.focusedSetIndex,
+                   pausedAt: s.pausedAt, endedAt: s.endedAt, pauseIntervalsJSON: s.pauseIntervalsJSON)
     }
 
     private static func setLogDTO(_ l: SetLog) -> SetLogDTO {
@@ -215,7 +241,9 @@ enum BackupService {
                   excludesProgrammeProgression: l.excludesProgrammeProgression,
                   isPR: l.isPR, isLoadMilestone: l.isLoadMilestone,
                   metricRaw: l.metricRaw, primaryMuscleRaw: l.primaryMuscleRaw,
-                  secondaryMusclesRaw: l.secondaryMusclesRaw, note: l.note)
+                  secondaryMusclesRaw: l.secondaryMusclesRaw, note: l.note, painScore: l.painScore,
+                  sharpPain: l.sharpPain, recoveryRIRConfirmed: l.recoveryRIRConfirmed, prescribedRIR: l.prescribedRIR,
+                  prescribedRIRUpperBound: l.prescribedRIRUpperBound)
     }
 
     // MARK: - DTO → Model
@@ -226,6 +254,8 @@ enum BackupService {
         p.daysPerWeek = d.daysPerWeek; p.sessionMinutes = d.sessionMinutes; p.equipmentRaw = d.equipmentRaw
         p.injuries = d.injuries; p.likes = d.likes; p.dislikes = d.dislikes; p.bodyweight = d.bodyweight
         p.includeWarmups = d.includeWarmups; p.createdAt = d.createdAt
+        p.essentials = d.essentials ?? false
+        p.baselineResetAt = d.baselineResetAt
         p.sexRaw = d.sexRaw ?? BiologicalSex.male.rawValue
         p.exerciseRotationRaw = d.exerciseRotationRaw ?? ExerciseRotation.refreshAccessories.rawValue
         return p
@@ -244,9 +274,12 @@ enum BackupService {
         p.designNote = d.designNote ?? ""
         p.designRationale = d.designRationale ?? ""
         p.designedAt = d.designedAt
+        p.baselineResetAt = d.baselineResetAt
+        p.trainingModeRaw = d.trainingModeRaw ?? "standard"
         var days: [TrainingDay] = []
         for dd in d.days {
             let day = TrainingDay()
+            day.isBonus = dd.isBonus ?? false
             day.dayIndex = dd.dayIndex; day.name = dd.name; day.targetMusclesRaw = dd.targetMusclesRaw
             day.programme = p
             context.insert(day)
@@ -268,6 +301,7 @@ enum BackupService {
                 e.unilateral = pd.unilateral ?? false
                 e.secondaryMusclesRaw = pd.secondaryMusclesRaw ?? []
                 e.setupNotes = pd.setupNotes ?? ""
+                e.rebuildSetLimit = pd.rebuildSetLimit
                 e.day = day
                 context.insert(e)
                 rx.append(e)
@@ -287,6 +321,15 @@ enum BackupService {
         s.sessionNotes = d.sessionNotes; s.startedAt = d.startedAt; s.isComplete = d.isComplete
         s.isSkipped = d.isSkipped; s.isReentry = d.isReentry; s.coachReview = d.coachReview ?? ""
         s.onDeckPreview = d.onDeckPreview ?? ""
+        s.isRebuild = d.isRebuild ?? false
+        s.recoveryJSON = d.recoveryJSON ?? ""
+        s.recoveryActivity = d.recoveryActivity ?? ""
+        s.focusedExerciseOrder = d.focusedExerciseOrder
+        s.focusedSetIndex = d.focusedSetIndex
+        s.pausedAt = d.pausedAt
+        s.endedAt = d.endedAt
+        s.pauseIntervalsJSON = d.pauseIntervalsJSON ?? ""
+        s.isBonus = d.isBonus ?? false
         s.isTravel = d.isTravel ?? false
         s.countsTowardProgrammeWeek = d.countsTowardProgrammeWeek ?? true
         var logs: [SetLog] = []
@@ -305,6 +348,11 @@ enum BackupService {
             l.isPR = ld.isPR ?? false
             l.isLoadMilestone = ld.isLoadMilestone ?? false
             l.note = ld.note ?? ""
+            l.painScore = ld.painScore
+            l.sharpPain = ld.sharpPain ?? false
+            l.recoveryRIRConfirmed = ld.recoveryRIRConfirmed ?? false
+            l.prescribedRIR = ld.prescribedRIR ?? ld.rir
+            l.prescribedRIRUpperBound = ld.prescribedRIRUpperBound
             l.metricRaw = ld.metricRaw ?? SetMetric.reps.rawValue
             // Empty primary ⇒ pre-snapshot row; backfillMuscleAttribution re-derives it on launch.
             l.primaryMuscleRaw = ld.primaryMuscleRaw ?? ""

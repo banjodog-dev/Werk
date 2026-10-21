@@ -11,11 +11,21 @@ final class WorkoutSession {
     var dayName: String = ""
     var programmeID: String = ""    // PersistentIdentifier-free link by a stable UUID string
     var startedAt: Date? = nil       // when the overall workout timer was started
-    var durationSeconds: Int = 0     // total workout time, recorded on completion
+    var pausedAt: Date? = nil
+    var endedAt: Date? = nil
+    /// Completed breaks, retained for the active clock and Apple Health pause/resume events.
+    /// Default-valued storage keeps existing SwiftData/CloudKit sessions compatible.
+    var pauseIntervalsJSON: String = ""
+    /// Last lift the user actually worked on; persists out-of-order navigation across relaunches.
+    var focusedExerciseOrder: Int? = nil
+    var focusedSetIndex: Int? = nil
+    var durationSeconds: Int = 0     // workout time excluding pauses, recorded on completion
     var isComplete: Bool = false
     var isSkipped: Bool = false      // advanced past without training
     var isTravel: Bool = false       // a limited-gym maintenance session: logged for credit, but
                                      // never progresses lifts and is ignored by the re-entry clock
+    var isBonus: Bool = false
+    var isExtraSession: Bool { isTravel || isBonus }
     /// Whether this completed session closes its (week, day) programme slot. Normal sessions and
     /// skips do; a travel workout explicitly logged as maintenance does not. Additive/default true
     /// preserves the scheduling semantics of existing stores.
@@ -23,6 +33,13 @@ final class WorkoutSession {
     var isReentry: Bool = false      // first session back after a layoff — loads reduced
     var reentryGapDays: Int = 0      // days off that triggered the re-entry (for display)
     var reentryPercent: Int = 0      // how much lighter the re-entry is (for display)
+    var isRebuild: Bool = false
+    var recoveryJSON: String = ""
+    var recoveryActivity: String = ""  // non-strength entry; never resolves a strength slot
+    var recovery: RebuildRecovery {
+        get { (try? JSONDecoder().decode(RebuildRecovery.self, from: Data(recoveryJSON.utf8))) ?? RebuildRecovery() }
+        set { recoveryJSON = (try? String(data: JSONEncoder().encode(newValue), encoding: .utf8)) ?? "" }
+    }
     var sessionNotes: String = ""
     /// The post-session AI coach review, captured when the reflection runs so it can be shown again
     /// in the workout history (not just on the completion recap, where it used to be lost). Empty for
@@ -40,6 +57,30 @@ final class WorkoutSession {
     var setLogs: [SetLog]? = []
 
     init() {}
+
+    var isPaused: Bool { pausedAt != nil && !isComplete && !isSkipped }
+
+    var pauseIntervals: [DateInterval] {
+        get { (try? JSONDecoder().decode([DateInterval].self, from: Data(pauseIntervalsJSON.utf8))) ?? [] }
+        set { pauseIntervalsJSON = (try? String(data: JSONEncoder().encode(newValue), encoding: .utf8)) ?? "" }
+    }
+
+    /// A shifted start lets system-rendered clocks count active time without changing workout identity.
+    var elapsedTimerStart: Date? {
+        startedAt?.addingTimeInterval(pauseIntervals.reduce(0) { $0 + $1.duration })
+    }
+
+    func elapsedSeconds(at now: Date = Date()) -> Int {
+        if isComplete { return durationSeconds }
+        guard let start = elapsedTimerStart else { return 0 }
+        return max(0, Int((pausedAt ?? endedAt ?? now).timeIntervalSince(start)))
+    }
+
+    func endPause(at now: Date) {
+        guard let pausedAt else { return }
+        pauseIntervals.append(DateInterval(start: pausedAt, end: max(pausedAt, now)))
+        self.pausedAt = nil
+    }
 
     var sortedLogs: [SetLog] {
         (setLogs ?? []).sorted { ($0.order, $0.setIndex) < ($1.order, $1.setIndex) }
@@ -97,6 +138,15 @@ final class SetLog {
     var prescribedLoad: Double = 0     // DISPLAYED number (e.g. +kg for a weighted dip), not total
     var actualReps: Int = 0
     var actualLoad: Double = 0         // DISPLAYED number, as entered by the user
+    var painScore: Int? = nil
+    var sharpPain: Bool = false
+    var recoveryRIRConfirmed: Bool = false
+    var prescribedRIR: Double = 2
+    // Nil preserves the single target on older sets. New Rebuild sets snapshot both bounds.
+    var prescribedRIRUpperBound: Double? = nil
+    var prescribedRIRLabel: String {
+        RebuildPhase.rirLabel(prescribedRIR...max(prescribedRIR, prescribedRIRUpperBound ?? prescribedRIR))
+    }
     var rir: Double = 2
     var completed: Bool = false
 

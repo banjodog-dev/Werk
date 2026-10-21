@@ -27,6 +27,9 @@ struct ProgrammeDesigner {
     enum Source { case ai, fallback(reason: String) }
 
     func design(input: TrainingInput) async -> (ProgrammeBlueprint, Source) {
+        if input.essentials {
+            return (ProgrammeFactory.make(input: input, catalog: catalog), .fallback(reason: "Essentials · foundational lifts with accessory variety."))
+        }
         guard let endpoint = APIKeyProvider.endpoint else {
             return (ProgrammeFactory.make(input: input, catalog: catalog), .fallback(reason: "AI isn't configured — using built-in best-practice template."))
         }

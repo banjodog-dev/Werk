@@ -9,7 +9,7 @@ struct RootView: View {
     var body: some View {
         Group {
             if let programme = activePrograms.first {
-                MainTabView(programme: programme)
+                MainTabView(programme: programme).id(programme.uuid)
             } else {
                 OnboardingView()
             }
@@ -17,6 +17,12 @@ struct RootView: View {
         .tint(Theme.accent)
         .onChange(of: Theme.selected) { NavBarStyle.apply() }
         .preferredColorScheme(Theme.colorScheme)
+        .background { RebuildReminderCoordinator() }
+        .onOpenURL { url in
+            if url.scheme == "werk", url.host == "rest" || url.host == "today" {
+                NotificationNavigation.shared.workoutRequest += 1
+            }
+        }
         .task(id: activePrograms.first?.uuid) {
             // One-time backfill for programmes created before the load-model rework.
             if let programme = activePrograms.first {
@@ -25,10 +31,10 @@ struct RootView: View {
                 WorkoutService.normalizeIncrements(programme, context: context)
                 // Repairs exercises swapped under the old cold-start-only path, including an
                 // already-materialised slot when no real set has been logged yet.
-                WorkoutService.resumeEstimatedLoadsFromHistory(programme, context: context)
+                if !programme.isRebuild { WorkoutService.resumeEstimatedLoadsFromHistory(programme, context: context) }
                 // Correct a Block 2+ opening week that was already staged by the retired blanket
                 // percentage bump. Open, untouched sessions are rebuilt with demonstrated seeds.
-                WorkoutService.repairOpenLegacyNewBlockSeedIfNeeded(programme, context: context)
+                if !programme.isRebuild { WorkoutService.repairOpenLegacyNewBlockSeedIfNeeded(programme, context: context) }
                 WorkoutService.normalizeDayCount(programme, context: context)
                 WorkoutService.pruneOrphanedSessions(programme, context: context)
                 WorkoutService.backfillMuscleAttribution(programme, context: context)
@@ -42,6 +48,7 @@ struct RootView: View {
 
 struct MainTabView: View {
     let programme: Programme
+    @State private var navigation = NotificationNavigation.shared
     @State private var selection: Int = {
         #if DEBUG
         return DebugSeed.initialTab
@@ -60,6 +67,9 @@ struct MainTabView: View {
                 .tabItem { Label("Progress", systemImage: "chart.line.uptrend.xyaxis") }.tag(2)
             SettingsView()
                 .tabItem { Label("Settings", systemImage: "gearshape") }.tag(3)
+        }
+        .onChange(of: navigation.workoutRequest, initial: true) { _, value in
+            if value > 0 { selection = 0 }
         }
     }
 }

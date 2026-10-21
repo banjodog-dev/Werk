@@ -29,7 +29,17 @@ enum WorkoutService {
         let existing = (try? context.fetch(FetchDescriptor<Programme>())) ?? []
         for p in existing { p.isActive = false }
 
+        let programme = draft(blueprint)
+        programme.baselineResetAt = BaselineService.resetDate(context: context)
+        context.insert(programme)
+        try? context.save()
+        return programme
+    }
+
+    /// A detached graph for reviewing a new programme. No active programme, profile or log changes.
+    static func draft(_ blueprint: ProgrammeBlueprint) -> Programme {
         let programme = Programme()
+        programme.trainingModeRaw = blueprint.essentials ? "essentials" : "standard"
         programme.title = blueprint.title
         programme.goalRaw = blueprint.goal.rawValue
         programme.splitTypeRaw = blueprint.split.rawValue
@@ -41,7 +51,6 @@ enum WorkoutService {
         programme.startDate = Date()
         programme.isActive = true
         programme.loadModelMigrated = true   // built with the current load model; no migration needed
-        context.insert(programme)
 
         var days: [TrainingDay] = []
         for (i, dayBP) in blueprint.days.enumerated() {
@@ -50,8 +59,7 @@ enum WorkoutService {
             day.name = dayBP.name
             day.targetMusclesRaw = dayBP.targetMuscles.map(\.rawValue)
             day.programme = programme
-            context.insert(day)
-
+            var prescriptions: [ExercisePrescription] = []
             for (j, ex) in dayBP.exercises.enumerated() {
                 let p = ExercisePrescription()
                 p.order = j
@@ -81,12 +89,12 @@ enum WorkoutService {
                 p.currentRIR = ex.targetRIR
                 p.blockStartLoad = ex.initialLoad
                 p.day = day
-                context.insert(p)
+                prescriptions.append(p)
             }
+            day.prescriptions = prescriptions
             days.append(day)
         }
         programme.days = days
-        try? context.save()
         return programme
     }
 
@@ -95,11 +103,13 @@ enum WorkoutService {
     /// newly selected goal or equipment list could silently lose to stale data.
     @discardableResult
     static func upsertTrainingProfile(_ input: TrainingInput,
-                                      context: ModelContext) -> TrainingProfile {
+                                      context: ModelContext, save: Bool = true) -> TrainingProfile {
         let profiles = (try? context.fetch(FetchDescriptor<TrainingProfile>())) ?? []
         let profile = profiles.max(by: { $0.createdAt < $1.createdAt }) ?? TrainingProfile()
         if profiles.isEmpty { context.insert(profile) }
 
+        profile.baselineResetAt = profiles.compactMap(\.baselineResetAt).max()
+        profile.essentials = input.essentials
         profile.goal = input.goal
         profile.experienceRaw = input.experience.rawValue
         profile.daysPerWeek = input.daysPerWeek
@@ -116,7 +126,7 @@ enum WorkoutService {
         profile.createdAt = Date()   // also serves as the last-authoritative questionnaire timestamp
 
         for duplicate in profiles where duplicate !== profile { context.delete(duplicate) }
-        try? context.save()
+        if save { try? context.save() }
         return profile
     }
 
@@ -126,6 +136,7 @@ enum WorkoutService {
         let profiles = (try? context.fetch(FetchDescriptor<TrainingProfile>())) ?? []
         guard profiles.count > 1,
               let keeper = profiles.max(by: { $0.createdAt < $1.createdAt }) else { return }
+        keeper.baselineResetAt = profiles.compactMap(\.baselineResetAt).max()
         for profile in profiles where profile !== keeper { context.delete(profile) }
         try? context.save()
     }
@@ -139,16 +150,17 @@ enum WorkoutService {
     static func seedNewProgrammeLoadsFromHistory(_ programme: Programme,
                                                  context: ModelContext) -> Int {
         var descriptor = FetchDescriptor<WorkoutSession>(
-            predicate: #Predicate { $0.isComplete && !$0.isTravel },
+            predicate: #Predicate { $0.isComplete && !$0.isTravel && !$0.isBonus },
             sortBy: [SortDescriptor(\WorkoutSession.date, order: .reverse)]
         )
         descriptor.relationshipKeyPathsForPrefetching = [\WorkoutSession.setLogs]
-        let sessions = (try? context.fetch(descriptor)) ?? []
+        let cutoff = BaselineService.resetDate(context: context) ?? .distantPast
+        let sessions = ((try? context.fetch(descriptor)) ?? []).filter { $0.date >= cutoff }
         let programmes = (try? context.fetch(FetchDescriptor<Programme>())) ?? []
         var programmeByID: [String: Programme] = [:]
         for source in programmes { programmeByID[source.uuid] = source }
         let targetBodyweight = currentBodyweight(context: context)
-        let weekOne = Periodization.position(week: 1, accumulationWeeks: programme.accumulationWeeks)
+        let weekOne = programme.position(week: 1)
         let targetRIR = Periodization.targetRIR(at: weekOne)
         var seeded = 0
 
@@ -159,8 +171,7 @@ enum WorkoutService {
                     // Unit metadata belongs to the archived source programme. Unknown/deleted source
                     // metadata is deliberately skipped rather than guessing kg vs lb.
                     guard let sourceProgramme = programmeByID[session.programmeID] else { continue }
-                    let sourcePosition = Periodization.position(
-                        week: session.week, accumulationWeeks: sourceProgramme.accumulationWeeks)
+                    let sourcePosition = sourceProgramme.position(week: session.week)
                     guard !sourcePosition.isDeload else { continue }
 
                     let rows = session.sortedLogs.filter {
@@ -219,6 +230,7 @@ enum WorkoutService {
             }
         }
         if seeded > 0 { try? context.save() }
+        BaselineService.seedEstimates(programme: programme, context: context)
         return seeded
     }
 
@@ -272,7 +284,7 @@ enum WorkoutService {
             // session for the same day still earns the normal ✓.
             let byTravel = resolved && resolvers.allSatisfy(\.isTravel)
             let lastDone = sessions
-                .filter { $0.dayIndex == day.dayIndex && $0.isComplete && !$0.isTravel }
+                .filter { $0.dayIndex == day.dayIndex && $0.isComplete && !$0.isTravel && !$0.isBonus }
                 .map(\.date).max()
             return DaySchedule(dayIndex: day.dayIndex, name: day.name,
                                resolvedThisWeek: resolved, resolvedByTravel: byTravel, lastCompleted: lastDone)
@@ -289,6 +301,7 @@ enum WorkoutService {
     static func calendarCarryover(for programme: Programme, plan: WeekPlan, context: ModelContext,
                                   now: Date = Date(), calendar sourceCalendar: Calendar = .current)
         -> WeekCarryover? {
+        guard !programme.isEssentials else { return nil }
         let remaining = plan.days.filter { !$0.resolvedThisWeek }
         guard !remaining.isEmpty else { return nil }
 
@@ -314,8 +327,7 @@ enum WorkoutService {
             week: plan.week, nextWeek: plan.week + 1,
             remainingDayIndices: remaining.map(\.dayIndex),
             remainingNames: remaining.map(\.name),
-            isDeload: Periodization.position(week: plan.week,
-                                             accumulationWeeks: programme.accumulationWeeks).isDeload)
+            isDeload: programme.position(week: plan.week).isDeload)
     }
 
     /// The next (week, dayIndex) to train, derived from *resolved* (completed OR skipped) session
@@ -350,7 +362,7 @@ enum WorkoutService {
     /// One source of truth for schedule resolution. Maintenance-only travel sessions remain real,
     /// completed history, but deliberately leave their programme slot open.
     private static func resolvesProgrammeSlot(_ session: WorkoutSession) -> Bool {
-        session.isSkipped || (session.isComplete && session.countsTowardProgrammeWeek)
+        !session.isBonus && (session.isSkipped || (session.isComplete && session.countsTowardProgrammeWeek))
     }
 
     /// Collapse duplicate Programme records that share a `uuid`. SwiftData + CloudKit can materialise
@@ -399,7 +411,7 @@ enum WorkoutService {
         // historical session on every launch merely to construct a key; with CloudKit-backed faults
         // that could stall the first screen for many seconds. Relationships are now materialised only
         // for the rare timestamp/slot collision that could actually be a duplicate.
-        let candidates = Dictionary(grouping: all) { session in
+        let candidates = Dictionary(grouping: all.filter { $0.recoveryActivity.isEmpty }) { session in
             "\(session.programmeID)|\(session.week)|\(session.dayIndex)|\(Int(session.date.timeIntervalSince1970))|\(session.isComplete)"
         }
         for group in candidates.values where group.count > 1 {
@@ -464,7 +476,10 @@ enum WorkoutService {
         let descriptor = FetchDescriptor<WorkoutSession>(
             predicate: #Predicate { $0.programmeID == id && $0.week == week && $0.dayIndex == dayIndex && !$0.isComplete && !$0.isSkipped }
         )
-        if let existing = try? context.fetch(descriptor).first { return existing }
+        if let existing = try? context.fetch(descriptor).first {
+            RebuildService.refreshPlanIfNeeded(existing, programme: programme, context: context)
+            return existing
+        }
 
         let reentry = applyReentryIfNeeded(programme: programme, context: context)
         let session = build(day: day, programme: programme, week: week, context: context)
@@ -479,7 +494,8 @@ enum WorkoutService {
 
     /// Start the overall workout timer for a session (no-op if already started).
     static func start(_ session: WorkoutSession, context: ModelContext) {
-        guard session.startedAt == nil else { return }
+        guard session.startedAt == nil, !session.isComplete, !session.isSkipped,
+              RebuildService.canStart(session) else { return }
         let now = Date()
         session.startedAt = now
         // Stamp the actual training day. `date` defaults to when the session row was first built
@@ -489,11 +505,32 @@ enum WorkoutService {
         try? context.save()
     }
 
+    static func pause(_ session: WorkoutSession, context: ModelContext, now: Date = Date()) {
+        guard let start = session.startedAt, !session.isComplete, !session.isSkipped,
+              session.pausedAt == nil else { return }
+        session.pausedAt = max(start, now)
+        try? context.save()
+        syncClock(session, now: now)
+    }
+
+    static func resume(_ session: WorkoutSession, context: ModelContext, now: Date = Date()) {
+        guard session.startedAt != nil, session.isPaused else { return }
+        session.endPause(at: now)
+        try? context.save()
+        syncClock(session, now: now)
+    }
+
+    private static func syncClock(_ session: WorkoutSession, now: Date) {
+        guard let workoutID = WorkoutFlow.workoutID(for: session), let start = session.elapsedTimerStart else { return }
+        RestActivityController.updateClock(workoutID: workoutID, elapsedStart: start,
+                                           pausedAt: session.pausedAt, now: now)
+    }
+
     /// Skip the current session: advance the sequence without logging or progressing any lifts.
     static func skip(_ session: WorkoutSession, programme: Programme, context: ModelContext) {
         advanceWithoutPerformanceIfCurrent(session, programme: programme, context: context)
         clearOneOffs(programmeID: session.programmeID, dayIndex: session.dayIndex, context: context)
-        session.countsTowardProgrammeWeek = true
+        session.countsTowardProgrammeWeek = !session.isBonus
         session.isSkipped = true
         try? context.save()
     }
@@ -519,8 +556,7 @@ enum WorkoutService {
                 ?? open.first {
                 session = existing
             } else {
-                let pos = Periodization.position(week: week,
-                                                 accumulationWeeks: programme.accumulationWeeks)
+                let pos = programme.position(week: week)
                 let marker = WorkoutSession()
                 marker.date = Date()
                 marker.week = week
@@ -741,9 +777,8 @@ enum WorkoutService {
                                             programmes: [Programme]) -> ExerciseResumeState? {
         for session in sessionsNewestFirst {
             let sourceProgramme = programmes.first { $0.uuid == session.programmeID }
-            let accumulationWeeks = sourceProgramme?.accumulationWeeks ?? 5
-            let sourcePosition = Periodization.position(week: session.week,
-                                                        accumulationWeeks: accumulationWeeks)
+            let sourcePosition = sourceProgramme?.position(week: session.week)
+                ?? Periodization.position(week: session.week, accumulationWeeks: 5)
             guard !sourcePosition.isDeload else { continue }
 
             let rows = session.sortedLogs.filter {
@@ -793,15 +828,16 @@ enum WorkoutService {
                                             targetUnit: Units,
                                             context: ModelContext) -> ExerciseResumeState? {
         var descriptor = FetchDescriptor<WorkoutSession>(
-            predicate: #Predicate { $0.isComplete && !$0.isTravel },
+            predicate: #Predicate { $0.isComplete && !$0.isTravel && !$0.isBonus },
             sortBy: [SortDescriptor(\WorkoutSession.date, order: .reverse)]
         )
         descriptor.relationshipKeyPathsForPrefetching = [\WorkoutSession.setLogs]
+        let resetAt = BaselineService.resetDate(context: context) ?? .distantPast
         return exerciseResumeState(
             exerciseID: exerciseID,
             blueprint: bp,
             targetUnit: targetUnit,
-            sessionsNewestFirst: (try? context.fetch(descriptor)) ?? [],
+            sessionsNewestFirst: ((try? context.fetch(descriptor)) ?? []).filter { $0.date >= resetAt },
             programmes: (try? context.fetch(FetchDescriptor<Programme>())) ?? []
         )
     }
@@ -821,11 +857,12 @@ enum WorkoutService {
         guard !candidates.isEmpty else { return 0 }
 
         var descriptor = FetchDescriptor<WorkoutSession>(
-            predicate: #Predicate { $0.isComplete && !$0.isTravel },
+            predicate: #Predicate { $0.isComplete && !$0.isTravel && !$0.isBonus },
             sortBy: [SortDescriptor(\WorkoutSession.date, order: .reverse)]
         )
         descriptor.relationshipKeyPathsForPrefetching = [\WorkoutSession.setLogs]
-        let sessions = (try? context.fetch(descriptor)) ?? []
+        let cutoff = BaselineService.resetDate(context: context) ?? .distantPast
+        let sessions = ((try? context.fetch(descriptor)) ?? []).filter { $0.date >= cutoff }
         let programmes = (try? context.fetch(FetchDescriptor<Programme>())) ?? []
 
         var repaired = 0
@@ -861,7 +898,7 @@ enum WorkoutService {
     @discardableResult
     static func addOneOff(_ def: ExerciseDef, role: ExerciseRole, to session: WorkoutSession,
                           programme: Programme, input: TrainingInput, context: ModelContext) -> Bool {
-        guard let day = programme.sortedDays.first(where: { $0.dayIndex == session.dayIndex }) else { return false }
+        guard let day = programme.allDays.first(where: { $0.dayIndex == session.dayIndex }) else { return false }
         let bp = ProgrammeFactory.makePrescription(def: def, role: role, input: input)
         let p = ExercisePrescription()
         p.order = (day.sortedPrescriptions.map(\.order).max() ?? -1) + 1
@@ -894,8 +931,8 @@ enum WorkoutService {
         p.day = day
         context.insert(p)
 
-        let pos = Periodization.position(week: session.week, accumulationWeeks: programme.accumulationWeeks)
-        p.currentRIR = Periodization.targetRIR(at: pos)   // match the week, not the blueprint's week-1 RIR
+        let pos = programme.position(week: session.week)
+        p.currentRIR = session.isBonus ? 3 : Periodization.targetRIR(at: pos)   // match the week, not the blueprint's week-1 RIR
         _ = makeSets(spec(from: p), isDeload: pos.isDeload, includeWarmups: programme.includeWarmups,
                      bodyweight: input.bodyweight, session: session, context: context)
         try? context.save()
@@ -963,11 +1000,100 @@ enum WorkoutService {
     private static func clearOneOffs(programmeID: String, dayIndex: Int, context: ModelContext) {
         let descriptor = FetchDescriptor<Programme>(predicate: #Predicate { $0.uuid == programmeID })
         guard let programme = try? context.fetch(descriptor).first,
-              let day = programme.sortedDays.first(where: { $0.dayIndex == dayIndex }) else { return }
+              let day = programme.allDays.first(where: { $0.dayIndex == dayIndex }) else { return }
         for p in day.sortedPrescriptions where p.oneOff { context.delete(p) }
     }
 
     // MARK: - Travel / limited-gym session
+
+    /// Optional work lives outside A/B/C. Creating or completing it cannot close a programme slot.
+    static func makeEssentialsBonus(programme: Programme, input: TrainingInput,
+                                    context: ModelContext) -> WorkoutSession? {
+        guard programme.isActive, programme.isEssentials, programme.sortedDays.count == 3 else { return nil }
+        let id = programme.uuid
+        let open = ((try? context.fetch(FetchDescriptor<WorkoutSession>(
+            predicate: #Predicate { $0.programmeID == id && !$0.isComplete && !$0.isSkipped }))) ?? [])
+        guard !open.contains(where: { !$0.isBonus && ($0.startedAt != nil || $0.sortedLogs.contains(where: \.completed)) }) else { return nil }
+        if let existing = open.first(where: { $0.isBonus }) { return existing }
+
+        var input = input
+        input.bodyweight = UnitConvert(stored: input.units, display: programme.units).toDisplay(input.bodyweight)
+        input.units = programme.units; input.essentials = true
+        let blueprint = EssentialsProgramme.bonus(input: input)
+        guard blueprint.exercises.count == 6 else { return nil }
+        let day = programme.allDays.first(where: \.isBonus) ?? TrainingDay()
+        if day.programme == nil {
+            day.dayIndex = 3; day.isBonus = true; day.programme = programme
+            context.insert(day)
+        }
+        let existing = day.sortedPrescriptions.filter { !$0.oneOff }
+        let exercises = existing.isEmpty ? blueprint.exercises : existing.map {
+            Self.blueprint(from: $0, sets: $0.baseSets, load: $0.currentLoad)
+        }
+        day.name = blueprint.name; day.targetMusclesRaw = blueprint.targetMuscles.map(\.rawValue)
+        let standing = programme.sortedDays.flatMap(\.sortedPrescriptions).filter { !$0.oneOff }
+        let pastBonus = ((try? context.fetch(FetchDescriptor<WorkoutSession>(
+            predicate: #Predicate { $0.programmeID == id && $0.isBonus && $0.isComplete },
+            sortBy: [SortDescriptor(\WorkoutSession.date, order: .reverse)]))) ?? [])
+            .filter { $0.date >= (programme.baselineResetAt ?? .distantPast) }
+        var prescriptions: [ExercisePrescription] = []
+        for (order, bp) in exercises.enumerated() {
+            var load = BaselineService.resetLoad(for: bp, programme: programme, input: input, context: context)
+            let candidates = standing.filter { $0.exerciseID == bp.exerciseID && $0.loadMode == bp.loadMode && $0.unitCount == bp.unitCount }
+            if let source = candidates.min(by: {
+                bp.loadMode == .assisted ? $0.currentLoad > $1.currentLoad : $0.currentLoad < $1.currentLoad
+            }) {
+                let effective = bp.loadMode.effectiveLoad(displayed: source.currentLoad * Double(bp.unitCount),
+                    bodyweight: input.bodyweight, factor: bp.bodyweightFactor)
+                let capacity = effective * (1 + Double(source.currentRepTarget + 2) / 30)
+                let target = Estimators.loadFor(e1RM: capacity, reps: bp.repMin + 3)
+                let raw = max(0, bp.loadMode.displayed(forEffective: target, bodyweight: input.bodyweight,
+                    factor: bp.bodyweightFactor) / Double(max(1, bp.unitCount)))
+                let step = max(bp.loadIncrement, 0.5)
+                load = (raw / step).rounded(bp.loadMode == .assisted ? .up : .down) * step
+                if bp.loadMode == .total && source.currentLoad > 0 { load = max(step, min(source.currentLoad, load)) }
+                if bp.loadMode == .added { load = min(source.currentLoad, load) }
+                if bp.loadMode == .assisted { load = max(source.currentLoad, load) }
+            }
+            // Retain a sensible load actually used in the latest bonus, without earning a load
+            // increase or importing it into A/B/C. A reset excludes these older bonus logs too.
+            for past in pastBonus {
+                let rows = past.sortedLogs.filter { $0.exerciseID == bp.exerciseID && $0.completed && !$0.isWarmup
+                    && $0.loadMode == bp.loadMode && $0.unitCount == bp.unitCount }
+                guard !rows.isEmpty else { continue }
+                let used = Estimators.round(BaselineService.median(rows.map(\.actualLoad)), to: bp.loadIncrement)
+                load = candidates.isEmpty ? used : bp.loadMode == .assisted ? max(load, used) : min(load, used)
+                break
+            }
+            let p = existing.first(where: { $0.order == order }) ?? ExercisePrescription()
+            p.order = order; p.exerciseID = bp.exerciseID; p.exerciseName = bp.exerciseName
+            p.primaryMuscleRaw = bp.primaryMuscle.rawValue; p.secondaryMusclesRaw = Muscle.encodeList(bp.secondaryMuscles)
+            p.roleRaw = bp.role.rawValue; p.sets = bp.sets; p.baseSets = bp.sets
+            p.repMin = bp.repMin; p.repMax = bp.repMax; p.currentRepTarget = bp.repMin
+            p.targetRIR = 3; p.currentRIR = 3; p.restSeconds = bp.restSeconds
+            p.specialSetRaw = SpecialSet.none.rawValue; p.progressionRuleRaw = bp.progressionRule.rawValue
+            p.loadIncrement = bp.loadIncrement; p.loadModeRaw = bp.loadMode.rawValue
+            p.bodyweightFactor = bp.bodyweightFactor; p.unitCount = bp.unitCount
+            p.unilateral = bp.unilateral; p.metricRaw = bp.metric.rawValue
+            p.currentLoad = load; p.blockStartLoad = load; p.loadEstimated = false
+            p.loadSource = candidates.first?.loadSource ?? (programme.baselineResetAt == nil ? .coldStartEstimate : .resetEstimate)
+            if p.day == nil { p.day = day; context.insert(p) }
+            prescriptions.append(p)
+        }
+        day.prescriptions = prescriptions
+        let session = WorkoutSession()
+        session.programmeID = id; session.dayIndex = day.dayIndex; session.dayName = day.name
+        session.week = min(programme.totalWeeks, nextUp(for: programme, context: context).week)
+        session.isBonus = true; session.countsTowardProgrammeWeek = false
+        context.insert(session)
+        session.setLogs = prescriptions.flatMap {
+            makeSets(spec(from: $0), isDeload: false, includeWarmups: programme.includeWarmups,
+                     bodyweight: input.bodyweight, session: session, context: context, forceNoProgression: true)
+        }
+        for log in session.sortedLogs { log.excludesProgrammeProgression = true }
+        try? context.save()
+        return session
+    }
 
     /// What a travel session should target.
     enum TravelFocus: Sendable { case mirrorDay, fullBody }
@@ -1033,13 +1159,14 @@ enum WorkoutService {
         }
         guard !chosen.isEmpty else { return nil }
 
-        let pos = Periodization.position(week: week, accumulationWeeks: programme.accumulationWeeks)
+        let pos = programme.position(week: week)
         let session = WorkoutSession()
         session.date = Date()
         session.week = week
         session.blockNumber = pos.blockNumber
         session.dayIndex = dayIndex
         session.dayName = day.name
+        session.isRebuild = programme.isRebuild
         session.programmeID = id
         session.isTravel = true
         context.insert(session)
@@ -1047,8 +1174,9 @@ enum WorkoutService {
         let bw = currentBodyweight(context: context)
         // Real working history (travel sets are excluded — they're `countsForProgression == false`) so
         // a maintenance load can be anchored to what the athlete actually lifts, not a generic standard.
-        let history = (try? context.fetch(FetchDescriptor<WorkoutSession>(
-            predicate: #Predicate { $0.programmeID == id && $0.isComplete }))) ?? []
+        let history = ((try? context.fetch(FetchDescriptor<WorkoutSession>(
+            predicate: #Predicate { $0.programmeID == id && $0.isComplete }))) ?? [])
+            .filter { $0.date >= (programme.baselineResetAt ?? .distantPast) }
         var order = (day.sortedPrescriptions.map(\.order).max() ?? -1) + 1   // after the template
         var logs: [SetLog] = []
         for (def, role) in chosen {
@@ -1214,10 +1342,11 @@ enum WorkoutService {
     /// load (tiered by gap length) and reset rep targets so you re-acclimate and climb back. Runs
     /// at most once per gap — a later skip won't re-trigger it.
     private static func applyReentryIfNeeded(programme: Programme, context: ModelContext) -> (applied: Bool, gapDays: Int, percent: Int) {
+        guard !programme.isRebuild else { return (false, 0, 0) }
         let id = programme.uuid
         // Measure the gap from the last *real* session. Travel/maintenance sessions keep the streak
         // but don't count here, so a long trip on light weights still earns a lighter return.
-        var d = FetchDescriptor<WorkoutSession>(predicate: #Predicate { $0.programmeID == id && $0.isComplete && !$0.isTravel })
+        var d = FetchDescriptor<WorkoutSession>(predicate: #Predicate { $0.programmeID == id && $0.isComplete && !$0.isTravel && !$0.isBonus })
         d.sortBy = [SortDescriptor(\.date, order: .reverse)]
         d.fetchLimit = 1
         guard let lastDone = (try? context.fetch(d))?.first?.date else { return (false, 0, 0) }
@@ -1250,7 +1379,7 @@ enum WorkoutService {
 
     /// Build a fresh session from current prescription state, applying the week's block position.
     static func build(day: TrainingDay, programme: Programme, week: Int, context: ModelContext) -> WorkoutSession {
-        let pos = Periodization.position(week: week, accumulationWeeks: programme.accumulationWeeks)
+        let pos = programme.position(week: week)
         let preparesLiveState = canPrepareProgrammeState(programmeID: programme.uuid,
                                                          dayIndex: day.dayIndex,
                                                          forWeek: week, context: context)
@@ -1260,6 +1389,7 @@ enum WorkoutService {
         session.blockNumber = pos.blockNumber
         session.dayIndex = day.dayIndex
         session.dayName = day.name
+        session.isRebuild = programme.isRebuild
         session.programmeID = programme.uuid
         context.insert(session)
 
@@ -1282,6 +1412,7 @@ enum WorkoutService {
                                              session: session, context: context))
         }
         session.setLogs = logs
+        RebuildService.stampPlanVersion(on: session)
         try? context.save()
         return session
     }
@@ -1305,7 +1436,7 @@ enum WorkoutService {
     /// stale block-start RIR on its sets while the header shows the true week value. Resyncing here
     /// keeps the sets, the header, ProgrammeView and the coach context all on the same number.
     private static func syncWeekRIR(_ p: ExercisePrescription, at pos: BlockPosition) {
-        let rir = Periodization.targetRIR(at: pos)
+        let rir = p.day?.isBonus == true ? 3 : p.day?.programme?.isRebuild == true ? RebuildPhase.at(week: pos.week).rir : Periodization.targetRIR(at: pos)
         if p.currentRIR != rir { p.currentRIR = rir }
     }
 
@@ -1340,9 +1471,9 @@ enum WorkoutService {
     /// hasn't been started (otherwise this would discard logged work).
     static func rebuildAllRows(session: WorkoutSession, programme: Programme, context: ModelContext) {
         guard session.startedAt == nil,
-              let day = programme.sortedDays.first(where: { $0.dayIndex == session.dayIndex }) else { return }
+              let day = programme.allDays.first(where: { $0.dayIndex == session.dayIndex }) else { return }
         for log in (session.setLogs ?? []) { context.delete(log) }
-        let pos = Periodization.position(week: session.week, accumulationWeeks: programme.accumulationWeeks)
+        let pos = programme.position(week: session.week)
         let preparesLiveState = canPrepareProgrammeState(programmeID: programme.uuid,
                                                          dayIndex: day.dayIndex,
                                                          forWeek: session.week, context: context)
@@ -1361,6 +1492,7 @@ enum WorkoutService {
                                              session: session, context: context))
         }
         session.setLogs = logs
+        RebuildService.stampPlanVersion(on: session)
     }
 
     /// Minimal description of an exercise slot, enough to generate its set-log rows. Lets us
@@ -1379,7 +1511,7 @@ enum WorkoutService {
         var currentRIR: Double
         var sets: Int
         let loadIncrement: Double
-        let specialSet: SpecialSet
+        var specialSet: SpecialSet
         let loadMode: LoadMode
         let bodyweightFactor: Double
         let unitCount: Int
@@ -1412,6 +1544,14 @@ enum WorkoutService {
     private static func materializedSpec(from p: ExercisePrescription, at pos: BlockPosition,
                                          preDeloadLoad: Double?) -> SetSpec {
         var result = spec(from: p)
+        if p.day?.programme?.isRebuild == true {
+            let phase = RebuildPhase.at(week: pos.week)
+            result.sets = RebuildService.workingSetCount(exerciseID: p.exerciseID, role: p.role,
+                week: pos.week, recoveryLimit: p.rebuildSetLimit)
+            result.currentRIR = phase.rir
+            result.specialSet = .none
+            return result
+        }
         let targetRIR = Periodization.targetRIR(at: pos)
         result.currentRIR = targetRIR
         guard pos.isDeload else { return result }
@@ -1443,11 +1583,10 @@ enum WorkoutService {
         let all = (try? context.fetch(FetchDescriptor<WorkoutSession>(
             predicate: #Predicate { $0.programmeID == id && $0.dayIndex == dayIndex && $0.isComplete
                 && !$0.isTravel }))) ?? []
-        let candidates = all
+        let candidates = all.filter { $0.date >= (programme.baselineResetAt ?? .distantPast) }
             .filter {
                 $0.week < beforeWeek
-                    && !Periodization.position(week: $0.week,
-                                               accumulationWeeks: programme.accumulationWeeks).isDeload
+                    && !programme.position(week: $0.week).isDeload
             }
             .sorted { ($0.week, $0.date) > ($1.week, $1.date) }
 
@@ -1478,13 +1617,13 @@ enum WorkoutService {
         let id = programme.uuid
         let sessions = (try? context.fetch(FetchDescriptor<WorkoutSession>(
             predicate: #Predicate { $0.programmeID == id && $0.dayIndex == dayIndex
-                && $0.isComplete && !$0.isTravel }))) ?? []
+                && $0.isComplete && !$0.isTravel && !$0.isBonus }))) ?? []
         let blockLength = programme.accumulationWeeks + 1
         let blockStartWeek = (completedWeek.blockNumber - 1) * blockLength + 1
         let referenceWeek = blockStartWeek + min(1, max(0, programme.accumulationWeeks - 1))
         let candidates = sessions.filter { session in
-            let pos = Periodization.position(week: session.week,
-                                              accumulationWeeks: programme.accumulationWeeks)
+            guard session.date >= (programme.baselineResetAt ?? .distantPast) else { return false }
+            let pos = programme.position(week: session.week)
             return pos.blockNumber == completedWeek.blockNumber && !pos.isDeload
         }.sorted { left, right in
             let leftDistance = abs(left.week - referenceWeek)
@@ -1503,8 +1642,7 @@ enum WorkoutService {
 
             var seed = reference
             if p.metric == .reps {
-                let targetRIR = Periodization.targetRIR(at: Periodization.position(
-                    week: completedWeek.week + 1, accumulationWeeks: programme.accumulationWeeks))
+                let targetRIR = Periodization.targetRIR(at: programme.position(week: completedWeek.week + 1))
                 let capacityReps = p.repMin + Int(ceil(targetRIR))
                 let safeLoads = rows.compactMap { log -> Double? in
                     guard log.e1RM > 0 else { return nil }
@@ -1554,10 +1692,10 @@ enum WorkoutService {
         context: ModelContext,
         defaults: UserDefaults = .standard
     ) -> Int {
+        guard programme.baselineResetAt == nil else { return 0 }
         let next = nextUp(for: programme, context: context)
         guard next.week <= programme.totalWeeks else { return 0 }
-        let position = Periodization.position(week: next.week,
-                                              accumulationWeeks: programme.accumulationWeeks)
+        let position = programme.position(week: next.week)
         guard position.blockNumber > 1, position.accumulationWeek == 1, !position.isDeload else {
             return 0
         }
@@ -1573,8 +1711,7 @@ enum WorkoutService {
         let sessions = (try? context.fetch(FetchDescriptor<WorkoutSession>(
             predicate: #Predicate { $0.programmeID == id && $0.week == nextWeek }))) ?? []
         let resolvedDays = Set(sessions.filter(resolvesProgrammeSlot).map(\.dayIndex))
-        let previous = Periodization.position(week: next.week - 1,
-                                              accumulationWeeks: programme.accumulationWeeks)
+        let previous = programme.position(week: next.week - 1)
         guard previous.isDeload else { return 0 }
 
         var repaired = 0
@@ -1697,8 +1834,22 @@ enum WorkoutService {
     private static func makeSets(_ s: SetSpec, isDeload: Bool, includeWarmups: Bool, bodyweight: Double,
                                  session: WorkoutSession, context: ModelContext,
                                  forceNoProgression: Bool = false) -> [SetLog] {
+        let isDeload = isDeload && !session.isRebuild
+        var s = s
+        var rebuildRIR: ClosedRange<Double>?
+        if session.isRebuild && !session.isTravel {
+            let phase = RebuildPhase.at(week: session.week)
+            let readiness = session.recovery.readiness
+            let affected = RebuildService.needsLighterSession(readiness: readiness)
+            s.sets = RebuildService.workingSetCount(exerciseID: s.exerciseID, role: s.role,
+                week: session.week, recoveryLimit: s.sets, readiness: readiness)
+            rebuildRIR = phase.rirRange(lighter: affected)
+            s.currentRIR = phase.rirRange(lighter: affected).upperBound
+            s.specialSet = .none
+        }
         var result: [SetLog] = []
         var index = 0
+        let isBonus = session.isBonus
 
         func make(load: Double, reps: Int, warmup: Bool, special: SpecialSet,
                   countsForProgression: Bool = true) -> SetLog {
@@ -1717,14 +1868,19 @@ enum WorkoutService {
             log.prescribedLoad = load
             log.actualReps = reps
             log.actualLoad = load
-            log.rir = warmup ? 5 : s.currentRIR
+            let defaultRIR = warmup ? 5 : isBonus ? 3 : s.currentRIR
+            log.rir = defaultRIR
+            log.prescribedRIR = warmup ? defaultRIR : rebuildRIR?.lowerBound ?? defaultRIR
+            log.prescribedRIRUpperBound = warmup ? nil : rebuildRIR?.upperBound
             log.completed = false
             log.loadModeRaw = s.loadMode.rawValue
             log.bodyweightAtTime = bodyweight
             log.bodyweightFactor = s.bodyweightFactor
             log.unitCount = s.unitCount
             log.metricRaw = s.metric.rawValue
-            log.countsForProgression = countsForProgression && !forceNoProgression
+            let progresses = countsForProgression && !forceNoProgression && !isBonus
+            log.countsForProgression = progresses
+            log.excludesProgrammeProgression = isBonus
             log.session = session
             context.insert(log)
             index += 1
@@ -1815,12 +1971,41 @@ enum WorkoutService {
     static func swap(prescription p: ExercisePrescription, to def: ExerciseDef, scope: SwapScope,
                      input: TrainingInput, session: WorkoutSession?,
                      programme: Programme, context: ModelContext) {
-        let bp = ProgrammeFactory.makePrescription(def: def, role: p.role, input: input)
+        if programme.isRebuild, let session,
+           session.workingSets(forOrder: p.order).contains(where: \.completed) { return }
+        var input = input
+        input.essentials = programme.isEssentials
+        var bp = ProgrammeFactory.makePrescription(def: def, role: p.role, input: input)
+        if programme.isEssentials {
+            bp.sets = p.baseSets
+            bp.specialSet = .none
+            bp.targetRIR = p.day?.isBonus == true ? 3 : 2
+        }
+        if programme.isRebuild {
+            bp.sets = p.rebuildSetLimit ?? 2
+            // Reps and hold seconds are different units. A timed substitute keeps its own range.
+            if bp.metric == p.metric { bp.repMin = p.repMin; bp.repMax = p.repMax }
+            bp.targetRIR = 5
+            bp.specialSet = .none
+            bp.initialLoad = bp.loadIncrement > 0 ? (bp.initialLoad * 0.55 / bp.loadIncrement).rounded(.down) * bp.loadIncrement : 0
+            bp.loadEstimated = false
+            if let session {
+                var recovery = session.recovery
+                recovery.stoppedOrders.removeAll { $0 == p.order }
+                recovery.adjustmentNotes.append("Trying \(def.name) with a light starting load. Stop if symptoms rise.")
+                session.recovery = recovery
+            }
+        }
         // A swap is often a return to a lift already trained in this programme. Reconstruct the
         // next earned double-progression step from that lift's latest real session instead of
         // throwing away its history and falling back to a generic cold-start estimate.
-        let resume = exerciseResumeState(exerciseID: def.id, blueprint: bp,
+        let resume = programme.isRebuild ? nil : exerciseResumeState(exerciseID: def.id, blueprint: bp,
                                          targetUnit: programme.units, context: context)
+        if resume == nil, programme.baselineResetAt != nil, !programme.isRebuild {
+            bp.initialLoad = BaselineService.resetLoad(for: bp, programme: programme, input: input, context: context)
+            bp.loadEstimated = false
+            bp.loadSource = .resetEstimate
+        }
         let resumedLoad = resume?.load ?? bp.initialLoad
         let resumedRepTarget = resume?.repTarget ?? bp.repMin
         switch scope {
@@ -1852,7 +2037,7 @@ enum WorkoutService {
             // The blueprint's RIR is a week-1 value (3); resync the prescription to the session's week
             // so ProgrammeView and the coach grounding match the rows (which rebuildLogs already fixes).
             if let session {
-                syncWeekRIR(p, at: Periodization.position(week: session.week, accumulationWeeks: programme.accumulationWeeks))
+                syncWeekRIR(p, at: programme.position(week: session.week))
             }
             // Rebuild the swapped slot in EVERY already-materialised session for this day (including the
             // from the swap's week onward (the current one plus any future session opened before the
@@ -1883,7 +2068,7 @@ enum WorkoutService {
     /// Only the lighter drops / short rest-pause bursts are continuation rows labelled Drop / R-P.
     /// The prescription is updated too, so the choice carries into future weeks.
     static func canConvertTechnique(order: Int, in session: WorkoutSession) -> Bool {
-        guard !session.isTravel else { return false }
+        guard !session.isExtraSession, !session.isRebuild else { return false }
         let slot = session.sortedLogs.filter { $0.order == order && !$0.isWarmup }
         // Once any continuation has been performed, changing the cluster would rewrite real work.
         guard !slot.contains(where: { isContinuation($0) && $0.completed }) else { return false }
@@ -1893,6 +2078,7 @@ enum WorkoutService {
 
     static func convertTechnique(order: Int, to special: SpecialSet, in session: WorkoutSession,
                                  programme: Programme, context: ModelContext) {
+        guard !programme.isRebuild else { return }
         guard let p = prescription(forOrder: order, dayIndex: session.dayIndex, in: programme),
               p.specialSet != special,
               special == .none || special == .dropSet || special == .restPause,
@@ -1912,8 +2098,7 @@ enum WorkoutService {
             row.countsForProgression = true
         }
 
-        let pos = Periodization.position(week: session.week,
-                                          accumulationWeeks: programme.accumulationWeeks)
+        let pos = programme.position(week: session.week)
         if !pos.isDeload, special != .none, anchor.actualLoad > 0 {
             // The anchor carries the technique structurally but remains a normal full set for
             // labelling and progression. Only rows cloned beneath it are continuation work.
@@ -1966,15 +2151,22 @@ enum WorkoutService {
     /// The prescription driving a slot, if any (used to resolve the load increment and future-weeks
     /// edits). Matched by the session's own `dayIndex`.
     static func prescription(forOrder order: Int, dayIndex: Int, in programme: Programme) -> ExercisePrescription? {
-        programme.sortedDays.first { $0.dayIndex == dayIndex }?
+        programme.allDays.first { $0.dayIndex == dayIndex }?
             .sortedPrescriptions.first { $0.order == order }
     }
 
-    /// The plate/step size for a slot — the prescription's own increment, falling back to the
-    /// programme's small increment so rounding is never a no-op.
-    private static func loadIncrement(forOrder order: Int, in session: WorkoutSession,
+    /// Use the performed lift's equipment after a session-only swap. The template may still be
+    /// a machine while today's rows are dumbbells with a different load increment.
+    static func loadIncrement(forOrder order: Int, in session: WorkoutSession,
                                       programme: Programme) -> Double {
-        let inc = prescription(forOrder: order, dayIndex: session.dayIndex, in: programme)?.loadIncrement ?? 0
+        let p = prescription(forOrder: order, dayIndex: session.dayIndex, in: programme)
+        let inc: Double
+        if let row = session.workingSets(forOrder: order).first, row.exerciseID != p?.exerciseID,
+           let def = ExerciseCatalog.shared.exercise(id: row.exerciseID) {
+            inc = ProgrammeFactory.loadIncrement(def: def, units: programme.units)
+        } else {
+            inc = p?.loadIncrement ?? 0
+        }
         return inc > 0 ? inc : programme.units.smallIncrement
     }
 
@@ -2020,6 +2212,8 @@ enum WorkoutService {
         log.actualReps = template.actualReps
         log.actualLoad = template.actualLoad
         log.rir = template.rir
+        log.prescribedRIR = template.prescribedRIR
+        log.prescribedRIRUpperBound = template.prescribedRIRUpperBound
         log.completed = false
         // Snapshots must be copied from a sibling ROW, not the prescription: after a this-session swap
         // the prescription still describes the old movement.
@@ -2099,7 +2293,15 @@ enum WorkoutService {
         let terminalCount = working.count - adjustable.count      // top set / drop top / finisher
         let completedPrimary = working.filter(\.completed).count
 
-        let n = max(count, completedPrimary)                      // never below already-logged work
+        var requested = count
+        if programme.isRebuild {
+            let p = prescription(forOrder: order, dayIndex: session.dayIndex, in: programme)
+            let limit = RebuildService.workingSetCount(exerciseID: working.first?.exerciseID ?? p?.exerciseID ?? "",
+                role: p?.role ?? .accessory, week: session.week,
+                recoveryLimit: p?.rebuildSetLimit, readiness: session.recovery.readiness)
+            requested = min(count, limit)
+        }
+        let n = max(requested, completedPrimary)                      // never below already-logged work
         let desiredAdjustable = max(0, n - terminalCount)
         let completedAdjustable = adjustable.filter(\.completed).count
         let target = max(desiredAdjustable, completedAdjustable)
@@ -2209,8 +2411,9 @@ enum WorkoutService {
     /// Remove and regenerate the set logs for one slot (by order) in a session.
     private static func rebuildLogs(_ s: SetSpec, in session: WorkoutSession,
                                     programme: Programme, context: ModelContext) {
+        if session.isRebuild && session.workingSets(forOrder: s.order).contains(where: \.completed) { return }
         for log in (session.setLogs ?? []) where log.order == s.order { context.delete(log) }
-        let pos = Periodization.position(week: session.week, accumulationWeeks: programme.accumulationWeeks)
+        let pos = programme.position(week: session.week)
         var spec = s
         spec.currentRIR = Periodization.targetRIR(at: pos)   // rows follow the week, not a blueprint's week-1 RIR
         _ = makeSets(spec, isDeload: pos.isDeload, includeWarmups: programme.includeWarmups,
@@ -2231,6 +2434,7 @@ enum WorkoutService {
             let load: Double
             let reps: Int
             let rir: Double
+            var rirIsRecorded: Bool = true
         }
         /// One all-time completed set, expressed in the active programme's units. PR comparison
         /// replays these sets at one shared bodyweight so a Health weight change cannot turn a
@@ -2279,7 +2483,7 @@ enum WorkoutService {
         for p in (try? context.fetch(FetchDescriptor<Programme>())) ?? [] { unitByProgramme[p.uuid] = p.units }
 
         return makeExerciseHistories(targetUnits: programme.units, sessions: sessions,
-                                     unitByProgramme: unitByProgramme)
+                                     unitByProgramme: unitByProgramme, since: BaselineService.resetDate(context: context))
     }
 
     /// Pure assembly step shared with the background history reader. All @Model values passed here
@@ -2287,13 +2491,14 @@ enum WorkoutService {
     nonisolated fileprivate static func makeExerciseHistories(
         targetUnits: Units,
         sessions: [WorkoutSession],
-        unitByProgramme: [String: Units]
+        unitByProgramme: [String: Units],
+        since: Date? = nil
     ) -> [String: ExerciseHistory] {
         var latest: [String: (date: Date, sets: [ExerciseHistory.PastSet], drops: Int)] = [:]
         var best: [String: Double] = [:]
         var bestLoad: [String: Double] = [:]
         var recordSets: [String: [ExerciseHistory.RecordSet]] = [:]
-        for s in sessions {
+        for s in sessions where s.date >= (since ?? .distantPast) {
             let conv = UnitConvert(stored: unitByProgramme[s.programmeID] ?? targetUnits,
                                    display: targetUnits)
             var byExercise: [String: [SetLog]] = [:]
@@ -2306,7 +2511,7 @@ enum WorkoutService {
                     load: conv.toDisplay(log.actualLoad), reps: log.actualReps,
                     loadMode: log.loadMode, bodyweightFactor: log.bodyweightFactor,
                     unitCount: log.unitCount))
-                if (log.countsForProgression || s.isTravel), log.loadMode != .bodyweight {
+                if (log.countsForProgression || s.isExtraSession), log.loadMode != .bodyweight {
                     let displayed = conv.toDisplay(log.actualLoad)
                     if let prior = bestLoad[log.exerciseID] {
                         if isHarderLoad(displayed, than: prior, mode: log.loadMode) {
@@ -2324,12 +2529,13 @@ enum WorkoutService {
                 // with nothing but drops completed doesn't displace an older, fuller one. Travel
                 // sets are force-non-progressing but are the session's real work — same carve-out
                 // as the PR rule.
-                let counting = sets.filter { $0.countsForProgression || s.isTravel }
+                let counting = sets.filter { $0.countsForProgression || s.isExtraSession }
                 guard !counting.isEmpty else { continue }
                 if let current = latest[exID], current.date >= s.date { continue }
                 latest[exID] = (s.date,
                                 counting.map { .init(load: conv.toDisplay($0.actualLoad),
-                                                     reps: $0.actualReps, rir: $0.rir) },
+                                                     reps: $0.actualReps, rir: $0.rir,
+                                                     rirIsRecorded: !s.isRebuild || $0.recoveryRIRConfirmed) },
                                 sets.count - counting.count)
             }
         }
@@ -2342,9 +2548,9 @@ enum WorkoutService {
     }
 
     /// Full, ALL-TIME history for one exercise (across every programme) plus the lifetime PR baseline
-    /// — drives the exercise-history sheet opened from the card menu. Unlike `exerciseHistories`
-    /// (per-programme, latest session only) this keeps every session and drops the programmeID filter,
-    /// so the "best ever" it reports is a true lifetime record. One fetch of all completed sessions;
+    /// — drives the exercise-history sheet opened from the card menu. Like `exerciseHistories` this
+    /// compares every programme; it also keeps every session for the timeline instead of just the
+    /// latest performance summary. One fetch of all completed sessions;
     /// called once when the sheet opens (never on the scroll path).
     struct ExerciseFullHistory: Sendable {
         struct Session: Sendable {
@@ -2358,6 +2564,7 @@ enum WorkoutService {
             let bestLoad: Double?                  // hardest external load this session
             let holdsPR: Bool                     // this session holds the all-time strength/hold record
             let holdsLoadMilestone: Bool          // this session used the hardest external load
+            var isRebuild: Bool = false
         }
         let sessions: [Session]        // newest first
         let bestE1RM: Double           // best e1RM across all history (0 ⇒ none, or a timed hold)
@@ -2368,6 +2575,7 @@ enum WorkoutService {
         let isDuration: Bool           // timed hold — no e1RM PR; use the hold fields instead
         let bestHoldSeconds: Int
         let bestHoldLoad: Double
+        var resetAt: Date? = nil
         var isEmpty: Bool { sessions.isEmpty }
     }
 
@@ -2382,6 +2590,7 @@ enum WorkoutService {
         var unitByProgramme: [String: Units] = [:]
         for p in (try? context.fetch(FetchDescriptor<Programme>())) ?? [] { unitByProgramme[p.uuid] = p.units }
 
+        let cutoff = BaselineService.resetDate(context: context)
         var rows: [ExerciseFullHistory.Session] = []
         var bestE1RM = 0.0
         var bestLoad: Double?
@@ -2395,9 +2604,10 @@ enum WorkoutService {
         let normalizedBodyweight = currentBodyweight(context: context)
 
         for s in sessions {
+            let eligible = s.date >= (cutoff ?? .distantPast)
             let logs = s.sortedLogs.filter { !$0.isWarmup && $0.completed && $0.exerciseID == exerciseID }
             // Counting sets vs drop sub-sets — same carve-out as exerciseHistories (travel counts).
-            let counting = logs.filter { $0.countsForProgression || s.isTravel }
+            let counting = logs.filter { $0.countsForProgression || s.isExtraSession }
             guard !counting.isEmpty else { continue }
             // Convert this session's numbers from its own programme's unit into the render unit. e1RM
             // and loads are load-like, so they scale linearly; hold seconds are NOT converted.
@@ -2412,6 +2622,7 @@ enum WorkoutService {
                 } else {
                     sessionBestLoad = displayed
                 }
+                if !eligible { continue }
                 if let prior = bestLoad {
                     if isHarderLoad(displayed, than: prior, mode: log.loadMode) { bestLoad = displayed }
                 } else {
@@ -2427,10 +2638,10 @@ enum WorkoutService {
                     unitCount: log.unitCount
                 ).e1RM(normalizedBodyweight: normalizedBodyweight)
                 if e > sessionBest { sessionBest = e }
-                if e > bestE1RM { bestE1RM = e; record = (conv.toDisplay(log.actualLoad), log.actualReps, s.date) }
+                if eligible && e > bestE1RM { bestE1RM = e; record = (conv.toDisplay(log.actualLoad), log.actualReps, s.date) }
                 if log.metric == .duration {
                     isDuration = true
-                    if log.actualReps > bestHoldSeconds {   // actualReps carries seconds for a hold
+                    if eligible && log.actualReps > bestHoldSeconds {   // actualReps carries seconds for a hold
                         bestHoldSeconds = log.actualReps
                         bestHoldLoad = conv.toDisplay(log.actualLoad)
                         holdRecordDate = s.date
@@ -2439,14 +2650,16 @@ enum WorkoutService {
             }
             rows.append(.init(date: s.date, week: s.week, isTravel: s.isTravel, isHold: sessionIsHold,
                               sets: counting.map { .init(load: conv.toDisplay($0.actualLoad),
-                                                         reps: $0.actualReps, rir: $0.rir) },
+                                                         reps: $0.actualReps, rir: $0.rir,
+                                                         rirIsRecorded: !s.isRebuild || $0.recoveryRIRConfirmed) },
                               drops: logs.count - counting.count, bestE1RM: sessionBest,
                               bestLoad: sessionBestLoad, holdsPR: false,
-                              holdsLoadMilestone: false))
+                              holdsLoadMilestone: false, isRebuild: s.isRebuild))
         }
         rows.sort { $0.date > $1.date }   // newest first
         // Flag strength/hold records separately from hardest-load milestones.
         let flagged = rows.map { row -> ExerciseFullHistory.Session in
+            guard !row.isRebuild, row.date >= (cutoff ?? .distantPast) else { return row }
             let strengthRecord = bestE1RM > 0 && row.bestE1RM >= bestE1RM - 0.0001
             let holdRecord = bestE1RM <= 0 && bestHoldSeconds > 0 && row.date == holdRecordDate
             let loadRecord = bestLoad.map { best in
@@ -2461,7 +2674,7 @@ enum WorkoutService {
         return ExerciseFullHistory(sessions: flagged, bestE1RM: bestE1RM, bestLoad: bestLoad,
                                    recordLoad: record?.load ?? 0, recordReps: record?.reps ?? 0,
                                    recordDate: record?.date, isDuration: isDuration,
-                                   bestHoldSeconds: bestHoldSeconds, bestHoldLoad: bestHoldLoad)
+                                   bestHoldSeconds: bestHoldSeconds, bestHoldLoad: bestHoldLoad, resetAt: cutoff)
     }
 
     /// Whether `candidate` is a harder displayed external load than `baseline`. For assistance the
@@ -2538,14 +2751,17 @@ enum WorkoutService {
                              bestHistoricalE1RM: Double,
                              bestHistoricalLoad: Double? = nil,
                              historicalRecordSets: [ExerciseHistory.RecordSet] = []) -> RecordStatus {
+        // Rebuild celebrates recovery, not records. Its completed sets still contribute to the
+        // lifetime history used by future programmes; only the celebratory stamps are suppressed.
+        guard log.session?.isRebuild != true else { return .none }
         guard !log.isWarmup, log.completed, log.actualReps > 0 else { return .none }
-        guard log.countsForProgression || log.session?.isTravel == true else { return .none }
+        guard log.countsForProgression || log.session?.isExtraSession == true else { return .none }
         // PR badges record milestones AS THEY HAPPEN. Only sets completed earlier in this exercise
         // can decide whether this set establishes a new mark; a later improvement must not revoke a
         // badge already earned (for example two progressively better squat sets can both be PRs).
         let earlierPeers = exerciseSets.filter {
             $0 !== log && !$0.isWarmup && $0.completed && $0.exerciseID == log.exerciseID
-                && ($0.countsForProgression || $0.session?.isTravel == true)
+                && ($0.countsForProgression || $0.session?.isExtraSession == true)
                 && $0.setIndex < log.setIndex
         }
 
@@ -2607,6 +2823,10 @@ enum WorkoutService {
     /// reopening the workout removes it immediately instead of waiting for another set/edit.
     static func restampPersonalRecords(in session: WorkoutSession,
                                        histories: [String: ExerciseHistory]) {
+        if let context = session.modelContext, let cutoff = BaselineService.resetDate(context: context), session.date < cutoff {
+            for log in session.sortedLogs { log.isPR = false; log.isLoadMilestone = false }
+            return
+        }
         var byExercise: [String: [SetLog]] = [:]
         for log in session.sortedLogs where !log.isWarmup {
             byExercise[log.exerciseID, default: []].append(log)
@@ -2638,8 +2858,13 @@ enum WorkoutService {
             unitByProgramme[programme.uuid] = programme.units
         }
 
+        let cutoff = BaselineService.resetDate(context: context) ?? .distantPast
         var prior: [WorkoutSession] = []
         for session in sessions {
+            guard session.date >= cutoff else {
+                for log in session.sortedLogs { log.isPR = false; log.isLoadMilestone = false }
+                continue
+            }
             let targetUnits = unitByProgramme[session.programmeID] ?? .kg
             let histories = makeExerciseHistories(targetUnits: targetUnits, sessions: prior,
                                                   unitByProgramme: unitByProgramme)
@@ -2653,7 +2878,7 @@ enum WorkoutService {
     /// semantics change and old persisted badges need another chronological pass.
     static func repairStoredPersonalRecordsIfNeeded(context: ModelContext) {
         let key = "werk.personal-record-repair-version"
-        let version = 3
+        let version = 4
         guard UserDefaults.standard.integer(forKey: key) < version else { return }
         repairStoredPersonalRecords(context: context)
         UserDefaults.standard.set(version, forKey: key)
@@ -2676,6 +2901,7 @@ enum WorkoutService {
             let progressed: Bool          // next prescription is harder or higher-rep
             let isPR: Bool                // a set of this lift was flagged a strength personal record
             let isLoadMilestone: Bool     // a set used the lift's hardest external load
+            var isSessionOnly: Bool = false // temporary substitute has no standing next target
         }
         /// Something the session did differently from the plan that the athlete may want to keep.
         ///
@@ -2732,14 +2958,19 @@ enum WorkoutService {
     /// least one logged working set. Guards against the phantom-session bug where tapping complete
     /// on a freshly-built, never-started session would advance the programme on auto-filled rows.
     static func canComplete(_ session: WorkoutSession) -> Bool {
-        guard session.startedAt != nil, !session.isComplete else { return false }
+        guard session.startedAt != nil, !session.isComplete, !session.isSkipped else { return false }
         return session.sortedLogs.contains { !$0.isWarmup && $0.completed }
     }
 
     /// A standing prescription represents the furthest resolved point for one training day. An
     /// older/backfilled session remains valid history, but replaying its week transition on top of
     /// newer state would rewind (or double-advance) the next prescription.
+    private static func programmeResetDate(_ id: String, context: ModelContext) -> Date? {
+        ((try? context.fetch(FetchDescriptor<Programme>())) ?? []).first { $0.uuid == id }?.baselineResetAt
+    }
+
     private static func canAdvanceProgramme(from session: WorkoutSession, context: ModelContext) -> Bool {
+        guard !session.isBonus, session.date >= (programmeResetDate(session.programmeID, context: context) ?? .distantPast) else { return false }
         let id = session.programmeID
         let dayIndex = session.dayIndex
         let resolved = ((try? context.fetch(FetchDescriptor<WorkoutSession>(
@@ -2747,7 +2978,7 @@ enum WorkoutService {
                 && ($0.isComplete || $0.isSkipped) }))) ?? []).filter(resolvesProgrammeSlot)
         return !resolved.contains {
             $0.week > session.week
-                || ($0.week == session.week && $0.isComplete && !$0.isTravel)
+                || ($0.week == session.week && $0.isComplete && !$0.isTravel && !$0.isBonus)
         }
     }
 
@@ -2758,13 +2989,20 @@ enum WorkoutService {
                                                            programme: Programme,
                                                            context: ModelContext) {
         guard canAdvanceProgramme(from: session, context: context),
-              let day = programme.sortedDays.first(where: { $0.dayIndex == session.dayIndex }) else {
+              let day = programme.allDays.first(where: { $0.dayIndex == session.dayIndex }) else {
             return
         }
-        let completedWeek = Periodization.position(week: session.week,
-                                                   accumulationWeeks: programme.accumulationWeeks)
-        let nextWeek = Periodization.position(week: session.week + 1,
-                                              accumulationWeeks: programme.accumulationWeeks)
+        if programme.isRebuild {
+            let phase = RebuildPhase.at(week: session.week + 1)
+            for p in day.sortedPrescriptions {
+                p.sets = RebuildService.workingSetCount(exerciseID: p.exerciseID, role: p.role,
+                    week: session.week + 1, recoveryLimit: p.rebuildSetLimit)
+                p.currentRIR = phase.rir
+            }
+            return
+        }
+        let completedWeek = programme.position(week: session.week)
+        let nextWeek = programme.position(week: session.week + 1)
         for p in day.sortedPrescriptions where !p.oneOff {
             let blockSeed = nextWeek.blockNumber > completedWeek.blockNumber
                 ? newBlockSeedLoad(for: p, programme: programme, dayIndex: session.dayIndex,
@@ -2798,15 +3036,18 @@ enum WorkoutService {
         // session is not complete yet, so this lifetime fetch excludes it and gives a clean baseline.
         restampPersonalRecords(in: session, histories: exerciseHistories(for: programme, context: context))
         // A travel/maintenance session is logged for credit but must never advance any lift.
-        if session.isTravel {
+        if session.isExtraSession {
             return completeTravel(session, programme: programme, context: context,
-                                  disposition: travelDisposition)
+                                  disposition: session.isBonus ? .maintenanceOnly : travelDisposition)
         }
-        let completedWeek = Periodization.position(week: session.week, accumulationWeeks: programme.accumulationWeeks)
-        let nextWeek = Periodization.position(week: session.week + 1, accumulationWeeks: programme.accumulationWeeks)
+        let completedWeek = programme.position(week: session.week)
+        let nextWeek = programme.position(week: session.week + 1)
         let advancesProgramme = canAdvanceProgramme(from: session, context: context)
         recordDuration(session)
-        guard let day = programme.sortedDays.first(where: { $0.dayIndex == session.dayIndex }) else {
+        if programme.isRebuild {
+            var recovery = session.recovery; recovery.completedAt = Date(); session.recovery = recovery
+        }
+        guard let day = programme.allDays.first(where: { $0.dayIndex == session.dayIndex }) else {
             session.isComplete = true; try? context.save(); return nil
         }
 
@@ -2832,8 +3073,19 @@ enum WorkoutService {
             // A this-session swap leaves the SUBSTITUTE's logs on this slot while the prescription
             // still describes the original movement. The original wasn't trained today, so it must
             // NOT progress off a different exercise's numbers (that would prescribe, say, a machine's
-            // load on a barbell). Count the work in the recap totals above, then leave the lift alone.
-            if let loggedID = working.first?.exerciseID, loggedID != p.exerciseID { continue }
+            // load on a barbell). Rebuild names the performed substitute without a next target.
+            if let loggedID = working.first?.exerciseID, loggedID != p.exerciseID {
+                if programme.isRebuild,
+                   let best = done.max(by: { ($0.effectiveLoad, $0.actualReps) < ($1.effectiveLoad, $1.actualReps) }) {
+                    lifts.append(.init(name: best.exerciseName, loadMode: best.loadMode, metric: best.metric,
+                                       bestLoad: best.actualLoad, bestReps: best.actualReps,
+                                       nextLoad: 0, nextRepTarget: 0, progressed: false,
+                                       isPR: done.contains(where: \.isPR),
+                                       isLoadMilestone: done.contains(where: \.isLoadMilestone),
+                                       isSessionOnly: true))
+                }
+                continue
+            }
 
             // Did this lift work a different number of sets than it was set up for? Deliberately
             // placed BELOW the swap guard: on a swapped slot the rows describe a substitute, so
@@ -2846,7 +3098,7 @@ enum WorkoutService {
             //  - every row that was set up got ticked, so this was a deliberate re-specification
             //    rather than running out of time. That also keeps the copy honest: "you did N"
             //    must never count rows the completion dialog just told the athlete weren't logged.
-            if advancesProgramme, !completedWeek.isDeload, p.sets == p.baseSets {
+            if !programme.isRebuild, advancesProgramme, !completedWeek.isDeload, p.sets == p.baseSets {
                 let rows = primaryWorkingSets(forOrder: p.order, in: session)
                 let performed = rows.filter(\.completed).count
                 if performed > 0, performed == rows.count, performed != p.baseSets,
@@ -2883,6 +3135,18 @@ enum WorkoutService {
                                          oldRep: p.currentRepTarget,
                                          isPR: done.contains(where: \.isPR),
                                          isLoadMilestone: done.contains(where: \.isLoadMilestone)))
+                continue
+            }
+
+            if programme.isRebuild {
+                let oldLoad = p.currentLoad, oldRep = p.currentRepTarget
+                let update = RebuildService.update(for: p, session: session)
+                RebuildService.apply(update, to: p)
+                var recovery = session.recovery
+                recovery.progressionNotes = (recovery.progressionNotes ?? []) + ["\(p.exerciseName): \(update.rationale)"]
+                session.recovery = recovery
+                lifts.append(liftSummary(p, best: best, oldLoad: oldLoad, oldRep: oldRep,
+                                        isPR: false, isLoadMilestone: false))
                 continue
             }
 
@@ -2972,7 +3236,7 @@ enum WorkoutService {
             let alreadyInTemplate = day.sortedPrescriptions.contains {
                 !$0.oneOff && $0.exerciseID == p.exerciseID
             }
-            if performed > 0, !alreadyInTemplate, worked.first?.exerciseID == p.exerciseID {
+            if !programme.isRebuild, performed > 0, !alreadyInTemplate, worked.first?.exerciseID == p.exerciseID {
                 // Seed from what was ACTUALLY lifted. One-offs are skipped by the progression loop
                 // above, so `p.currentLoad` is still the cold-start guess — promoting on that would
                 // discard today's real numbers, the opposite of what `complete()` does for every
@@ -3102,7 +3366,7 @@ enum WorkoutService {
         // main complete() path) rather than counting load × seconds as tonnage.
         let totalVolume = done.filter { $0.metric == .reps }.reduce(0) { $0 + $1.effectiveLoad * Double($1.actualReps) }
 
-        session.countsTowardProgrammeWeek = disposition == .programmeSlot
+        session.countsTowardProgrammeWeek = !session.isBonus && disposition == .programmeSlot
         // Travel work never earns performance progression. Only the explicit "count this workout"
         // choice resolves the slot and carries its standing prescription into the next phase.
         if session.countsTowardProgrammeWeek {
@@ -3110,7 +3374,7 @@ enum WorkoutService {
         }
 
         // Travel exercises live as one-offs on the day; remove them so the template is untouched.
-        if let day = programme.sortedDays.first(where: { $0.dayIndex == session.dayIndex }) {
+        if let day = programme.allDays.first(where: { $0.dayIndex == session.dayIndex }) {
             for p in day.sortedPrescriptions where p.oneOff { context.delete(p) }
         }
         session.isComplete = true
@@ -3179,10 +3443,13 @@ enum WorkoutService {
         return Estimators.round(displayed, to: inc)
     }
 
-    /// Capture total workout time from the start-timer, if it was started.
+    /// Finish the clock, including a final open break when completing a paused workout.
     private static func recordDuration(_ session: WorkoutSession) {
-        guard let start = session.startedAt else { return }
-        session.durationSeconds = max(0, Int(Date().timeIntervalSince(start)))
+        guard session.startedAt != nil else { return }
+        let now = Date()
+        session.durationSeconds = session.elapsedSeconds(at: now)
+        session.endPause(at: now)
+        session.endedAt = now
     }
 }
 
@@ -3209,7 +3476,7 @@ actor ExerciseHistoryReader {
         return WorkoutService.makeExerciseHistories(
             targetUnits: programme.units,
             sessions: sessions,
-            unitByProgramme: unitByProgramme
+            unitByProgramme: unitByProgramme, since: BaselineService.resetDate(context: modelContext)
         )
     }
 }

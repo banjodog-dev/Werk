@@ -26,11 +26,36 @@ enum DebugSeed {
 
     static func seedIfRequested(context: ModelContext, existing: [Programme]) {
         guard isRequested, existing.isEmpty else { return }
-        let input = TrainingInput(
+        var input = TrainingInput(
             goal: .hypertrophy, experience: .intermediate, daysPerWeek: 4, sessionMinutes: 60,
             units: .kg, bodyweight: 82, equipment: [.barbell, .dumbbell, .machine, .cable, .pullupBar],
             injuries: "", likes: "", dislikes: ""
         )
+        if ProcessInfo.processInfo.arguments.contains("--essentials") {
+            input.essentials = true; input.daysPerWeek = 3
+            WorkoutService.upsertTrainingProfile(input, context: context)
+        }
+        if ProcessInfo.processInfo.arguments.contains("--rebuild") {
+            WorkoutService.upsertTrainingProfile(input, context: context)
+            let programme = RebuildService.create(input: input, context: context)
+            if ProcessInfo.processInfo.arguments.contains("--gap"),
+               let session = WorkoutService.session(for: programme, week: 1, dayIndex: 0, context: context) {
+                RebuildService.prepare(session, readiness: RebuildReadiness(), programme: programme, context: context)
+                WorkoutService.start(session, context: context)
+                for log in session.sortedLogs where !log.isWarmup {
+                    log.completed = true; log.painScore = 0; log.recoveryRIRConfirmed = true
+                }
+                var recovery = session.recovery; recovery.post = RebuildPostSession(); session.recovery = recovery
+                WorkoutService.complete(session, programme: programme, context: context)
+                let yesterday = Calendar.current.date(byAdding: .day, value: -1, to: Date())!
+                session.date = yesterday; session.startedAt = yesterday.addingTimeInterval(-2700)
+                session.durationSeconds = 2700
+                recovery = session.recovery; recovery.completedAt = yesterday; recovery.readinessDate = yesterday
+                session.recovery = recovery
+                try? context.save()
+            }
+            return
+        }
         let programme = WorkoutService.insert(ProgrammeFactory.make(input: input), into: context)
 
         // Log a handful of sessions so Progress has a trend to draw.

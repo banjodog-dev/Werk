@@ -3,11 +3,27 @@ import SwiftData
 import UserNotifications
 import AVFoundation
 
-/// Lets rest-timer notifications present as a banner + sound even while the app is foregrounded.
+/// Presents local alerts and routes recovery reminders to their workout's check-in.
 final class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
     func userNotificationCenter(_ center: UNUserNotificationCenter,
                                 willPresent notification: UNNotification) async
     -> UNNotificationPresentationOptions { [.banner, .sound] }
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter,
+                                didReceive response: UNNotificationResponse,
+                                withCompletionHandler completionHandler: @escaping @Sendable () -> Void) {
+        let id = response.actionIdentifier == UNNotificationDefaultActionIdentifier
+            ? RebuildReminder.routeID(userInfo: response.notification.request.content.userInfo) : nil
+        let opensWorkout = response.actionIdentifier == UNNotificationDefaultActionIdentifier
+            && response.notification.request.identifier == NotificationManager.restID
+        // UIKit's cold-launch restoration must complete on the main thread. The async delegate
+        // bridge can invoke its completion on a cooperative executor instead and crash at launch.
+        Task { @MainActor in
+            if let id { NotificationNavigation.shared.recoveryID = id }
+            if opensWorkout { NotificationNavigation.shared.workoutRequest += 1 }
+            completionHandler()
+        }
+    }
 }
 
 @main
@@ -71,6 +87,7 @@ struct WerkApp: App {
             WorkoutService.deduplicateProgrammes(context: container.mainContext)
             WorkoutService.deduplicateTrainingProfiles(context: container.mainContext)
             WorkoutService.repairStoredPersonalRecordsIfNeeded(context: container.mainContext)
+            RebuildService.refreshLegacyGuidance(context: container.mainContext)
         }
     }
 

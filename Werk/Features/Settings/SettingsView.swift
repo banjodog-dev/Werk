@@ -27,6 +27,7 @@ struct SettingsView: View {
     @State private var backupNote: String?
     @State private var showEditProgramme = false
     @State private var showDesignPreview = false
+    @State private var showBaselineReset = false
 
     var body: some View {
         WerkScreen(title: "Settings") {
@@ -34,6 +35,7 @@ struct SettingsView: View {
             apiKeySection
             healthSection
             restAlertsSection
+            if activePrograms.first?.isRebuild == true { RebuildReminderSettings() }
             backupSection
             if let programme = activePrograms.first { programmeSection(programme) }
             aboutSection
@@ -45,12 +47,14 @@ struct SettingsView: View {
         } message: {
             Text("Keeps your completed workout history and the old programme's load metadata, then opens the questionnaire for a new design.")
         }
-        .confirmationDialog("Regenerate programme with AI?",
+        .confirmationDialog(activePrograms.first?.isEssentials == true ? "Refresh Essentials?" : "Regenerate programme with AI?",
                             isPresented: $showRegenConfirm, titleVisibility: .visible) {
             Button("Regenerate", role: .destructive) { regenerate() }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Builds a fresh split from your saved profile, archives the current programme, and keeps your workout history. The result shows whether Claude or the built-in template was used.")
+            Text(activePrograms.first?.isEssentials == true
+                 ? "Starts a fresh Essentials programme from your saved profile, with accessory variety where requested. Archives the current programme and keeps your workout history."
+                 : "Builds a fresh split from your saved profile, archives the current programme, and keeps your workout history. The result shows whether Claude or the built-in template was used.")
         }
         .fileExporter(isPresented: $showExporter, document: exportDocument,
                       contentType: .json, defaultFilename: "werk-backup") { result in
@@ -245,13 +249,19 @@ struct SettingsView: View {
                 Text(programme.designNote).font(.footnote).foregroundStyle(Theme.secondaryText)
             }
             if isRegenerating {
-                HStack { ProgressView(); Text("Designing with AI…") }
+                HStack { ProgressView(); Text(programme.isEssentials ? "Preparing Essentials…" : "Designing with AI…") }
             } else {
-                Button("Regenerate with AI") { showRegenConfirm = true }
+                Button(programme.isEssentials ? "Refresh Essentials" : "Regenerate with AI") { showRegenConfirm = true }
                     .disabled(profiles.first == nil)
             }
             if let regenNote {
                 Text(regenNote).font(.footnote).foregroundStyle(Theme.accent)
+            }
+            Button("Reset baseline & PRs") { showBaselineReset = true }
+            Text("Review personalised starting loads and start fresh on records. Your workout history stays saved.")
+                .font(.caption).foregroundStyle(Theme.secondaryText)
+            if let date = profiles.first?.baselineResetAt {
+                InfoRow(label: "Current baseline", value: "Since \(date.formatted(date: .abbreviated, time: .omitted))")
             }
             Button("Edit programme") { showEditProgramme = true }
             Button("Preview a new design") { showDesignPreview = true }
@@ -259,6 +269,7 @@ struct SettingsView: View {
                 .font(.caption2).foregroundStyle(Theme.secondaryText)
             Button("Start a new programme", role: .destructive) { showDeleteConfirm = true }
         }
+        .sheet(isPresented: $showBaselineReset) { BaselineResetView(programme: programme) }
         .sheet(isPresented: $showEditProgramme) { EditProgrammeView(programme: programme) }
         .sheet(isPresented: $showDesignPreview) { OnboardingQuestionnaire(mode: .preview) }
     }

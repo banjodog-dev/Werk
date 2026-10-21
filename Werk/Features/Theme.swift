@@ -128,7 +128,7 @@ struct Keyline: View {
     }
 }
 
-/// Stationary pools of colour give the glass depth without distracting from a running workout.
+/// Stationary pools of colour show through Prism's translucent cards.
 struct ThemeCanvas: View {
     var body: some View {
         ZStack {
@@ -159,12 +159,16 @@ private struct WerkSurface: ViewModifier {
         let shape = RoundedRectangle(cornerRadius: cornerRadius)
         if Theme.selected == .prism && !reduceTransparency {
             content
-                .background(.ultraThinMaterial, in: shape)
-                .background(Color.white.opacity(0.32), in: shape)
+                // The canvas is already a soft gradient. A translucent fill keeps its colour
+                // without a live backdrop blur for every scrolling card. Keep shadows off the
+                // content subtree too: large cards contain text, charts and native input fields.
+                .background {
+                    shape.fill(LinearGradient(colors: [.white.opacity(0.64), .white.opacity(0.44)],
+                                              startPoint: .topLeading, endPoint: .bottomTrailing))
+                }
                 .overlay(shape.strokeBorder(
                     LinearGradient(colors: [.white.opacity(0.95), .white.opacity(0.25), Color.white.opacity(0.7)],
                                    startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 1))
-                .shadow(color: Theme.accent.opacity(0.06), radius: 16, y: 6)
         } else {
             content.background(Theme.card, in: shape)
                 .overlay(shape.strokeBorder(outlined ? Theme.cardStroke : .clear, lineWidth: 1))

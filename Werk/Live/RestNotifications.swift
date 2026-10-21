@@ -14,10 +14,11 @@ enum NotificationManager {
     static func scheduleRestDone(after seconds: Int, nextExercise: String, id: String = restID) {
         let center = UNUserNotificationCenter.current()
         center.removePendingNotificationRequests(withIdentifiers: [id])
+        center.removeDeliveredNotifications(withIdentifiers: [id])
         let content = UNMutableNotificationContent()
         content.title = "Rest complete"
         content.body = nextExercise.isEmpty
-            ? "Time for your next set."
+            ? "All available sets are finished. Review your workout when you're ready."
             : "\(nextExercise) — time for your next set."
         content.sound = .default
         // A rest timer is a textbook time-sensitive alert: this breaks through Focus modes and
@@ -29,21 +30,6 @@ enum NotificationManager {
 
     static func cancel(id: String = restID) {
         UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [id])
+        UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [id])
     }
-}
-
-/// In-process signals from the lock-screen Live Activity intents to the running `RestTimer`.
-/// `LiveActivityIntent`s perform in the app's process, and during a rest the background audio
-/// session keeps that process executing — so the timer can react immediately (re-arm or silence
-/// the chime) rather than at the next foreground resync. Carried over NotificationCenter because
-/// the intent types are also compiled into the widget target, which can't reference the app-only
-/// timer directly.
-extension Notification.Name {
-    static let werkRestAdjustedFromActivity = Notification.Name("werk.rest.adjustedFromActivity")
-    static let werkRestSkippedFromActivity = Notification.Name("werk.rest.skippedFromActivity")
-}
-
-enum RestIntentKey {
-    static let endDate = "endDate"
-    static let total = "total"
 }

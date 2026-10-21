@@ -32,15 +32,13 @@ struct ProgrammeView: View {
         dashboard!.insight
     }
     private var currentPosition: BlockPosition {
-        Periodization.position(week: insight.currentWeek,
-                               accumulationWeeks: programme.accumulationWeeks)
+        programme.position(week: insight.currentWeek)
     }
     private var inspectedWeek: Int {
         min(max(1, selectedWeek ?? insight.currentWeek), max(1, programme.totalWeeks))
     }
     private var inspectedPosition: BlockPosition {
-        Periodization.position(week: inspectedWeek,
-                               accumulationWeeks: programme.accumulationWeeks)
+        programme.position(week: inspectedWeek)
     }
     private var adaptations: [ProgrammeAdaptation] {
         dashboard?.adaptations ?? []
@@ -75,6 +73,11 @@ struct ProgrammeView: View {
     }
 
     var body: some View {
+        if programme.isRebuild { RebuildPlanView(programme: programme) }
+        else { standardBody }
+    }
+
+    private var standardBody: some View {
         WerkScreen(title: "Programme") {
             if dashboard == nil {
                 VStack(spacing: 12) {
@@ -90,7 +93,7 @@ struct ProgrammeView: View {
                 CardSection(title: "Block map") {
                     ProgrammeBlockTimeline(
                         totalWeeks: programme.totalWeeks,
-                        accumulationWeeks: programme.accumulationWeeks,
+                        accumulationWeeks: programme.accumulationWeeks, steadyRIR: programme.isEssentials ? 2 : nil,
                         currentWeek: insight.currentWeek,
                         resolvedWeeks: resolvedWeeks,
                         selectedWeek: inspectedWeek,
@@ -287,6 +290,7 @@ struct ProgrammeView: View {
 
     private var intentTitle: String {
         if insight.isComplete { return "The training cycle is complete" }
+        if programme.isEssentials { return "Steady work, room to progress" }
         if currentPosition.isDeload { return "Recovery is the priority" }
         if currentPosition.accumulationWeek == 1 { return "A new build is taking shape" }
         if currentPosition.accumulationWeek == currentPosition.accumulationWeeksInBlock {
@@ -299,6 +303,7 @@ struct ProgrammeView: View {
         if insight.isComplete {
             return "Your full cycle is now available in Progress. The plan remains here as a record of the targets you finished on."
         }
+        if programme.isEssentials { return "Foundational lifts plus accessory variety. Keep two good reps in reserve; add reps or load when the sets earn it. Continue with the next workout if you miss a day." }
         if currentPosition.isDeload {
             return "Working sets fall to roughly half, load backs off by about 10%, and the target rises to RIR 4.5 so fatigue can dissipate."
         }
@@ -560,10 +565,10 @@ struct ProgrammeView: View {
             DisclosureGroup(isExpanded: $detailsExpanded) {
                 VStack(alignment: .leading, spacing: 12) {
                     Rectangle().fill(Theme.cardStroke).frame(height: 1)
-                    InfoRow(label: "Goal", value: programme.goal.display)
+                    InfoRow(label: "Goal", value: programme.isEssentials ? "Essentials" : programme.goal.display)
                     InfoRow(label: "Split", value: programme.splitType.display)
                     InfoRow(label: "Length", value: "\(programme.totalWeeks) weeks")
-                    InfoRow(label: "Blocks", value: "\(programme.accumulationWeeks) build + 1 deload")
+                    InfoRow(label: "Structure", value: programme.isEssentials ? "8 weeks · steady effort" : "\(programme.accumulationWeeks) build + 1 deload")
                     InfoRow(label: "Started", value: programme.startDate.formatted(date: .abbreviated, time: .omitted))
                 }
                 .padding(.top, 10)
@@ -627,6 +632,7 @@ struct ProgrammeView: View {
 private struct ProgrammeBlockTimeline: View {
     let totalWeeks: Int
     let accumulationWeeks: Int
+    var steadyRIR: Double? = nil
     let currentWeek: Int
     let resolvedWeeks: Set<Int>
     let selectedWeek: Int
@@ -636,7 +642,7 @@ private struct ProgrammeBlockTimeline: View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(alignment: .bottom, spacing: 7) {
                 ForEach(1...max(1, totalWeeks), id: \.self) { week in
-                    let position = Periodization.position(week: week, accumulationWeeks: accumulationWeeks)
+                    let position = Periodization.position(week: week, accumulationWeeks: accumulationWeeks, steadyRIR: steadyRIR)
                     Button { onSelect(week) } label: {
                         VStack(spacing: 5) {
                             RoundedRectangle(cornerRadius: 4)
@@ -668,7 +674,7 @@ private struct ProgrammeBlockTimeline: View {
     }
 
     private func barHeight(_ position: BlockPosition) -> CGFloat {
-        position.isDeload ? 20 : 22 + CGFloat(position.accumulationWeek ?? 1) * 5
+        position.steadyRIR != nil ? 42 : position.isDeload ? 20 : 22 + CGFloat(position.accumulationWeek ?? 1) * 5
     }
 
     private func fillStyle(_ week: Int, position: BlockPosition) -> AnyShapeStyle {

@@ -17,6 +17,8 @@ final class TrainingProfile {
     var sexRaw: String = BiologicalSex.male.rawValue
     var includeWarmups: Bool = true
     var exerciseRotationRaw: String = ExerciseRotation.refreshAccessories.rawValue
+    var essentials: Bool = false
+    var baselineResetAt: Date? = nil
     var createdAt: Date = Date()
 
     init() {}
@@ -53,6 +55,6 @@ final class TrainingProfile {
                       sessionMinutes: sessionMinutes, units: units, bodyweight: bodyweight,
                       equipment: equipment, injuries: injuries, likes: likes, dislikes: dislikes,
                       includeWarmups: includeWarmups, sex: sex,
-                      exerciseRotation: exerciseRotation)
+                      exerciseRotation: exerciseRotation, essentials: essentials)
     }
 }

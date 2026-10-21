@@ -21,11 +21,11 @@ it: edit that file and run `cd proxy && vercel deploy --prod --scope jvadnais-10
 
 **Beta App Description** (shown to testers):
 
-> Werk is an AI-designed strength-training app. It builds a personalised 12-week programme around
-> your goal, experience, equipment and schedule, then auto-progresses your loads and reps each week
-> on a build/deload wave. This beta is for trying the full loop: onboarding, the AI-designed split,
-> logging your sets, and the new travel / limited-gym sessions for when you're away from your usual
-> gym.
+> Werk builds personalised strength-training programmes around your goal, experience, equipment and
+> schedule. Log sets, follow load and rep progression, review workout history, and adapt sessions for
+> travel or a limited gym. Rebuild is an eight-week alternative with manageable volume, generous reps
+> in reserve, and readiness, pain and recovery check-ins. This beta includes four themes, including
+> Prism, plus exercise guidance, rest timers and optional Apple Health and iCloud support.
 
 ## 3. Contact info (Beta App Review)
 
@@ -36,6 +36,45 @@ Required on the first external submission — fill these in ASC:
 - Phone: **[your phone]**  *(required by Apple; not stored in the repo)*
 
 ## 4. "What to Test" (per-build notes — optional but recommended)
+
+**Build 54 (1.2.2) — pause and resume workouts:**
+
+> - Pause an active workout from the header or workout menu, then resume when ready. The workout clock, rest countdown and timed holds should stop during the break.
+> - Close and reopen Werk while paused. Your workout and remaining rest should stay paused, with set editing disabled until you resume.
+> - Check the Lock Screen and Live Activity while paused and after resuming. Rest alerts should stay silent during a pause and return for the remaining rest after resuming.
+> - Finish a workout after one or more breaks, including while paused. Workout duration and Apple Health should exclude paused time. Check history, backup restore and iCloud sync.
+
+**Build 53 (1.2.2) — Essentials and a fresh starting point:**
+
+> - Choose Essentials as its own goal when starting a programme. Try three full-body workouts around an hour each, or four shorter sessions. Check the foundational lifts, accessory variety and steady RIR 2 targets.
+> - On the three-day plan, use Add bonus workout for an optional fourth session. It should preserve your next A/B/C workout and your regular progression. Check exercise swaps, entered loads and resuming after relaunch.
+> - During new programme setup, enable Reset baseline & PRs and review your personalised starting weights. Use the minus and plus buttons to adjust all suggestions in 5% steps. Cancelling should leave your current programme and records unchanged; confirming should start the new programme with the reviewed weights.
+> - Reset baseline & PRs is also available in Settings. Historical workout weights and reps should remain intact, while new progression and PR comparisons start from the reset. Check kilograms/pounds, assisted lifts, backups and iCloud sync.
+> - Check small-screen layout, larger text and the standalone Essentials goal selection. Please report unexpected targets or missing history with the exercise and steps to reproduce.
+
+**Build 52 (1.2.2) — chat stays clear of the rest timer:**
+
+> - During a workout, start a rest and confirm the coach chat button sits above the entire timer without covering its text or controls. Check small screens and larger text sizes, including when the next-set line wraps.
+> - Open and close chat during a rest, adjust the timer, and tap Skip. The chat button should remain available and return to its normal position when the rest ends. Also check no-rest continuation cues.
+> - Week 1 of a standard new programme should start at RIR 3. A regression check covers every workout after previous programme history. The reported one-off RIR 2 display was not reproduced; if it recurs, capture the workout/week and set before editing it.
+
+**Build 51 (1.2.2) — clearer Rebuild recovery and rest timers that follow your workout:**
+
+> - Rebuild keeps workout history without PR or load-milestone celebrations. Readiness asks about pain anywhere, with no assumed elbow or palm injury.
+> - Before saving check-ins, review the effect on training and each lift's next target. Check in before strength training, when finishing, and once from the following day. Comfortable recovery alone does not guarantee a load increase; the first possible increase follows a successful Week 3 workout.
+> - Allow notifications for one recovery reminder at 9am the next day. Tap it to open the matching workout's check-in, including with the app closed. Saving the check-in should clear its reminder. Reminders can be disabled in Settings and do not repeat for old unanswered checks.
+> - Log your own cardio activity, minutes, date and notes. Search the exercise library to swap lifts for today or future weeks; readiness changes should preserve your choices and entered loads.
+> - Jump ahead or alternate exercises, then tick a set. The rest timer, notification and lock-screen/Watch card should follow the lift and set you actually logged. Check the separate “Rest after” and “Next” lines, plus edited loads/reps, substitutions, timed holds, drops and rest-pause sets.
+> - Try undo, +/-15 seconds, Skip, tab changes and relaunch during a rest. A delayed control from an older rest should not affect a new one. Expiry should alert once; returning after expiry or skipping should stay silent. Tapping the rest notification or Live Activity should open Today.
+> - Check existing workout history and iCloud sync. Please report physical-device audio, Watch display or Prism scrolling issues with the steps to reproduce them.
+
+**Build 50 (1.2.2) — Rebuild programme and smoother Prism rendering:**
+
+> - Start an eight-week Rebuild plan from Settings → Start a new programme → Rebuild. It should appear in the programme choices and preserve previous programmes and workout history. Preview a new design should let you inspect it without activating it.
+> - Week 1 uses two working sets for main lifts and one for accessories, at RIR 4–5: Strength A totals 10 sets. Week 2 uses two sets each at RIR 4; Weeks 3–4 use RIR 3; Weeks 5–7 mostly RIR 2–3. Week 8 holds at two sets for reassessment. No automatic third sets or intensity techniques.
+> - Try readiness, set pain/RIR, post-workout and next-day check-ins. Recovery concerns should reduce the work or prevent starting; missing feedback must hold progression. Check that substitutions and completed work remain accurate in History and backups.
+> - An existing unstarted Rebuild workout should pick up the revised targets without losing its weights or notes. Started or recorded workouts should stay intact.
+> - Scroll across Today, Programme, Progress and Settings in Prism. Shared cards now use lighter rendering; please check smoothness on your iPhone and report any remaining jitter. Check readability and Reduce Transparency too.
 
 **Build 49 (1.2.2) — selectable themes and workout polish:**
 

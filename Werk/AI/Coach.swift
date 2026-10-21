@@ -22,7 +22,14 @@ enum CoachContext {
         lines.append("PROGRAMME: \"\(programme.title)\"")
         lines.append("- Goal: \(programme.goal.display)")
         lines.append("- Split: \(programme.splitType.display), \(programme.daysPerWeek) days/week")
-        lines.append("- Length: \(programme.totalWeeks) weeks, in blocks of \(programme.accumulationWeeks) build weeks + 1 deload")
+        if programme.isEssentials {
+            lines.append("- Essentials: \(programme.totalWeeks) weeks of steady RIR 2, straight sets, four foundational slots and two varied accessories. No scheduled failure ramp or routine recovery surveys.")
+        } else {
+            lines.append("- Length: \(programme.totalWeeks) weeks, in blocks of \(programme.accumulationWeeks) build weeks + 1 deload")
+        }
+        if let reset = programme.baselineResetAt {
+            lines.append("- Baseline reset on \(reset.formatted(date: .abbreviated, time: .omitted)). Current loads are a fresh starting point. Earlier records must not be used as targets to regain or automatic load increases.")
+        }
         lines.append("- Designed by: \(programme.designSource == .ai ? "Claude (AI)" : programme.designSource == .template ? "built-in template" : "unknown")")
 
         if let p = profile {
@@ -58,7 +65,7 @@ enum CoachContext {
     /// One-line summary of the session the athlete is looking at right now, so the coach answers
     /// "warm-up?", "stretches?", "these exercises" for THIS day rather than the whole programme.
     static func currentSessionLine(_ session: WorkoutSession) -> String {
-        let kind = session.isTravel ? "travel/maintenance session" : "week \(session.week) session"
+        let kind = session.isBonus ? "optional bonus workout: RIR 3, no programme progression or catch-up requirement" : session.isTravel ? "travel/maintenance session" : "week \(session.week) session"
         let names = workingExerciseNames(session)
         let list = names.isEmpty ? "(exercises not loaded yet)" : names.joined(separator: ", ")
         return "TODAY'S SESSION (what the athlete is doing now): \(session.dayName) — \(kind). Exercises: \(list)."
@@ -93,7 +100,7 @@ enum CoachContext {
                     : "\(Format.load($0.actualLoad, units: units, mode: $0.loadMode))×\($0.actualReps) @\(Format.rir($0.rir))"
             }.joined(separator: "; ") + ")"
             var line = "  [slot \(order)] \(first.exerciseName) — \(done.count) of \(working.count) working sets done\(detail)"
-            if working.contains(where: \.excludesProgrammeProgression) {
+            if !session.isBonus, working.contains(where: \.excludesProgrammeProgression) {
                 line += " · TEMPORARY EQUIPMENT ADJUSTMENT (logged, but does not change the normal programme)"
             }
             let note = notesByOrder[order] ?? session.exerciseNote(forOrder: order)
@@ -137,8 +144,10 @@ enum ProgrammeExplainer {
         thinking to them in plain, encouraging language. Write a short overview (≈180–260 words) of \
         HOW and WHY the programme was put together. Cover: the split and why it suits their goal, \
         days and experience; weekly frequency and exercise ordering; how their equipment, injuries, \
-        likes and dislikes shaped the choices; and how it progresses over the weeks (build blocks → \
-        deload, double progression). Be specific to the details given — reference real exercises and \
+        likes and dislikes shaped the choices where specified; and how it progresses over the weeks. \
+        Essentials uses steady RIR 2 and double progression without a scheduled failure ramp or deload. \
+        Only describe build blocks and deloads for programmes that use them. Do not claim a template \
+        interpreted injury notes unless that is explicitly documented. Be specific — reference real exercises and \
         their inputs. Do NOT invent numbers or facts not present below. Structure it as a few short \
         sections, each introduced by a `##` Markdown heading, with plain prose underneath; no \
         preamble — start straight into the first heading.
@@ -155,6 +164,22 @@ enum ProgrammeExplainer {
     /// Offline/no-key fallback: a factual description assembled from the programme itself.
     static func deterministic(_ programme: Programme, _ profile: TrainingProfile?) -> String {
         let dayNames = programme.sortedDays.map(\.name).joined(separator: ", ")
+        if programme.isEssentials {
+            var out = """
+            **Full-body training, a little variety**
+            Werk Essentials spreads your training across \(programme.daysPerWeek) full-body sessions: \(dayNames). Each session has four foundational slots and two accessories. The foundations stay familiar so progress is easy to follow.
+
+            **Steady effort**
+            Train for \(programme.totalWeeks) weeks using straight sets, aiming to finish with about two reps in reserve. There is no scheduled push to failure or routine recovery questionnaire. Take rest days between sessions where possible; if you miss a day, continue with the next workout.
+
+            **Progress at your pace**
+            Add reps within the prescribed range, then increase the weight when your logged performance supports it. Three longer sessions or four shorter ones spread a similar amount of weekly work across your schedule.
+            """
+            if let profile, !profile.injuries.isEmpty {
+                out += "\n\nReview the exercise choices against your stated limitations: \(profile.injuries). Swap movements where needed."
+            }
+            return out
+        }
         var out = """
         **The shape of it**
         A \(programme.daysPerWeek)-day \(programme.splitType.display) split built for \(programme.goal.display.lowercased()). Your week: \(dayNames).

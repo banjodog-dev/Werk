@@ -1,0 +1,323 @@
+import XCTest
+import SwiftData
+@testable import Werk
+
+@MainActor
+final class WorkoutFlowTests: XCTestCase {
+    private func session(exercises: Int = 3, sets: Int = 2) -> WorkoutSession {
+        let session = WorkoutSession()
+        session.startedAt = Date()
+        session.setLogs = (0..<exercises).flatMap { order in
+            (0..<sets).map { index in
+                let row = SetLog()
+                row.order = order; row.setIndex = index
+                row.exerciseID = "exercise-\(order)"; row.exerciseName = "Lift \(order)"
+                row.actualLoad = 40; row.prescribedLoad = 30
+                row.actualReps = 10; row.prescribedReps = 8
+                row.session = session
+                return row
+            }
+        }
+        return session
+    }
+
+    func testEveryCompletionPatternKeepsFocusThenMovesForwardAndWraps() {
+        let s = session()
+        let rows = s.sortedLogs
+        // Every completed/unfinished combination across six sets, with every possible current lift.
+        for mask in 0..<64 {
+            for (index, row) in rows.enumerated() { row.completed = mask & (1 << index) != 0 }
+            for focus in [nil, 0, 1, 2] as [Int?] {
+                s.focusedExerciseOrder = focus
+                let remaining = rows.filter { !$0.completed }
+                let priority = focus.map { value in [value] + (0..<3).filter { $0 > value } + (0..<3).filter { $0 < value } } ?? [0, 1, 2]
+                let expected = priority.lazy.compactMap { order in remaining.first { $0.order == order } }.first
+                XCTAssertTrue(WorkoutFlow.nextSet(in: s) === expected, "Completion mask \(mask), focus \(String(describing: focus))")
+            }
+        }
+    }
+
+    func testJumpingAheadAndAlternatingExercisesFollowsLastPerformedLift() {
+        let s = session()
+        s.workingSets(forOrder: 2)[0].completed = true; s.focusedExerciseOrder = 2
+        XCTAssertTrue(WorkoutFlow.nextSet(in: s) === s.workingSets(forOrder: 2)[1])
+        s.workingSets(forOrder: 0)[0].completed = true; s.focusedExerciseOrder = 0
+        XCTAssertTrue(WorkoutFlow.nextSet(in: s) === s.workingSets(forOrder: 0)[1])
+        s.workingSets(forOrder: 2)[1].completed = true; s.focusedExerciseOrder = 2
+        XCTAssertTrue(WorkoutFlow.nextSet(in: s) === s.workingSets(forOrder: 0)[1])
+        s.workingSets(forOrder: 0)[1].completed = true
+        XCTAssertEqual(WorkoutFlow.nextSet(in: s)?.order, 1)
+    }
+
+    func testOutOfOrderSetsContinueForwardWithinLiftBeforeReturningToMissedSets() {
+        let s = session(exercises: 2, sets: 5)
+        s.focusedExerciseOrder = 1; s.focusedSetIndex = 2
+        let rows = s.workingSets(forOrder: 1)
+        rows[2].completed = true
+        rows[3].specialSetRaw = SpecialSet.dropSet.rawValue; rows[3].countsForProgression = false
+        XCTAssertTrue(WorkoutFlow.nextSet(in: s) === rows[3])
+        XCTAssertEqual(WorkoutFlow.restCue(after: rows[2], next: WorkoutFlow.nextSet(in: s)), .none)
+        rows[3].completed = true; s.focusedSetIndex = 3
+        XCTAssertTrue(WorkoutFlow.nextSet(in: s) === rows[4])
+        rows[4].completed = true; s.focusedSetIndex = 4
+        XCTAssertTrue(WorkoutFlow.nextSet(in: s) === rows[0])
+        XCTAssertEqual(WorkoutFlow.restCue(after: rows[4], next: WorkoutFlow.nextSet(in: s)), .full)
+    }
+
+    func testWarmupsStoppedAndResolvedWorkoutsDoNotBecomeNextWorkingSet() {
+        let s = session()
+        s.focusedExerciseOrder = 1
+        s.workingSets(forOrder: 1)[0].isWarmup = true
+        XCTAssertEqual(WorkoutFlow.nextSet(in: s)?.setIndex, 1)
+        s.isRebuild = true
+        var recovery = s.recovery; recovery.stoppedOrders = [1, 2]; s.recovery = recovery
+        XCTAssertEqual(WorkoutFlow.nextSet(in: s)?.order, 0)
+        s.isComplete = true
+        XCTAssertNil(WorkoutFlow.nextSet(in: s))
+        s.isComplete = false; s.isSkipped = true
+        XCTAssertNil(WorkoutFlow.nextSet(in: s))
+    }
+
+    func testCueUsesActualSwappedMovementLoadUnitsAndTimedMetric() throws {
+        let s = session(); let p = Programme()
+        s.focusedExerciseOrder = 1
+        let row = try XCTUnwrap(WorkoutFlow.nextSet(in: s))
+        row.exerciseID = "db_bench"; row.exerciseName = "Dumbbell Bench Press"
+        row.actualLoad = 14; row.prescribedLoad = 0; row.unitCount = 2
+        var cue = WorkoutFlow.cue(in: s, programme: p, displayUnits: .kg)
+        XCTAssertEqual(cue.exercise, "Dumbbell Bench Press")
+        XCTAssertEqual(cue.setLabel, "Set 1 of 2")
+        XCTAssertTrue(cue.preview?.contains("14 kg × 10 per hand") == true)
+        cue = WorkoutFlow.cue(in: s, programme: p, displayUnits: .lb)
+        XCTAssertTrue(cue.preview?.contains("lb") == true)
+        XCTAssertFalse(cue.preview?.contains("kg") == true)
+        row.loadModeRaw = LoadMode.assisted.rawValue; row.unitCount = 1
+        XCTAssertTrue(WorkoutFlow.cue(in: s, programme: p, displayUnits: .kg).preview?.contains("−14 kg") == true)
+        row.loadModeRaw = LoadMode.bodyweight.rawValue; row.metricRaw = SetMetric.duration.rawValue; row.actualReps = 45
+        cue = WorkoutFlow.cue(in: s, programme: p, displayUnits: .kg)
+        XCTAssertTrue(cue.preview?.contains("BW") == true)
+        XCTAssertTrue(cue.preview?.contains(Format.hold(45)) == true)
+        XCTAssertFalse(cue.preview?.contains("× 45") == true)
+    }
+
+    func testCueUpdatesAfterUndoEditsRemovedExercisesAndSetCountChanges() throws {
+        let s = session(); let p = Programme()
+        s.focusedExerciseOrder = 1
+        let first = s.workingSets(forOrder: 1)[0]; first.completed = true
+        var cue = WorkoutFlow.cue(in: s, programme: p, displayUnits: .kg)
+        XCTAssertEqual(cue.setLabel, "Set 2 of 2")
+        s.workingSets(forOrder: 1)[1].actualLoad = 55
+        XCTAssertNotEqual(cue, WorkoutFlow.cue(in: s, programme: p, displayUnits: .kg))
+        first.completed = false
+        XCTAssertEqual(WorkoutFlow.cue(in: s, programme: p, displayUnits: .kg).setLabel, "Set 1 of 2")
+        first.completed = true
+        s.setLogs?.removeAll { $0.order == 1 }
+        XCTAssertEqual(WorkoutFlow.nextSet(in: s)?.order, 2)
+        let extra = SetLog(); extra.order = 2; extra.setIndex = 2; extra.session = s
+        s.setLogs?.append(extra)
+        cue = WorkoutFlow.cue(in: s, programme: p, displayUnits: .kg)
+        XCTAssertEqual(cue.setLabel, "Set 1 of 3")
+    }
+
+    func testContinuationRestsAndLabelsFollowSelectedLiftNotEarlierUnfinishedWork() throws {
+        let s = session(exercises: 2, sets: 3); let p = Programme()
+        s.focusedExerciseOrder = 1
+        let rows = s.workingSets(forOrder: 1)
+        rows[0].completed = true
+        for technique in [SpecialSet.dropSet, .myoReps, .restPause] {
+            rows[1].specialSetRaw = technique.rawValue; rows[1].countsForProgression = false
+            let next = WorkoutFlow.nextSet(in: s)
+            XCTAssertTrue(next === rows[1])
+            XCTAssertEqual(WorkoutFlow.restCue(after: rows[0], next: next), technique == .restPause ? .fixed(15) : .none)
+            XCTAssertFalse(WorkoutFlow.cue(in: s, programme: p, displayUnits: .kg).setLabel?.hasPrefix("Set") == true)
+            XCTAssertEqual(WorkoutFlow.restCue(after: rows[2], next: next), .full, "Going backwards must not trigger a continuation")
+        }
+        rows[1].completed = true
+        XCTAssertEqual(WorkoutFlow.restCue(after: rows[1], next: WorkoutFlow.nextSet(in: s)), .full)
+        XCTAssertEqual(WorkoutFlow.cue(in: s, programme: p, displayUnits: .kg).setLabel, "Set 2 of 2")
+        s.isTravel = true; rows[1].completed = false
+        XCTAssertEqual(WorkoutFlow.cue(in: s, programme: p, displayUnits: .kg).setLabel, "Set 2 of 3")
+    }
+
+    func testAllSetsFinishedHasNoInventedNextLift() {
+        let s = session(); let p = Programme()
+        s.sortedLogs.forEach { $0.completed = true }
+        let cue = WorkoutFlow.cue(in: s, programme: p, displayUnits: .kg)
+        XCTAssertNil(cue.order); XCTAssertNil(cue.preview); XCTAssertNil(cue.setLabel)
+        XCTAssertEqual(cue.exercise, "")
+    }
+
+    func testRelaunchResumesTheWorkoutOwningTheRestEvenOnANonRecommendedDay() throws {
+        let a = session(); a.programmeID = "plan"; a.dayIndex = 0
+        let c = session(); c.programmeID = "plan"; c.dayIndex = 2
+        c.startedAt = Date().addingTimeInterval(-600); c.focusedExerciseOrder = 2
+        var state = RestActivityAttributes.ContentState()
+        state.restEnd = Date().addingTimeInterval(60)
+        let countdown = RestCountdown(workoutID: try XCTUnwrap(WorkoutFlow.workoutID(for: c)), state: state)
+        XCTAssertTrue(WorkoutFlow.resumableSession(in: [a, c], programmeID: "plan", week: 1, countdown: countdown) === c)
+        c.isTravel = true
+        XCTAssertTrue(WorkoutFlow.resumableSession(in: [a, c], programmeID: "plan", week: 1, countdown: countdown) === c)
+        c.isComplete = true
+        XCTAssertTrue(WorkoutFlow.resumableSession(in: [a, c], programmeID: "plan", week: 1, countdown: countdown) === a)
+        XCTAssertNil(WorkoutFlow.resumableSession(in: [a, c], programmeID: "another-plan", week: 1, countdown: countdown))
+        a.startedAt = Date().addingTimeInterval(-86400)
+        XCTAssertNil(WorkoutFlow.resumableSession(in: [a, c], programmeID: "plan", week: 1, countdown: nil))
+    }
+
+    func testUndoOnlyInvalidatesTheRestWhoseSourceWasChanged() {
+        let s = session(); let rows = s.workingSets(forOrder: 2)
+        rows[0].completed = true; s.workingSets(forOrder: 0)[0].completed = true
+        XCTAssertTrue(WorkoutFlow.hasRestSource(in: s, order: 2, index: 0, exercise: "Lift 2"))
+        s.workingSets(forOrder: 0)[0].completed = false
+        XCTAssertTrue(WorkoutFlow.hasRestSource(in: s, order: 2, index: 0, exercise: "Lift 2"))
+        rows[0].completed = false
+        XCTAssertFalse(WorkoutFlow.hasRestSource(in: s, order: 2, index: 0, exercise: "Lift 2"))
+        rows[0].completed = true; rows[0].exerciseName = "Replacement"
+        XCTAssertFalse(WorkoutFlow.hasRestSource(in: s, order: 2, index: 0, exercise: "Lift 2"))
+        rows[0].exerciseName = "Lift 2"; s.isRebuild = true
+        var recovery = s.recovery; recovery.stoppedOrders = [2]; s.recovery = recovery
+        XCTAssertFalse(WorkoutFlow.hasRestSource(in: s, order: 2, index: 0, exercise: "Lift 2"))
+    }
+
+    func testFocusSurvivesBackupAndOlderBackupsDefaultToProgrammeOrder() throws {
+        let schema = Schema([TrainingProfile.self, Programme.self, TrainingDay.self, ExercisePrescription.self, WorkoutSession.self, SetLog.self])
+        let c = ModelContext(try ModelContainer(for: schema, configurations: [ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)]))
+        let s = session(); s.focusedExerciseOrder = 2; s.focusedSetIndex = 1; c.insert(s); try c.save()
+        let backup = try XCTUnwrap(BackupService.export(context: c))
+        try BackupService.restore(from: backup, context: c)
+        var restored = try XCTUnwrap(c.fetch(FetchDescriptor<WorkoutSession>()).first)
+        XCTAssertEqual(restored.focusedExerciseOrder, 2)
+        XCTAssertEqual(restored.focusedSetIndex, 1)
+        XCTAssertEqual(WorkoutFlow.nextSet(in: restored)?.order, 2)
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: backup) as? [String: Any])
+        var sessions = try XCTUnwrap(json["sessions"] as? [[String: Any]])
+        sessions[0].removeValue(forKey: "focusedExerciseOrder")
+        sessions[0].removeValue(forKey: "focusedSetIndex"); json["sessions"] = sessions
+        try BackupService.restore(from: JSONSerialization.data(withJSONObject: json), context: c)
+        restored = try XCTUnwrap(c.fetch(FetchDescriptor<WorkoutSession>()).first)
+        XCTAssertNil(restored.focusedExerciseOrder)
+        XCTAssertEqual(WorkoutFlow.nextSet(in: restored)?.order, 0)
+    }
+}
+
+@MainActor
+final class RestCountdownTests: XCTestCase {
+    private func snapshot(now: Date = Date(), seconds: Int = 120) -> RestCountdown {
+        var state = RestActivityAttributes.ContentState()
+        state.beginRest(end: now.addingTimeInterval(Double(seconds)), total: seconds,
+            restExercise: "Lat Pulldown", nextSet: "Lat Pulldown · 42.5 kg × 10",
+            workingExercise: "Lat Pulldown", workingSetLabel: "Set 2 of 2")
+        state.restID = UUID().uuidString; state.restOrder = 3; state.restSetIndex = 0
+        return RestCountdown(workoutID: "test-workout", state: state)
+    }
+
+    func testAdjustmentsPreserveStartAndLabelsAndCannotResurrectExpiredRest() throws {
+        let now = Date(); var value = snapshot(now: now)
+        let originalStart = try XCTUnwrap(value.state.restEnd).addingTimeInterval(-Double(value.state.restTotal))
+        XCTAssertTrue(value.adjust(by: 15, now: now.addingTimeInterval(60)))
+        XCTAssertEqual(value.state.restTotal, 135)
+        XCTAssertEqual(try XCTUnwrap(value.state.restEnd).addingTimeInterval(-Double(value.state.restTotal)), originalStart)
+        XCTAssertEqual(value.state.exercise, "Lat Pulldown")
+        XCTAssertEqual(value.state.setLabel, "Set 2 of 2")
+        XCTAssertTrue(value.adjust(by: -200, now: now.addingTimeInterval(70)))
+        XCTAssertEqual(value.state.restEnd, now.addingTimeInterval(71))
+        XCTAssertEqual(value.state.restTotal, 71)
+        let expired = value
+        XCTAssertFalse(value.adjust(by: 15, now: now.addingTimeInterval(72)))
+        XCTAssertEqual(value, expired)
+    }
+
+    func testSnapshotRoundTripAndOldLiveActivityStateCompatibility() throws {
+        let value = snapshot()
+        XCTAssertEqual(try JSONDecoder().decode(RestCountdown.self, from: JSONEncoder().encode(value)), value)
+        let old = Data(#"{"exercise":"Row","setLabel":"Set 2 of 3","restTotal":0}"#.utf8)
+        let state = try JSONDecoder().decode(RestActivityAttributes.ContentState.self, from: old)
+        XCTAssertNil(state.restID); XCTAssertNil(state.restOrder); XCTAssertNil(state.restEnd)
+        XCTAssertEqual(state.exercise, "Row")
+    }
+
+    func testOldWidgetActionsCannotChangeOrClearANewRest() throws {
+        let previous = RestCountdownStore.current
+        defer { RestActivityController.clearRest(); RestCountdownStore.save(previous) }
+        let current = snapshot()
+        RestCountdownStore.save(current)
+        RestActivityController.adjustRest(by: 15, expectedID: "old-rest")
+        RestActivityController.clearRest(expectedID: "old-rest")
+        XCTAssertEqual(RestCountdownStore.current, current)
+        RestActivityController.adjustRest(by: 15, expectedID: current.id)
+        XCTAssertEqual(RestCountdownStore.current?.state.restTotal, 135)
+        XCTAssertEqual(RestCountdownStore.current?.state.exercise, current.state.exercise)
+        RestActivityController.clearRest(expectedID: current.id)
+        XCTAssertNil(RestCountdownStore.current)
+    }
+
+    func testTimerRestoresWithoutLiveActivityAndTracksEditsAndSkip() throws {
+        let previous = RestCountdownStore.current
+        let timer = RestTimer(audio: .init(begin: {}, finish: {}, cancel: {}))
+        defer { timer.skip(); RestCountdownStore.save(previous) }
+        let value = snapshot()
+        RestCountdownStore.save(value)
+        timer.bind(to: value.workoutID)
+        XCTAssertTrue(timer.isActive)
+        XCTAssertEqual(timer.exerciseName, "Lat Pulldown")
+        XCTAssertEqual(timer.exerciseOrder, 3); XCTAssertEqual(timer.sourceSetIndex, 0)
+        XCTAssertGreaterThan(timer.remaining, 115)
+        RestActivityController.updateWorking(exercise: "Machine Row", setLabel: "Set 1 of 2",
+            nextSet: "Machine Row · 50 kg × 8", workoutID: value.workoutID)
+        XCTAssertEqual(timer.nextPreview, "Machine Row · 50 kg × 8")
+        XCTAssertEqual(RestCountdownStore.current?.state.restEnd, value.state.restEnd, "Editing a target must not restart the countdown")
+        timer.add(15)
+        XCTAssertEqual(timer.total, 135)
+        XCTAssertLessThanOrEqual(timer.remainingFraction, 1)
+        timer.skip()
+        XCTAssertFalse(timer.isActive); XCTAssertEqual(timer.remaining, 0)
+        XCTAssertNil(RestCountdownStore.current)
+    }
+
+    func testSwitchingWorkoutAbandonsItsRestAndExpiredRestoreStaysSilent() {
+        let previous = RestCountdownStore.current
+        let timer = RestTimer(audio: .init(begin: {}, finish: {}, cancel: {}))
+        defer { timer.skip(); RestCountdownStore.save(previous) }
+        let value = snapshot()
+        RestCountdownStore.save(value); timer.bind(to: value.workoutID)
+        timer.bind(to: "different-workout")
+        XCTAssertFalse(timer.isActive); XCTAssertNil(RestCountdownStore.current)
+        let expired = snapshot(now: Date().addingTimeInterval(-300))
+        RestCountdownStore.save(expired); timer.bind(to: expired.workoutID)
+        XCTAssertFalse(timer.isActive); XCTAssertNil(RestCountdownStore.current)
+    }
+
+    func testNewSetReplacesOldRestAndZeroDurationClearsIt() {
+        let previous = RestCountdownStore.current
+        let timer = RestTimer(audio: .init(begin: {}, finish: {}, cancel: {}))
+        defer { timer.skip(); RestCountdownStore.save(previous) }
+        timer.bind(to: "new-workout")
+        timer.start(seconds: 120, exerciseName: "Pulldown", order: 3, sourceSetIndex: 0)
+        let oldID = RestCountdownStore.current?.id
+        timer.start(seconds: 90, exerciseName: "Squat", order: 0, sourceSetIndex: 1, nextExercise: "Squat")
+        XCTAssertNotEqual(RestCountdownStore.current?.id, oldID)
+        XCTAssertEqual(timer.exerciseName, "Squat"); XCTAssertEqual(timer.exerciseOrder, 0)
+        timer.start(seconds: 0, exerciseName: "Squat")
+        XCTAssertFalse(timer.isActive); XCTAssertNil(RestCountdownStore.current)
+    }
+
+    func testExpiryChimesOnceAndLateWakeOrSkipDoesNotChime() throws {
+        let previous = RestCountdownStore.current
+        var alerts = 0
+        let timer = RestTimer(audio: .init(begin: {}, finish: { alerts += 1 }, cancel: {}))
+        defer { timer.skip(); RestCountdownStore.save(previous) }
+        timer.bind(to: "timing-test")
+        timer.start(seconds: 120, exerciseName: "Pulldown")
+        let end = try XCTUnwrap(RestCountdownStore.current?.state.restEnd)
+        timer.tick(now: end.addingTimeInterval(0.5))
+        XCTAssertEqual(alerts, 1); XCTAssertFalse(timer.isActive)
+        timer.tick(now: end.addingTimeInterval(1)); timer.resync()
+        XCTAssertEqual(alerts, 1)
+        timer.start(seconds: 120, exerciseName: "Row")
+        let lateEnd = try XCTUnwrap(RestCountdownStore.current?.state.restEnd)
+        timer.tick(now: lateEnd.addingTimeInterval(5))
+        XCTAssertEqual(alerts, 1, "Returning after expiry must not replay the chime")
+        timer.start(seconds: 120, exerciseName: "Squat"); timer.skip()
+        XCTAssertEqual(alerts, 1)
+    }
+}
