@@ -2472,8 +2472,9 @@ enum WorkoutService {
     /// have 100+ set rows and fetching per row would wreck scrolling) and hands each card its entry.
     /// The in-progress session is never `isComplete`, so it excludes itself; travel sessions are
     /// real work and count. "Last time" is the most recent completed session containing completed
-    /// working sets for the exercise.
-    static func exerciseHistories(for programme: Programme, context: ModelContext) -> [String: ExerciseHistory] {
+    /// working sets for the exercise, preferring the same programme day when supplied.
+    static func exerciseHistories(for programme: Programme, dayIndex: Int? = nil,
+                                  context: ModelContext) -> [String: ExerciseHistory] {
         var descriptor = FetchDescriptor<WorkoutSession>(
             predicate: #Predicate { $0.isComplete }
         )
@@ -2482,7 +2483,8 @@ enum WorkoutService {
         var unitByProgramme: [String: Units] = [:]
         for p in (try? context.fetch(FetchDescriptor<Programme>())) ?? [] { unitByProgramme[p.uuid] = p.units }
 
-        return makeExerciseHistories(targetUnits: programme.units, sessions: sessions,
+        return makeExerciseHistories(targetUnits: programme.units, programmeID: programme.uuid,
+                                     dayIndex: dayIndex, sessions: sessions,
                                      unitByProgramme: unitByProgramme, since: BaselineService.resetDate(context: context))
     }
 
@@ -2490,11 +2492,13 @@ enum WorkoutService {
     /// belong to the caller's ModelContext; the returned dictionary is fully Sendable.
     nonisolated fileprivate static func makeExerciseHistories(
         targetUnits: Units,
+        programmeID: String? = nil,
+        dayIndex: Int? = nil,
         sessions: [WorkoutSession],
         unitByProgramme: [String: Units],
         since: Date? = nil
     ) -> [String: ExerciseHistory] {
-        var latest: [String: (date: Date, sets: [ExerciseHistory.PastSet], drops: Int)] = [:]
+        var latest: [String: (date: Date, sets: [ExerciseHistory.PastSet], drops: Int, sameDay: Bool)] = [:]
         var best: [String: Double] = [:]
         var bestLoad: [String: Double] = [:]
         var recordSets: [String: [ExerciseHistory.RecordSet]] = [:]
@@ -2531,12 +2535,18 @@ enum WorkoutService {
                 // as the PR rule.
                 let counting = sets.filter { $0.countsForProgression || s.isExtraSession }
                 guard !counting.isEmpty else { continue }
-                if let current = latest[exID], current.date >= s.date { continue }
+                // Each programme day progresses independently. Prefer its last performance, but
+                // retain any-day history until this slot has completed counting sets of its own.
+                let sameDay = s.programmeID == programmeID && s.dayIndex == dayIndex
+                if let current = latest[exID] {
+                    if current.sameDay && !sameDay { continue }
+                    if current.sameDay == sameDay && current.date >= s.date { continue }
+                }
                 latest[exID] = (s.date,
                                 counting.map { .init(load: conv.toDisplay($0.actualLoad),
                                                      reps: $0.actualReps, rir: $0.rir,
                                                      rirIsRecorded: !s.isRebuild || $0.recoveryRIRConfirmed) },
-                                sets.count - counting.count)
+                                sets.count - counting.count, sameDay)
             }
         }
         return latest.reduce(into: [:]) { out, entry in
@@ -3457,7 +3467,7 @@ enum WorkoutService {
 /// screen can remain interactive while a larger CloudKit-backed store materialises its old logs.
 @ModelActor
 actor ExerciseHistoryReader {
-    func read(programmeID: String) -> [String: WorkoutService.ExerciseHistory] {
+    func read(programmeID: String, dayIndex: Int? = nil) -> [String: WorkoutService.ExerciseHistory] {
         let programmeDescriptor = FetchDescriptor<Programme>(
             predicate: #Predicate { $0.uuid == programmeID }
         )
@@ -3474,7 +3484,7 @@ actor ExerciseHistoryReader {
             unitByProgramme[item.uuid] = item.units
         }
         return WorkoutService.makeExerciseHistories(
-            targetUnits: programme.units,
+            targetUnits: programme.units, programmeID: programmeID, dayIndex: dayIndex,
             sessions: sessions,
             unitByProgramme: unitByProgramme, since: BaselineService.resetDate(context: modelContext)
         )
