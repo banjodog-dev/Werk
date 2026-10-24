@@ -84,6 +84,53 @@ final class EssentialsBaselineTests: XCTestCase {
         XCTAssertNil(WorkoutService.calendarCarryover(for: programme, plan: week, context: context, now: Date().addingTimeInterval(14 * 86400)))
     }
 
+    func testLastHistoryPrefersProgrammeDayAndFallsBackAcrossDays() async throws {
+        let context = try context(), programme = plan(context)
+        let p = programme.sortedDays[0].sortedPrescriptions[1]
+        let dayIndex = try XCTUnwrap(p.day).dayIndex
+        let now = Date()
+        let older = history(p, programme: programme, load: 40,
+                            date: now.addingTimeInterval(-300), context: context)
+        let sameDay = history(p, programme: programme, load: 50,
+                              date: now.addingTimeInterval(-200), context: context)
+        let otherDay = history(p, programme: programme, load: 60,
+                               date: now.addingTimeInterval(-100), context: context)
+        otherDay.dayIndex = dayIndex + 1
+        let otherProgramme = WorkoutService.insert(ProgrammeFactory.make(input: input), into: context)
+        let newest = history(p, programme: otherProgramme, load: 80, date: now, context: context)
+        let unfinished = history(p, programme: programme, load: 100,
+                                 date: now.addingTimeInterval(100), context: context)
+        unfinished.isComplete = false
+        try context.save()
+
+        let reader = ExerciseHistoryReader(modelContainer: context.container)
+        let live = WorkoutService.exerciseHistories(for: programme, dayIndex: dayIndex, context: context)
+        let background = await reader.read(programmeID: programme.uuid, dayIndex: dayIndex)
+        let global = try XCTUnwrap(WorkoutService.exerciseHistories(for: programme, context: context)[p.exerciseID])
+        for histories in [live, background] {
+            let last = try XCTUnwrap(histories[p.exerciseID])
+            XCTAssertEqual(last.lastDate, sameDay.date)
+            XCTAssertEqual(last.lastSets.map(\.load), [50, 50, 50])
+            XCTAssertEqual(last.bestLoad, global.bestLoad)
+            XCTAssertEqual(last.bestE1RM, global.bestE1RM)
+            XCTAssertEqual(last.recordSets.count, global.recordSets.count)
+        }
+        XCTAssertEqual(global.lastDate, newest.date)
+
+        // With no completed sets for this slot, retain the newest performance from any programme.
+        for session in [older, sameDay] {
+            for log in session.sortedLogs { log.completed = false }
+        }
+        try context.save()
+        let fallback = WorkoutService.exerciseHistories(for: programme, dayIndex: dayIndex, context: context)
+        let backgroundFallback = await reader.read(programmeID: programme.uuid, dayIndex: dayIndex)
+        for histories in [fallback, backgroundFallback] {
+            let last = try XCTUnwrap(histories[p.exerciseID])
+            XCTAssertEqual(last.lastDate, newest.date)
+            XCTAssertEqual(last.lastSets.map(\.load), [80, 80, 80])
+        }
+    }
+
     func testResetUsesTypicalPerformanceAndKeepsHistoryWithFreshRecords() async throws {
         let context = try context(), programme = plan(context)
         let p = programme.sortedDays[0].sortedPrescriptions[1]

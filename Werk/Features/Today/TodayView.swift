@@ -698,7 +698,7 @@ private struct SessionScroll: View {
             syncWorkoutActivity()   // re-adopt the workout Live Activity if we relaunched mid-session
             let historyReader = ExerciseHistoryReader(modelContainer: context.container)
             history = [:]
-            let fresh = await historyReader.read(programmeID: programme.uuid)
+            let fresh = await historyReader.read(programmeID: programme.uuid, dayIndex: session.dayIndex)
             guard !Task.isCancelled else { return }
             history = fresh
             // History arrives asynchronously. Re-stamp now so a badge cached by an older formula is
