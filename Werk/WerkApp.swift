@@ -107,6 +107,9 @@ struct WerkApp: App {
                     await WorkoutService.syncBodyweightFromHealth(context: container.mainContext)
                 }
                 .onChange(of: scenePhase) { _, phase in
+                    if phase == .inactive || phase == .background {
+                        AutoExportService.shared.request(context: container.mainContext)
+                    }
                     if phase == .active {
                         // A duplicate can re-arrive via CloudKit while the app is open; collapse it on
                         // foreground too (the most-trained survivor is stable, so the copy the UI holds
