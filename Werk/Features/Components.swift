@@ -7,17 +7,21 @@ struct WerkScreen<Content: View, Trailing: View>: View {
     @ViewBuilder var content: Content
     @ViewBuilder var trailing: Trailing
 
+    @State private var width: CGFloat = 0
+
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 22) {
+                WerkColumns(columns: WerkLayout.columnCount(forContainerWidth: width), spacing: 22) {
                     content
                 }
-                .padding(.horizontal, 20)
+                .padding(.horizontal, WerkLayout.horizontalPadding(forContainerWidth: width))
                 .padding(.top, 8)
                 .padding(.bottom, 30)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .werkReadableWidth(WerkLayout.columnCount(forContainerWidth: width) == 1
+                    ? WerkLayout.readableWidth : WerkLayout.maxTwoColumnWidth)
             }
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
             .background { ThemeCanvas() }
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.large)

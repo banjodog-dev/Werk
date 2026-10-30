@@ -47,6 +47,7 @@ struct BaselineResetView: View {
                          : "Your new programme starts from these loads. The first workout establishes your new record baseline. Cancel to return to setup without changing your programme or records.")
                         .font(.caption).foregroundStyle(Theme.secondaryText)
                 }.padding(20)
+                .werkReadableWidth()
             }
             .background(Theme.background)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }

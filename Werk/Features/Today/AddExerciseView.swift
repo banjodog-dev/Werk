@@ -71,6 +71,7 @@ struct AddExerciseView: View {
                     }
                 }
                 .padding(20)
+                .werkReadableWidth()
             }
             .background { ThemeCanvas() }
             .navigationTitle("Add exercise")

@@ -1,0 +1,106 @@
+import SwiftUI
+
+/// Width rules and deterministic masonry geometry, independent of view isolation.
+enum WerkLayout {
+    nonisolated static let readableWidth: CGFloat = 680
+    nonisolated static let twoColumnMinWidth: CGFloat = 760
+    nonisolated static let maxTwoColumnWidth: CGFloat = 1100
+
+    nonisolated static func columnCount(forContainerWidth w: CGFloat) -> Int {
+        w >= twoColumnMinWidth ? 2 : 1
+    }
+
+    nonisolated static func horizontalPadding(forContainerWidth w: CGFloat) -> CGFloat {
+        w >= 600 ? 28 : 20
+    }
+
+    /// Column ends include trailing spacing; spanning items synchronize every column.
+    /// Missing fullWidth flags are treated as false. Column nil means spanning.
+    nonisolated static func masonryPlacement(
+        heights: [CGFloat], fullWidth: [Bool], columns: Int, spacing: CGFloat
+    ) -> [(column: Int?, y: CGFloat)] {
+        var ends = Array(repeating: CGFloat.zero, count: max(1, columns))
+        return heights.enumerated().map { (index: Int, height: CGFloat) -> (column: Int?, y: CGFloat) in
+            if ends.count == 1 || (index < fullWidth.count && fullWidth[index]) {
+                let y = ends.max() ?? 0
+                ends = Array(repeating: y + height + spacing, count: ends.count)
+                return (column: nil, y: y)
+            }
+            let column = ends.indices.min { ends[$0] < ends[$1] } ?? 0
+            let y = ends[column]
+            ends[column] = y + height + spacing
+            return (column: column, y: y)
+        }
+    }
+
+    /// Total occupied height, excluding trailing spacing (zero for no items).
+    nonisolated static func masonryHeight(
+        heights: [CGFloat], fullWidth: [Bool], columns: Int, spacing: CGFloat
+    ) -> CGFloat {
+        let placements = masonryPlacement(heights: heights, fullWidth: fullWidth,
+                                          columns: columns, spacing: spacing)
+        return zip(placements, heights).map { $0.0.y + $0.1 }.max() ?? 0
+    }
+}
+
+struct WerkFullWidthKey: LayoutValueKey {
+    static let defaultValue = false
+}
+
+extension View {
+    func werkFullWidth(_ on: Bool = true) -> some View {
+        layoutValue(key: WerkFullWidthKey.self, value: on)
+    }
+
+    func werkReadableWidth(_ maxWidth: CGFloat = WerkLayout.readableWidth) -> some View {
+        modifier(ReadableContent(maxWidth: maxWidth))
+    }
+}
+
+struct ReadableContent: ViewModifier {
+    var maxWidth: CGFloat = WerkLayout.readableWidth
+
+    func body(content: Content) -> some View {
+        content.frame(maxWidth: maxWidth).frame(maxWidth: .infinity)
+    }
+}
+
+struct WerkColumns: Layout {
+    var columns: Int
+    var spacing: CGFloat
+
+    private func geometry(width proposedWidth: CGFloat?, subviews: Subviews)
+        -> (width: CGFloat, columns: Int, heights: [CGFloat], fullWidth: [Bool]) {
+        let finiteWidth = proposedWidth.flatMap { $0.isFinite ? max(0, $0) : nil }
+        let count = finiteWidth == nil ? 1 : max(1, columns)
+        let width = finiteWidth ?? subviews.map { $0.sizeThatFits(.unspecified).width }.max() ?? 0
+        let flags: [Bool] = subviews.map { $0[WerkFullWidthKey.self] }
+        let heights: [CGFloat] = subviews.enumerated().map { (index: Int, view: LayoutSubview) -> CGFloat in
+            let itemWidth = count == 1 || flags[index]
+                ? width : max(0, (width - spacing * CGFloat(count - 1)) / CGFloat(count))
+            return view.sizeThatFits(ProposedViewSize(width: itemWidth, height: nil)).height
+        }
+        return (width, count, heights, flags)
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let g = geometry(width: proposal.width, subviews: subviews)
+        return CGSize(width: g.width, height: WerkLayout.masonryHeight(
+            heights: g.heights, fullWidth: g.fullWidth, columns: g.columns, spacing: spacing))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        // Retain the single-column fallback used during measurement for unspecified proposals.
+        let g = geometry(width: proposal.width, subviews: subviews)
+        let placements = WerkLayout.masonryPlacement(heights: g.heights, fullWidth: g.fullWidth,
+                                                     columns: g.columns, spacing: spacing)
+        let columnWidth = max(0, (g.width - spacing * CGFloat(g.columns - 1)) / CGFloat(g.columns))
+        for (index, view) in subviews.enumerated() {
+            let item = placements[index]
+            let x = item.column.map { CGFloat($0) * (columnWidth + spacing) } ?? 0
+            view.place(at: CGPoint(x: bounds.minX + x, y: bounds.minY + item.y), anchor: .topLeading,
+                       proposal: ProposedViewSize(width: item.column == nil ? g.width : columnWidth,
+                                                  height: g.heights[index]))
+        }
+    }
+}

@@ -81,6 +81,7 @@ struct TodayView: View {
                         Text("Designing your travel session…")
                             .font(.subheadline).foregroundStyle(Theme.secondaryText)
                     }
+                    .werkReadableWidth()
                 } else if let plan {
                     if let session {
                         SessionScroll(session: session, programme: programme, plan: plan,
@@ -138,6 +139,7 @@ struct TodayView: View {
                                 .buttonStyle(.bordered).tint(Theme.accent).padding(.bottom, 24)
                         }
                     }
+                    .werkReadableWidth()
                 }
             }
             .background { ThemeCanvas() }
@@ -599,6 +601,7 @@ private struct SessionScroll: View {
             }
             .padding(.horizontal, 20)
             .padding(.bottom, 30)
+            .werkReadableWidth()
         }
         .scrollDismissesKeyboard(.immediately)   // swipe/scroll anywhere to dismiss the number pad
         .confirmationDialog(unfinishedWorkingSets > 0 ? "Finish with unfinished sets?" : "Complete this workout?",
@@ -661,6 +664,7 @@ private struct SessionScroll: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .trailing)
+            .werkReadableWidth()
         }
         #if canImport(UIKit)
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in keyboardUp = true }
@@ -1435,6 +1439,7 @@ private struct ExerciseNotesSheet: View {
                           text: $sessionNote, which: .session, icon: "text.bubble")
                 }
                 .padding(20)
+                .werkReadableWidth()
             }
             .background { ThemeCanvas() }
             .navigationTitle(exerciseName)
@@ -1883,6 +1888,7 @@ private struct ExerciseHowToSheet: View {
                     }
                 }
                 .padding(20)
+                .werkReadableWidth()
             }
             .background { ThemeCanvas() }
             .navigationTitle(name)
@@ -1939,6 +1945,7 @@ private struct ExerciseHistorySheet: View {
                     }
                 }
                 .padding(20)
+                .werkReadableWidth()
             }
             .background { ThemeCanvas() }
             .navigationTitle(name)
@@ -2319,6 +2326,7 @@ private struct SessionSummaryView: View {
                 }
                 .padding(.horizontal, 20)
                 .padding(.bottom, 30)
+                .werkReadableWidth()
             }
             .background { ThemeCanvas() }
             .navigationTitle("\(summary.dayName) · Week \(summary.week)")

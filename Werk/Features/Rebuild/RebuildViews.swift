@@ -26,6 +26,7 @@ struct RebuildPlanView: View {
                     Label("Rebuild complete", systemImage: "checkmark.seal.fill").foregroundStyle(Theme.accent)
                 }
             }
+            .werkFullWidth()
             CardSection(title: "Your week") {
                 ForEach(RebuildService.schedule, id: \.self) { Text($0).font(.subheadline) }
                 Text("This is a suggested rhythm. Strength days advance in order when completed or explicitly skipped; cardio and rest never use a strength slot.")

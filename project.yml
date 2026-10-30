@@ -62,7 +62,7 @@ targets:
         INFOPLIST_KEY_NSSupportsLiveActivities: YES   # lock-screen / Dynamic Island rest timer
         INFOPLIST_KEY_UIBackgroundModes: audio   # rest chime rides a playback session so it sounds while locked/silenced
         INFOPLIST_KEY_UIUserInterfaceStyle: Dark
-        INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait   # portrait only — no landscape
+        INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight   # landscape enables Duo outer-display tent mode; the inner display ignores this key
         INFOPLIST_KEY_LSApplicationCategoryType: "public.app-category.healthcare-fitness"
         INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: NO   # only standard HTTPS — skips the per-build export-compliance prompt
         INFOPLIST_KEY_NSHealthShareUsageDescription: "Werk can read your most recent bodyweight to set up your programme."

@@ -121,6 +121,7 @@ struct OnboardingQuestionnaire: View {
             .animation(.easeInOut(duration: 0.2), value: step)
         }
         .padding(.horizontal, 20).padding(.top, 10).padding(.bottom, 6)
+        .werkReadableWidth()
     }
 
     private var essentialsIssue: String? {
@@ -154,6 +155,7 @@ struct OnboardingQuestionnaire: View {
             }
         }
         .padding(.horizontal, 20).padding(.vertical, 12)
+        .werkReadableWidth()
     }
 
     private func stepScaffold<Content: View>(_ title: String, _ subtitle: String? = nil,
@@ -171,6 +173,7 @@ struct OnboardingQuestionnaire: View {
                 content()
             }
             .padding(.horizontal, 20).padding(.bottom, 24)
+            .werkReadableWidth()
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .scrollDismissesKeyboard(.interactively)
