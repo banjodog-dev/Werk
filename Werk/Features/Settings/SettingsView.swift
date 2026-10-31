@@ -18,6 +18,7 @@ struct SettingsView: View {
     @State private var regenNote: String?
     @State private var healthConnected = HealthKitManager.shared.canShareWorkouts
     @AppStorage(HealthKitManager.savesWorkoutsKey) private var healthSavesWorkouts = true
+    @AppStorage(CoachChatPreference.showKey) private var showCoachChat = true
 
     @State private var showExporter = false
     @State private var showImporter = false
@@ -165,6 +166,10 @@ struct SettingsView: View {
                     .font(.footnote).foregroundStyle(Theme.secondaryText)
                 keyEntryField
             }
+            Toggle("Show coach chat", isOn: $showCoachChat)
+                .tint(Theme.accent)
+            Text("Turn off to hide the coach chat button during workouts.")
+                .font(.footnote).foregroundStyle(Theme.secondaryText)
         }
     }
 
