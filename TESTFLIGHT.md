@@ -37,6 +37,11 @@ Required on the first external submission — fill these in ASC:
 
 ## 4. "What to Test" (per-build notes — optional but recommended)
 
+**Build 58 (1.2.2) — book pose and hiding the coach chat:**
+
+> - On iPhone Duo, start a workout with the inner display in landscape and half-fold it into book pose. The workout and history panes should move off the fold with a gap between them. Open it flat again and the split should go back to even halves.
+> - In Settings, turn off **Show coach chat**. The coach chat button should disappear from the workout screen. Turn it back on and the button returns.
+
 **Build 57 (1.2.2) — iPhone Duo workout split:**
 
 > - On the iPhone Duo inner display in landscape, start a workout. The workout should be on the left, with a history panel for the current exercise on the right.
