@@ -407,6 +407,7 @@ private struct SessionScroll: View {
     @Query private var profiles: [TrainingProfile]
     @AppStorage(displayUnitsDefaultsKey) private var displayOverrideRaw = DisplayUnitsPreference.follow.rawValue
     @State private var containerWidth: CGFloat = 0
+    @State private var containerHeight: CGFloat = 0
     @State private var timer = RestTimer.shared
     @State private var swapTarget: ExercisePrescription?
     @State private var showAddExercise = false
@@ -530,13 +531,21 @@ private struct SessionScroll: View {
         ScrollViewReader { proxy in
         Group {
             if WerkLayout.columnCount(forContainerWidth: containerWidth) == 2 {
-                HStack(alignment: .top, spacing: 0) {
-                    sessionContent(proxy: proxy)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                    ExerciseCompanionPanel(
-                        exercise: companionExercise, currentSession: session,
-                        units: programme.units, displayUnits: displayUnits)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                Group {
+                    if #available(iOS 27.1, *), containerWidth > containerHeight {
+                        ArrangementView {
+                            primaryPane(proxy: proxy)
+                                .splitArrangementLayoutRatio(0.5)
+                        } secondary: {
+                            companionPane
+                        }
+                        .arrangementViewStyle(.split.axes(.horizontal))
+                    } else {
+                        HStack(alignment: .top, spacing: 0) {
+                            primaryPane(proxy: proxy)
+                            companionPane
+                        }
+                    }
                 }
                 // Fixed bars: no per-pane scroll edge effect.
                 .scrollEdgeEffectHidden(true)
@@ -547,7 +556,22 @@ private struct SessionScroll: View {
             }
         }
         } // ScrollViewReader
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { containerWidth = $0 }
+        .onGeometryChange(for: CGSize.self) { $0.size } action: {
+            containerWidth = $0.width
+            containerHeight = $0.height
+        }
+    }
+
+    private func primaryPane(proxy: ScrollViewProxy) -> some View {
+        sessionContent(proxy: proxy)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+    }
+
+    private var companionPane: some View {
+        ExerciseCompanionPanel(
+            exercise: companionExercise, currentSession: session,
+            units: programme.units, displayUnits: displayUnits)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
 
     private var companionExercise: SetLog? {
