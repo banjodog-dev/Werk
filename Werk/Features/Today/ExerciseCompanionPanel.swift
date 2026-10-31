@@ -108,7 +108,7 @@ struct ExerciseCompanionPanel: View {
                         sessionComplete: session.isComplete, isDuration: log.metric == .duration))
                 }
                 if logs.count < 60 { break }
-                descriptor.fetchOffset += logs.count
+                descriptor.fetchOffset = (descriptor.fetchOffset ?? 0) + logs.count
                 await Task.yield()
             }
             guard !Task.isCancelled else { return }
