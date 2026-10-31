@@ -19,6 +19,8 @@ struct SettingsView: View {
     @State private var healthConnected = HealthKitManager.shared.canShareWorkouts
     @AppStorage(HealthKitManager.savesWorkoutsKey) private var healthSavesWorkouts = true
 
+    @State private var autoExport = AutoExportService.shared
+    @State private var showAutoExportFolder = false
     @State private var showExporter = false
     @State private var showImporter = false
     @State private var exportDocument: BackupDocument?
@@ -37,6 +39,7 @@ struct SettingsView: View {
             restAlertsSection
             if activePrograms.first?.isRebuild == true { RebuildReminderSettings() }
             backupSection
+            autoExportSection
             if let programme = activePrograms.first { programmeSection(programme) }
             aboutSection
         }
@@ -72,6 +75,17 @@ struct SettingsView: View {
                 showRestoreConfirm = true
             } catch {
                 backupNote = "Couldn't open the backup. Please try again."
+            }
+        }
+        .fileImporter(isPresented: $showAutoExportFolder, allowedContentTypes: [.folder]) { result in
+            switch result {
+            case .success(let url):
+                autoExport.selectFolder(url)
+                autoExport.request(context: context)
+            case .failure(let error):
+                if (error as NSError).code != NSUserCancelledError {
+                    autoExport.recordError("Couldn't select the folder: \(error.localizedDescription)")
+                }
             }
         }
         .confirmationDialog("Restore from this backup?",
@@ -139,6 +153,46 @@ struct SettingsView: View {
                 Text(backupNote).font(.footnote).foregroundStyle(Theme.accent)
             }
             Text("Save your programme + logs to a file, or restore one. iCloud syncs your data across devices. Keep an exported backup for a separate recovery copy.")
+                .font(.footnote).foregroundStyle(Theme.secondaryText)
+        }
+    }
+
+    private var autoExportSection: some View {
+        CardSection(title: "Auto-export") {
+            Toggle("Auto-export", isOn: Binding(
+                get: { autoExport.enabled },
+                set: { enabled in
+                    autoExport.enabled = enabled
+                    if enabled {
+                        if autoExport.folderName.isEmpty || autoExport.needsFolder {
+                            showAutoExportFolder = true
+                        } else { autoExport.request(context: context) }
+                    }
+                }
+            ))
+            .tint(Theme.accent)
+            if !autoExport.folderName.isEmpty {
+                InfoRow(label: "Folder", value: autoExport.folderName)
+            }
+            Button(autoExport.folderName.isEmpty ? "Choose folder" : "Change folder") {
+                showAutoExportFolder = true
+            }
+            if autoExport.needsFolder {
+                Button("Pick destination again") { showAutoExportFolder = true }
+            }
+            Button(autoExport.isExporting ? "Exporting…" : "Export now") {
+                autoExport.request(context: context)
+            }
+            .disabled(!autoExport.enabled || autoExport.isExporting || autoExport.folderName.isEmpty)
+            if let date = autoExport.lastExport {
+                InfoRow(label: "Last export", value: date.formatted(date: .abbreviated, time: .standard))
+            } else {
+                Text("No automatic export yet.").font(.footnote).foregroundStyle(Theme.secondaryText)
+            }
+            if let error = autoExport.lastError {
+                Text(error).font(.footnote).foregroundStyle(Theme.accent)
+            }
+            Text("Choose an iCloud Drive folder or a vault folder inside iCloud to make your training readable on your Mac. After workouts and when leaving Werk, this replaces werk-backup.json and werk-summary.md. These files include your profile, notes and training history. iCloud controls when they reach your Mac.")
                 .font(.footnote).foregroundStyle(Theme.secondaryText)
         }
     }

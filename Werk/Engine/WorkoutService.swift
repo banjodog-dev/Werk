@@ -3042,6 +3042,9 @@ enum WorkoutService {
     static func complete(_ session: WorkoutSession, programme: Programme, context: ModelContext,
                          travelDisposition: TravelCompletionDisposition = .programmeSlot) -> SessionSummary? {
         guard canComplete(session) else { return nil }
+        defer {
+            if session.isComplete { AutoExportService.shared.request(context: context) }
+        }
         // Do not trust a badge cached by an older build (or a stale async UI baseline). The current
         // session is not complete yet, so this lifetime fetch excludes it and gives a clean baseline.
         restampPersonalRecords(in: session, histories: exerciseHistories(for: programme, context: context))
