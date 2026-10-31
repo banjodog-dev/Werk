@@ -38,6 +38,7 @@ struct ProgrammeSummaryView: View {
                     }
                 }
                 .padding(20)
+                .werkReadableWidth()
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .background { ThemeCanvas() }

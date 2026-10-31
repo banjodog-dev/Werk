@@ -49,6 +49,7 @@ struct EditSessionView: View {
                 .padding(.top, 8)
                 .padding(.bottom, 30)
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .werkReadableWidth()
             }
             .background { ThemeCanvas() }
             .navigationTitle("Edit workout")

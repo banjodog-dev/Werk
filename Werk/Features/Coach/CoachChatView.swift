@@ -32,6 +32,7 @@ struct CoachChatView: View {
                             }
                         }
                         .padding(20)
+                        .werkReadableWidth()
                     }
                     .onChange(of: coach.messages) { _, _ in
                         if let last = coach.messages.last?.id {
@@ -126,6 +127,7 @@ struct CoachChatView: View {
             .disabled(!canSend)
         }
         .padding(.horizontal, 16).padding(.vertical, 10)
+        .werkReadableWidth()
         .background(.ultraThinMaterial)
     }
 

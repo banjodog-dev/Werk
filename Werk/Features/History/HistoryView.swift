@@ -66,11 +66,13 @@ struct HistoryView: View {
                             .font(.subheadline).foregroundStyle(Theme.secondaryText)
                     }
                 }
+                .werkFullWidth()
             } else {
                 Picker("View", selection: $tab) {
                     ForEach(Tab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }
                 .pickerStyle(.segmented)
+                .werkFullWidth()
 
                 switch tab {
                 case .lifts:    liftsTab
@@ -98,7 +100,7 @@ struct HistoryView: View {
     // MARK: - Lifts tab
 
     @ViewBuilder private var liftsTab: some View {
-        bodyInsightSelector
+        bodyInsightSelector.werkFullWidth()
 
         switch bodyInsight {
         case .recovery:

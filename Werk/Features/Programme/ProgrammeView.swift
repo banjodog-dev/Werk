@@ -87,8 +87,9 @@ struct ProgrammeView: View {
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 54)
+                .werkFullWidth()
             } else {
-                positionCard
+                positionCard.werkFullWidth()
 
                 CardSection(title: "Block map") {
                     ProgrammeBlockTimeline(
@@ -101,6 +102,7 @@ struct ProgrammeView: View {
                     )
                     inspectedWeekDetail
                 }
+                .werkFullWidth()
 
                 if let plan = weekPlan {
                     thisWeekCard(plan)
