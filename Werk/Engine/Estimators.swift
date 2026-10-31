@@ -7,7 +7,7 @@ enum Estimators {
     /// biased in opposite directions; the mean is a reasonable practical estimate.
     /// Reps are the *clean* reps performed; RIR is added back so a set left in the tank still
     /// reflects true capacity.
-    static func e1RM(load: Double, reps: Int, rir: Double = 0) -> Double {
+    nonisolated static func e1RM(load: Double, reps: Int, rir: Double = 0) -> Double {
         guard load > 0, reps > 0 else { return 0 }
         let effectiveReps = Double(reps) + max(0, rir)
         let epley = load * (1.0 + effectiveReps / 30.0)

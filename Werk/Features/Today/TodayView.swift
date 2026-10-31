@@ -382,6 +382,7 @@ private struct SessionScroll: View {
     @Environment(\.scenePhase) private var scenePhase
     @Query private var profiles: [TrainingProfile]
     @AppStorage(displayUnitsDefaultsKey) private var displayOverrideRaw = DisplayUnitsPreference.follow.rawValue
+    @State private var containerWidth: CGFloat = 0
     @State private var timer = RestTimer.shared
     @State private var swapTarget: ExercisePrescription?
     @State private var showAddExercise = false
@@ -503,6 +504,32 @@ private struct SessionScroll: View {
         // ScrollViewReader so tapping the rest bar can scroll the list back to the exercise being
         // rested for (each ExerciseCard carries an `.id(order)` anchor below).
         ScrollViewReader { proxy in
+        Group {
+            if WerkLayout.columnCount(forContainerWidth: containerWidth) == 2 {
+                HStack(alignment: .top, spacing: 0) {
+                    sessionContent(proxy: proxy)
+                        .frame(maxWidth: .infinity)
+                    ExerciseCompanionPanel(
+                        exercise: companionExercise, currentSession: session,
+                        units: programme.units, displayUnits: displayUnits)
+                        .frame(maxWidth: .infinity)
+                }
+                .werkReadableWidth(WerkLayout.maxTwoColumnWidth)
+            } else {
+                sessionContent(proxy: proxy)
+            }
+        }
+        } // ScrollViewReader
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { containerWidth = $0 }
+    }
+
+    private var companionExercise: SetLog? {
+        WorkoutFlow.nextSet(in: session)
+            ?? session.sortedLogs.first { !$0.isWarmup && $0.order == session.focusedExerciseOrder }
+            ?? session.sortedLogs.first { !$0.isWarmup }
+    }
+
+    private func sessionContent(proxy: ScrollViewProxy) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
                 if programme.isRebuild && !session.isTravel {
@@ -752,7 +779,6 @@ private struct SessionScroll: View {
                                               profile: profiles.first, input: trainingInput, context: context)
             }
         }
-        }   // ScrollViewReader
     }
 
     /// Persistent "ask your coach" button, stacked above the rest/cue bar in the bottom inset.
