@@ -539,11 +539,11 @@ private struct SessionScroll: View {
                             units: programme.units, displayUnits: displayUnits)
                             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                     }
-                    // Own the safe viewport here, rather than letting either scroll view extend
-                    // under shared bars (including Duo's trailing bars) and track their insets.
+                    // Pad back to the geometry's safe rect before ignoring container safe areas,
+                    // so both panes fill that rect while seeing zero container insets.
                     // Keep keyboard avoidance and the left pane's local bottom controls intact.
                     .scrollEdgeEffectHidden(true)
-                    .frame(width: geometry.size.width, height: geometry.size.height)
+                    .padding(geometry.safeAreaInsets)
                     .clipped()
                     .ignoresSafeArea(.container)
                 }
