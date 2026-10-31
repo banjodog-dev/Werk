@@ -37,6 +37,12 @@ Required on the first external submission — fill these in ASC:
 
 ## 4. "What to Test" (per-build notes — optional but recommended)
 
+**Build 56 (1.2.2) — iPhone Duo support:**
+
+> - On iPhone Duo, use Werk on both the outer and inner displays. It should fill the screen, with the tab bar and toolbars drawn vertically on the right edge.
+> - Rotate to landscape on any iPhone. Werk now allows landscape; check nothing is clipped or overlapping.
+> - On wide screens (the Duo inner display or landscape), Programme, Progress, Settings and Rebuild should show two columns. Other screens should keep a readable centred column.
+
 **Build 54 (1.2.2) — pause and resume workouts:**
 
 > - Pause an active workout from the header or workout menu, then resume when ready. The workout clock, rest countdown and timed holds should stop during the break.
