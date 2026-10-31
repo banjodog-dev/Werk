@@ -12,6 +12,7 @@ struct TodayView: View {
     @Query private var profiles: [TrainingProfile]
     @AppStorage(displayUnitsDefaultsKey) private var displayOverrideRaw = DisplayUnitsPreference.follow.rawValue
     @State private var session: WorkoutSession?
+    @State private var containerWidth: CGFloat = 0   // drives the inline title in the wide split
     @State private var reloadToken = 0
     @State private var selectedDayIndex: Int?       // nil ⇒ follow the recommended next day
     @State private var showSkipConfirm = false
@@ -70,6 +71,10 @@ struct TodayView: View {
             session.coachReview = text
             try? context.save()
         })
+    }
+
+    private var isSplit: Bool {
+        session != nil && WerkLayout.columnCount(forContainerWidth: containerWidth) == 2
     }
 
     var body: some View {
@@ -142,9 +147,13 @@ struct TodayView: View {
                     .werkReadableWidth()
                 }
             }
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { containerWidth = $0 }
             .background { ThemeCanvas() }
             .navigationTitle("Today")
-            .navigationBarTitleDisplayMode(.large)
+            // In the wide split both panes scroll. A collapsing large title follows whichever pane
+            // the bar tracks and resizes the top safe area for both, nudging the other pane. Inline
+            // keeps the bar height fixed so each pane scrolls on its own.
+            .navigationBarTitleDisplayMode(isSplit ? .inline : .large)
             .toolbar {
                 if let session {
                     ToolbarItem(placement: .topBarTrailing) {
@@ -508,12 +517,13 @@ private struct SessionScroll: View {
             if WerkLayout.columnCount(forContainerWidth: containerWidth) == 2 {
                 HStack(alignment: .top, spacing: 0) {
                     sessionContent(proxy: proxy)
-                        .frame(maxWidth: .infinity)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                     ExerciseCompanionPanel(
                         exercise: companionExercise, currentSession: session,
                         units: programme.units, displayUnits: displayUnits)
-                        .frame(maxWidth: .infinity)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 }
+                .frame(maxHeight: .infinity, alignment: .top)
                 .werkReadableWidth(WerkLayout.maxTwoColumnWidth)
             } else {
                 sessionContent(proxy: proxy)
