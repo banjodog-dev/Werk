@@ -10,8 +10,8 @@ Horizontal dashboard padding is 20pt below 600pt and 28pt otherwise. Headline
 sections span both columns. On Progress the segmented picker and the insight selector
 span both columns; the cards below flow into the two columns. Settings cards flow independently.
 
-Today preserves workout order in one centred 680pt column, including its bottom
-safe-area controls. Scroll-based sheets, coach messages/input and onboarding also
+Today preserves workout order in one centred 680pt column below 760pt, including
+its bottom safe-area controls. Scroll-based sheets, coach messages/input and onboarding also
 use the readable width. Form/List screens retain system sizing.
 
 Portrait and both landscape directions are enabled, allowing tent mode on the
@@ -31,3 +31,28 @@ outer display. The inner display ignores the supported-orientations key.
   controls remain inside safe areas in every posture.
 
 Xcode builds and simulator/device checks must be performed on macOS.
+
+## In-workout split
+
+At an available container width of 760pt or more, Today places the existing workout
+scroll on the left and an independently scrolling exercise companion on the right,
+capped together at 1100pt. The companion follows the same next-set/focus decision
+as the workout cue, including out-of-order lifts and session swaps. After the final
+set it retains the focused lift. Narrow widths retain the original workout content
+and controls. The existing rest, pause and continuation controls stay on the left;
+there is only one timer.
+
+The companion shows up to five recent completed sessions, each session's best set,
+the all-time best set, and a minimal estimated-1RM trend. Sets are ranked with the
+existing estimator using RIR and snapshotted effective resistance, with loads
+converted from each programme's units. Ties prefer the newest session, then the
+lowest set index and stable identifier. Warm-ups, incomplete sessions/sets, the
+current workout and timed holds do not contribute to strength history. Timed holds
+show an explanatory empty state. Exercise-filtered fetches use 60-set pages ordered
+by session date; older pages supply the all-time record. History reloads when the
+exercise or current session changes.
+
+Run ExerciseCompanionHistoryTests for grouping, estimator ranking, deterministic
+ties, exclusions, recent-session limits, chart ordering and empty input. On macOS,
+also check the split boundary, focus changes, swaps, independent scrolling and rest
+bar navigation after resizing or rotating.

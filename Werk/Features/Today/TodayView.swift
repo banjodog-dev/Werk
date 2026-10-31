@@ -12,6 +12,7 @@ struct TodayView: View {
     @Query private var profiles: [TrainingProfile]
     @AppStorage(displayUnitsDefaultsKey) private var displayOverrideRaw = DisplayUnitsPreference.follow.rawValue
     @State private var session: WorkoutSession?
+    @State private var containerWidth: CGFloat = 0   // drives the inline title in the wide split
     @State private var reloadToken = 0
     @State private var selectedDayIndex: Int?       // nil ⇒ follow the recommended next day
     @State private var showSkipConfirm = false
@@ -70,6 +71,10 @@ struct TodayView: View {
             session.coachReview = text
             try? context.save()
         })
+    }
+
+    private var isSplit: Bool {
+        session != nil && WerkLayout.columnCount(forContainerWidth: containerWidth) == 2
     }
 
     var body: some View {
@@ -142,9 +147,13 @@ struct TodayView: View {
                     .werkReadableWidth()
                 }
             }
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { containerWidth = $0 }
             .background { ThemeCanvas() }
             .navigationTitle("Today")
-            .navigationBarTitleDisplayMode(.large)
+            // In the wide split both panes scroll. A collapsing large title follows whichever pane
+            // the bar tracks and resizes the top safe area for both, nudging the other pane. Inline
+            // keeps the bar height fixed so each pane scrolls on its own.
+            .navigationBarTitleDisplayMode(isSplit ? .inline : .large)
             .toolbar {
                 if let session {
                     ToolbarItem(placement: .topBarTrailing) {
@@ -382,6 +391,7 @@ private struct SessionScroll: View {
     @Environment(\.scenePhase) private var scenePhase
     @Query private var profiles: [TrainingProfile]
     @AppStorage(displayUnitsDefaultsKey) private var displayOverrideRaw = DisplayUnitsPreference.follow.rawValue
+    @State private var containerWidth: CGFloat = 0
     @State private var timer = RestTimer.shared
     @State private var swapTarget: ExercisePrescription?
     @State private var showAddExercise = false
@@ -503,6 +513,33 @@ private struct SessionScroll: View {
         // ScrollViewReader so tapping the rest bar can scroll the list back to the exercise being
         // rested for (each ExerciseCard carries an `.id(order)` anchor below).
         ScrollViewReader { proxy in
+        Group {
+            if WerkLayout.columnCount(forContainerWidth: containerWidth) == 2 {
+                HStack(alignment: .top, spacing: 0) {
+                    sessionContent(proxy: proxy)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                    ExerciseCompanionPanel(
+                        exercise: companionExercise, currentSession: session,
+                        units: programme.units, displayUnits: displayUnits)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                }
+                .frame(maxHeight: .infinity, alignment: .top)
+                .werkReadableWidth(WerkLayout.maxTwoColumnWidth)
+            } else {
+                sessionContent(proxy: proxy)
+            }
+        }
+        } // ScrollViewReader
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { containerWidth = $0 }
+    }
+
+    private var companionExercise: SetLog? {
+        WorkoutFlow.nextSet(in: session)
+            ?? session.sortedLogs.first { !$0.isWarmup && $0.order == session.focusedExerciseOrder }
+            ?? session.sortedLogs.first { !$0.isWarmup }
+    }
+
+    private func sessionContent(proxy: ScrollViewProxy) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
                 if programme.isRebuild && !session.isTravel {
@@ -752,7 +789,6 @@ private struct SessionScroll: View {
                                               profile: profiles.first, input: trainingInput, context: context)
             }
         }
-        }   // ScrollViewReader
     }
 
     /// Persistent "ask your coach" button, stacked above the rest/cue bar in the bottom inset.
