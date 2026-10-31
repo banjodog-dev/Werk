@@ -1,5 +1,9 @@
 import SwiftUI
 
+enum CoachChatPreference {
+    static let showKey = "werk.show-coach-chat"
+}
+
 /// In-workout AI assistant. Knows the athlete's full programme and the inputs behind it, so it can
 /// answer "what is a Pendlay row?", "why two biceps exercises?", "stretches for after this?" etc.
 /// Conversation lives only for as long as the sheet is open (per-session, in memory).

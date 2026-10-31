@@ -416,6 +416,7 @@ private struct SessionScroll: View {
     @State private var keyboardUp = false
     @State private var daysExpanded = false
     @State private var showCoach = false
+    @AppStorage(CoachChatPreference.showKey) private var showCoachChat = true
     @State private var continuationCue: String?      // "drop set" / "myo-reps" / "rest-pause" cue to show now
     /// Per-exercise "last time" sets + best-ever e1RM, loaded ONCE per session (see `.task` below)
     /// and handed to each card — never fetched inside card/row bodies, which would wreck scrolling.
@@ -823,7 +824,10 @@ private struct SessionScroll: View {
                             defaultMinutes: trainingInput.sessionMinutes,
                             onGenerate: onTravel)
         }
-        .sheet(isPresented: $showCoach) {
+        .sheet(isPresented: Binding(
+            get: { showCoachChat && showCoach },
+            set: { showCoach = $0 }
+        )) {
             CoachChatView(programme: programme, profile: profiles.first, session: session,
                           input: trainingInput) { action in
                 CoachActionDispatch.applyLive(action, session: session, programme: programme,
@@ -836,7 +840,7 @@ private struct SessionScroll: View {
     /// Hides while the keyboard is up so it never covers the number pad.
     @ViewBuilder private var coachButton: some View {
         let barShowing = (session.isPaused || timer.isActive || continuationCue != nil)
-        if !keyboardUp && !programme.isRebuild {
+        if showCoachChat && !keyboardUp && !programme.isRebuild {
             Button { showCoach = true } label: {
                 Image(systemName: "bubble.left")
                     .font(.title3.weight(.semibold))
