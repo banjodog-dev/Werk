@@ -72,4 +72,30 @@ final class ExerciseCompanionHistoryTests: XCTestCase {
         XCTAssertTrue(result.chartPoints.isEmpty)
         XCTAssertNil(result.best)
     }
+
+    func testSameExerciseReloadRetainsAllDisplayedHistory() {
+        let previous = ExerciseCompanionHistory.summarize([
+            entry("a"), entry("b", session: "other", day: 2)
+        ], excluding: "current")
+        let retained = ExerciseCompanionHistory.historyForReload(
+            previous, previousExerciseID: "squat", exerciseID: "squat")
+        XCTAssertEqual(retained.best?.id, previous.best?.id)
+        XCTAssertEqual(retained.sessions.map(\.id), previous.sessions.map(\.id))
+        XCTAssertEqual(retained.chartPoints.map(\.id), previous.chartPoints.map(\.id))
+    }
+
+    func testChangedOrMissingExerciseClearsDisplayedHistory() {
+        let previous = ExerciseCompanionHistory.summarize([entry("a")], excluding: "current")
+        for key in ["press", ""] {
+            let cleared = ExerciseCompanionHistory.historyForReload(
+                previous, previousExerciseID: "squat", exerciseID: key)
+            XCTAssertNil(cleared.best)
+            XCTAssertTrue(cleared.sessions.isEmpty)
+            XCTAssertTrue(cleared.chartPoints.isEmpty)
+        }
+        let initial = ExerciseCompanionHistory.historyForReload(
+            previous, previousExerciseID: nil, exerciseID: "squat")
+        XCTAssertNil(initial.best)
+        XCTAssertTrue(initial.sessions.isEmpty)
+    }
 }

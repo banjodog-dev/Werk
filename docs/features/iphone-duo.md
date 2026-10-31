@@ -2,7 +2,8 @@
 
 Werk keeps the standard SwiftUI TabView, NavigationStack and toolbars. When built
 with the 27.1 SDK, the system places bars vertically on the trailing edge on the
-Duo outer display and landscape-native inner display. No 27-only APIs are used.
+Duo outer display and landscape-native inner display. The iOS 27 navigation-bar
+minimization override is availability-guarded; the deployment target remains 26.0.
 
 Layout follows available container width only. Dashboards use two masonry columns
 at 760pt, capped at 1100pt; below that they use one column capped at 680pt.
@@ -25,7 +26,7 @@ outer display. The inner display ignores the supported-orientations key.
 - Check outer display around 466×678, inner at 951×669 and turned at 669×951;
   also resize across 759.9/760pt. Check rotation and tent mode.
 - With a 27.1 SDK build, confirm native vertical bars consume space correctly.
-  With the current SDK, confirm the app builds without 27-only APIs.
+  Build with Xcode 27.2 and check the iOS 26 fallback as well.
 - Check long/expanded dashboard cards, empty states, chat keyboard, large text,
   sheets, and Today rest/paused/continuation controls and scrolling. Confirm
   controls remain inside safe areas in every posture.
@@ -42,6 +43,14 @@ set it retains the focused lift. Narrow widths retain the original workout conte
 and controls. The existing rest, pause and continuation controls stay on the left;
 there is only one timer.
 
+The split uses an inline title, always-visible navigation/tab bar backgrounds and
+hidden scroll-edge effects. Tab minimization is disabled at wide widths, and
+navigation-bar minimization is disabled in the split on iOS 27. A shared
+safe viewport bounds both panes before they ignore inherited container safe areas;
+keyboard avoidance and the left pane's bottom controls remain local. This prevents
+scroll-driven system chrome, especially the Duo's trailing bars, from adjusting
+the other pane's scroll insets. Narrow layouts retain automatic bar behavior.
+
 The companion shows up to five recent completed sessions, each session's best set,
 the all-time best set, and a minimal estimated-1RM trend. Sets are ranked with the
 existing estimator using RIR and snapshotted effective resistance, with loads
@@ -51,8 +60,14 @@ current workout and timed holds do not contribute to strength history. Timed hol
 show an explanatory empty state. Exercise-filtered fetches use 60-set pages ordered
 by session date; older pages supply the all-time record. History reloads when the
 exercise or current session changes.
+Same-exercise refreshes retain the displayed history until replacement results
+arrive (also on failure); changing exercise clears the previous lift's history.
 
 Run ExerciseCompanionHistoryTests for grouping, estimator ranking, deterministic
-ties, exclusions, recent-session limits, chart ordering and empty input. On macOS,
+ties, exclusions, recent-session limits, chart ordering, reload retention and empty input. On macOS,
 also check the split boundary, focus changes, swaps, independent scrolling and rest
 bar navigation after resizing or rotating.
+On the Duo with Xcode 27.2, use actual finger drags, flicks and edge overscroll in
+both panes with the vertical bars visible. The idle pane's content position must
+remain fixed. Repeat with the keyboard, active rest timer, paused/continuation
+bars, session reloads and rotation across 760pt; check controls clear all bars.

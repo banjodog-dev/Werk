@@ -154,6 +154,8 @@ struct TodayView: View {
             // the bar tracks and resizes the top safe area for both, nudging the other pane. Inline
             // keeps the bar height fixed so each pane scrolls on its own.
             .navigationBarTitleDisplayMode(isSplit ? .inline : .large)
+            .toolbarBackgroundVisibility(isSplit ? .visible : .automatic, for: .navigationBar, .tabBar)
+            .modifier(SplitNavigationBarBehavior(isSplit: isSplit))
             .toolbar {
                 if let session {
                     ToolbarItem(placement: .topBarTrailing) {
@@ -377,6 +379,19 @@ struct TodayView: View {
 
 // MARK: - Scrollable session content
 
+private struct SplitNavigationBarBehavior: ViewModifier {
+    let isSplit: Bool
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if #available(iOS 27.0, *) {
+            content.toolbarMinimizationBehavior(isSplit ? .never : .automatic, for: .navigationBar)
+                .toolbarMinimizationSafeAreaAdjustment(isSplit ? .disabled : .automatic, for: .navigationBar)
+        } else {
+            content
+        }
+    }
+}
+
 private struct SessionScroll: View {
     @Bindable var session: WorkoutSession
     let programme: Programme
@@ -515,13 +530,22 @@ private struct SessionScroll: View {
         ScrollViewReader { proxy in
         Group {
             if WerkLayout.columnCount(forContainerWidth: containerWidth) == 2 {
-                HStack(alignment: .top, spacing: 0) {
-                    sessionContent(proxy: proxy)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                    ExerciseCompanionPanel(
-                        exercise: companionExercise, currentSession: session,
-                        units: programme.units, displayUnits: displayUnits)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                GeometryReader { geometry in
+                    HStack(alignment: .top, spacing: 0) {
+                        sessionContent(proxy: proxy)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                        ExerciseCompanionPanel(
+                            exercise: companionExercise, currentSession: session,
+                            units: programme.units, displayUnits: displayUnits)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                    }
+                    // Own the safe viewport here, rather than letting either scroll view extend
+                    // under shared bars (including Duo's trailing bars) and track their insets.
+                    // Keep keyboard avoidance and the left pane's local bottom controls intact.
+                    .scrollEdgeEffectHidden(true)
+                    .frame(width: geometry.size.width, height: geometry.size.height)
+                    .clipped()
+                    .ignoresSafeArea(.container)
                 }
                 .frame(maxHeight: .infinity, alignment: .top)
                 .werkReadableWidth(WerkLayout.maxTwoColumnWidth)

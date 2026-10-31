@@ -48,6 +48,7 @@ struct RootView: View {
 
 struct MainTabView: View {
     let programme: Programme
+    @State private var containerWidth: CGFloat = 0
     @State private var navigation = NotificationNavigation.shared
     @State private var selection: Int = {
         #if DEBUG
@@ -68,6 +69,10 @@ struct MainTabView: View {
             SettingsView()
                 .tabItem { Label("Settings", systemImage: "gearshape") }.tag(3)
         }
+        // A scroll in either split pane must not resize the shared tab bar/safe area.
+        .tabBarMinimizeBehavior(
+            WerkLayout.columnCount(forContainerWidth: containerWidth) == 2 ? .never : .automatic)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { containerWidth = $0 }
         .onChange(of: navigation.workoutRequest, initial: true) { _, value in
             if value > 0 { selection = 0 }
         }
