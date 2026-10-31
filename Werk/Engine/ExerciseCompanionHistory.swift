@@ -35,6 +35,11 @@ enum ExerciseCompanionHistory {
         nonisolated var chartPoints: [Summary] { sessions.reversed() }
     }
 
+    nonisolated static func historyForReload(_ previous: Result, previousExerciseID: String?,
+                                             exerciseID: String) -> Result {
+        previousExerciseID == exerciseID ? previous : Result()
+    }
+
     nonisolated static func summarize(_ entries: [Entry], excluding currentSessionID: String,
                                       limit: Int = 5) -> Result {
         let eligible = entries.filter {

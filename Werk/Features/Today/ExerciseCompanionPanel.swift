@@ -9,6 +9,7 @@ struct ExerciseCompanionPanel: View {
     let displayUnits: Units
     @Environment(\.modelContext) private var context
     @State private var history = ExerciseCompanionHistory.Result()
+    @State private var historyExerciseKey: String?
     @State private var failed = false
 
     private var exerciseKey: String { exercise?.exerciseID ?? "" }
@@ -73,9 +74,13 @@ struct ExerciseCompanionPanel: View {
     }
 
     @MainActor private func loadHistory() async {
-        history = .init()
-        failed = false
+        guard !Task.isCancelled else { return }
         let key = exerciseKey
+        // Refresh in place: collapsing the chart/cards during a same-lift reload shifts the pane.
+        history = ExerciseCompanionHistory.historyForReload(
+            history, previousExerciseID: historyExerciseKey, exerciseID: key)
+        historyExerciseKey = key
+        failed = false
         guard !key.isEmpty else { return }
         do {
             var unitByProgramme: [String: Units] = [:]
