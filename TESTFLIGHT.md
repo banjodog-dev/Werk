@@ -37,6 +37,12 @@ Required on the first external submission — fill these in ASC:
 
 ## 4. "What to Test" (per-build notes — optional but recommended)
 
+**Build 57 (1.2.2) — iPhone Duo workout split:**
+
+> - On the iPhone Duo inner display in landscape, start a workout. The workout should be on the left, with a history panel for the current exercise on the right.
+> - Check the history panel: best set overall, your last 5 sessions for that lift, and the estimated 1RM trend chart. Tap a different exercise and the panel should follow it.
+> - Scroll each side on its own. The other side should stay completely still, including near the top and bottom and while the rest timer is running.
+
 **Build 56 (1.2.2) — iPhone Duo support:**
 
 > - On iPhone Duo, use Werk on both the outer and inner displays. It should fill the screen, with the tab bar and toolbars drawn vertically on the right edge.
