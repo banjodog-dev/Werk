@@ -530,23 +530,16 @@ private struct SessionScroll: View {
         ScrollViewReader { proxy in
         Group {
             if WerkLayout.columnCount(forContainerWidth: containerWidth) == 2 {
-                GeometryReader { geometry in
-                    HStack(alignment: .top, spacing: 0) {
-                        sessionContent(proxy: proxy)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                        ExerciseCompanionPanel(
-                            exercise: companionExercise, currentSession: session,
-                            units: programme.units, displayUnits: displayUnits)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                    }
-                    // Pad back to the geometry's safe rect before ignoring container safe areas,
-                    // so both panes fill that rect while seeing zero container insets.
-                    // Keep keyboard avoidance and the left pane's local bottom controls intact.
-                    .scrollEdgeEffectHidden(true)
-                    .padding(geometry.safeAreaInsets)
-                    .clipped()
-                    .ignoresSafeArea(.container)
+                HStack(alignment: .top, spacing: 0) {
+                    sessionContent(proxy: proxy)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                    ExerciseCompanionPanel(
+                        exercise: companionExercise, currentSession: session,
+                        units: programme.units, displayUnits: displayUnits)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 }
+                // Fixed bars: no per-pane scroll edge effect.
+                .scrollEdgeEffectHidden(true)
                 .frame(maxHeight: .infinity, alignment: .top)
                 .werkReadableWidth(WerkLayout.maxTwoColumnWidth)
             } else {

@@ -45,11 +45,9 @@ there is only one timer.
 
 The split uses an inline title, always-visible navigation/tab bar backgrounds and
 hidden scroll-edge effects. Tab minimization is disabled at wide widths, and
-navigation-bar minimization is disabled in the split on iOS 27. A shared
-safe viewport bounds both panes before they ignore inherited container safe areas;
-keyboard avoidance and the left pane's bottom controls remain local. This prevents
-scroll-driven system chrome, especially the Duo's trailing bars, from adjusting
-the other pane's scroll insets. Narrow layouts retain automatic bar behavior.
+navigation-bar minimization is disabled in the split on iOS 27. The panes use a
+plain HStack with per-pane scroll-edge effects hidden for the fixed bars.
+Narrow layouts retain automatic bar behavior.
 
 The companion shows up to five recent completed sessions, each session's best set,
 the all-time best set, and a minimal estimated-1RM trend. Sets are ranked with the
