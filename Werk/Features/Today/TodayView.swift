@@ -131,6 +131,7 @@ struct TodayView: View {
                                 reloadToken += 1
                             }
                         })
+                        .modifier(OuterRestRailEnvironment())
                         .id(session.isRebuild || session.isBonus ? session.persistentModelID : nil)
                     } else {
                         ProgressView().tint(Theme.accent)
@@ -408,6 +409,8 @@ private struct SessionScroll: View {
     @AppStorage(displayUnitsDefaultsKey) private var displayOverrideRaw = DisplayUnitsPreference.follow.rawValue
     @State private var containerWidth: CGFloat = 0
     @State private var containerHeight: CGFloat = 0
+    @Environment(\.werkOuterRestRail) private var outerRestRail
+    @State private var restExpanded = false
     @State private var timer = RestTimer.shared
     @State private var swapTarget: ExercisePrescription?
     @State private var showAddExercise = false
@@ -535,10 +538,18 @@ private struct SessionScroll: View {
                 Group {
                     if #available(iOS 27.1, *), containerWidth > containerHeight {
                         ArrangementView {
-                            primaryPane(proxy: proxy)
+                            primaryPane(proxy: proxy, barInCompanion: true)
                                 .splitArrangementLayoutRatio(0.5)
                         } secondary: {
-                            companionPane
+                            VStack(spacing: 0) {
+                                workoutBar(proxy: proxy, inline: true)
+                                    .padding(.top, session.isPaused || timer.isActive || continuationCue != nil ? 8 : 0)
+                                    .transition(.opacity)
+                                companionPane
+                            }
+                            .animation(.easeInOut(duration: 0.2), value: session.isPaused)
+                            .animation(.easeInOut(duration: 0.2), value: timer.isActive)
+                            .animation(.easeInOut(duration: 0.2), value: continuationCue)
                         }
                         .arrangementViewStyle(.split.axes(.horizontal))
                     } else {
@@ -556,15 +567,36 @@ private struct SessionScroll: View {
                 sessionContent(proxy: proxy)
             }
         }
+        .toolbar {
+            if #available(iOS 27.1, *), outerRestRail, timer.isActive,
+               !session.isPaused, !restExpanded {
+                ToolbarItem(placement: .bottomBar) {
+                    Button { restExpanded = true } label: {
+                        VStack(spacing: 3) {
+                            Image(systemName: "timer")
+                            Text(timer.label).monospacedDigit()
+                        }
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Theme.accent)
+                        .fixedSize()
+                    }
+                    .accessibilityLabel("Rest remaining, \(timer.label)")
+                    .accessibilityHint("Show rest timer controls")
+                }
+                .axisBehavior(.verticalPreferred)
+                .visibilityPriority(.high)
+            }
+        }
         } // ScrollViewReader
+        .onChange(of: timer.restID) { _, _ in restExpanded = false }
         .onGeometryChange(for: CGSize.self) { $0.size } action: {
             containerWidth = $0.width
             containerHeight = $0.height
         }
     }
 
-    private func primaryPane(proxy: ScrollViewProxy) -> some View {
-        sessionContent(proxy: proxy)
+    private func primaryPane(proxy: ScrollViewProxy, barInCompanion: Bool = false) -> some View {
+        sessionContent(proxy: proxy, barInCompanion: barInCompanion)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
 
@@ -581,7 +613,7 @@ private struct SessionScroll: View {
             ?? session.sortedLogs.first { !$0.isWarmup }
     }
 
-    private func sessionContent(proxy: ScrollViewProxy) -> some View {
+    private func sessionContent(proxy: ScrollViewProxy, barInCompanion: Bool = false) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
                 if programme.isRebuild && !session.isTravel {
@@ -702,44 +734,9 @@ private struct SessionScroll: View {
             // Lay the coach button and workout cue out together so wrapped text and larger type
             // move the button above the bar's actual height instead of a fixed offset.
             VStack(alignment: .trailing, spacing: 0) {
-                coachButton
-                // The rest timer / continuation cue only appear on set completion, which already dismisses
-                // the keyboard (toggle() resigns the first responder). Both used to be gated on !keyboardUp,
-                // but a dropped or late keyboardWillHide could leave `keyboardUp` stuck true, hiding a cue
-                // while the timer was genuinely running — the confirmed report was "the in-app rest bar
-                // didn't appear, but the completion notification still fired". So neither depends on the
-                // keyboard flag now; each only shows in response to a set the user just ticked.
-                if session.isPaused {
-                    HStack {
-                        Label("Workout paused", systemImage: "pause.fill")
-                            .font(.subheadline.weight(.medium))
-                        Spacer()
-                        Button("Resume") { WorkoutService.resume(session, context: context) }
-                            .font(.subheadline.weight(.semibold)).tint(Theme.accent)
-                            .buttonStyle(.bordered)
-                            .accessibilityLabel("Resume workout")
-                    }
-                    .padding(.horizontal, 20).padding(.vertical, 12)
-                    .background(.regularMaterial)
-                } else if timer.isActive {
-                    RestTimerBar(timer: timer) {
-                        // Tap the bar to jump the list back to the exercise you're resting for. An
-                        // ANIMATED scrollTo is ignored while the list is still decelerating from a flick;
-                        // an un-animated one interrupts the momentum and lands immediately. Fire it now to
-                        // stop the glide, then animate on the next runloop so an at-rest tap still eases.
-                        guard let order = timer.exerciseOrder else { return }
-                        proxy.scrollTo(order, anchor: .top)
-                        DispatchQueue.main.async {
-                            withAnimation(.easeInOut(duration: 0.3)) { proxy.scrollTo(order, anchor: .top) }
-                        }
-                    }
-                } else if let cue = continuationCue {
-                    ContinuationCueBar(label: cue) { continuationCue = nil }
-                        .task(id: cue) {
-                            // Auto-dismiss after a few seconds so it doesn't linger into the next set.
-                            try? await Task.sleep(for: .seconds(6))
-                            if continuationCue == cue { continuationCue = nil }
-                        }
+                coachButton(barInCompanion: barInCompanion)
+                if !barInCompanion {
+                    workoutBar(proxy: proxy)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .trailing)
@@ -836,10 +833,58 @@ private struct SessionScroll: View {
         }
     }
 
+    /// Shared cue slot: inline above the companion content in book pose, inset otherwise.
+    @ViewBuilder private func workoutBar(proxy: ScrollViewProxy, inline: Bool = false) -> some View {
+        // The rest timer / continuation cue only appear on set completion, which already dismisses
+        // the keyboard (toggle() resigns the first responder). Both used to be gated on !keyboardUp,
+        // but a dropped or late keyboardWillHide could leave `keyboardUp` stuck true, hiding a cue
+        // while the timer was genuinely running — the confirmed report was "the in-app rest bar
+        // didn't appear, but the completion notification still fired". So neither depends on the
+        // keyboard flag now; each only shows in response to a set the user just ticked.
+        if session.isPaused {
+            HStack {
+                Label("Workout paused", systemImage: "pause.fill")
+                    .font(.subheadline.weight(.medium))
+                Spacer()
+                Button("Resume") { WorkoutService.resume(session, context: context) }
+                    .font(.subheadline.weight(.semibold)).tint(Theme.accent)
+                    .buttonStyle(.bordered)
+                    .accessibilityLabel("Resume workout")
+            }
+            .padding(.horizontal, 20).padding(.vertical, 12)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: inline ? 16 : 0))
+            .padding(.horizontal, inline ? 16 : 0)
+        } else if timer.isActive {
+            if !outerRestRail || restExpanded {
+                RestTimerBar(timer: timer, onCollapse: outerRestRail ? { restExpanded = false } : nil) {
+                    // Tap the bar to jump the list back to the exercise you're resting for. An
+                    // ANIMATED scrollTo is ignored while the list is still decelerating from a flick;
+                    // an un-animated one interrupts the momentum and lands immediately. Fire it now to
+                    // stop the glide, then animate on the next runloop so an at-rest tap still eases.
+                    guard let order = timer.exerciseOrder else { return }
+                    proxy.scrollTo(order, anchor: .top)
+                    DispatchQueue.main.async {
+                        withAnimation(.easeInOut(duration: 0.3)) { proxy.scrollTo(order, anchor: .top) }
+                    }
+                }
+                .padding(.bottom, inline ? 0 : 6)
+            }
+        } else if let cue = continuationCue {
+            ContinuationCueBar(label: cue) { continuationCue = nil }
+                .padding(.bottom, inline ? 0 : 6)
+                .transition(inline ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+                .task(id: cue) {
+                    // Auto-dismiss after a few seconds so it doesn't linger into the next set.
+                    try? await Task.sleep(for: .seconds(6))
+                    if continuationCue == cue { continuationCue = nil }
+                }
+        }
+    }
+
     /// Persistent "ask your coach" button, stacked above the rest/cue bar in the bottom inset.
     /// Hides while the keyboard is up so it never covers the number pad.
-    @ViewBuilder private var coachButton: some View {
-        let barShowing = (session.isPaused || timer.isActive || continuationCue != nil)
+    @ViewBuilder private func coachButton(barInCompanion: Bool) -> some View {
+        let barShowing = !barInCompanion && (session.isPaused || (timer.isActive && (!outerRestRail || restExpanded)) || continuationCue != nil)
         if showCoachChat && !keyboardUp && !programme.isRebuild {
             Button { showCoach = true } label: {
                 Image(systemName: "bubble.left")
@@ -2214,6 +2259,7 @@ private struct RestTimerBar: View {
     }
 
     let timer: RestTimer
+    var onCollapse: (() -> Void)? = nil
     /// Fired when the header row is tapped — scrolls the list back to this rest's exercise.
     var onTap: () -> Void = {}
 
@@ -2246,6 +2292,12 @@ private struct RestTimerBar: View {
                 Button("+15s") { adjust(15) }
                 Spacer()
                 Button("Skip") { timer.skip() }.bold()
+                if let onCollapse {
+                    Button(action: onCollapse) {
+                        Image(systemName: "chevron.down")
+                    }
+                    .accessibilityLabel("Collapse rest timer")
+                }
             }
             .font(.subheadline).buttonStyle(WerkPressStyle(filled: true)).tint(Theme.accent)
             .sensoryFeedback(.selection, trigger: adjustmentCount)
@@ -2254,7 +2306,6 @@ private struct RestTimerBar: View {
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16))
         .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Theme.cardStroke))
         .padding(.horizontal, 16)
-        .padding(.bottom, 6)
     }
 }
 
@@ -2290,8 +2341,6 @@ private struct ContinuationCueBar: View {
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16))
         .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Theme.cardStroke))
         .padding(.horizontal, 16)
-        .padding(.bottom, 6)
-        .transition(.move(edge: .bottom).combined(with: .opacity))
     }
 }
 

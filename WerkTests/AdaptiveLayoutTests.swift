@@ -2,6 +2,14 @@ import XCTest
 @testable import Werk
 
 final class AdaptiveLayoutTests: XCTestCase {
+    func testOuterRestRailRequiresCompactWidthAndNativeVerticalBar() {
+        XCTAssertTrue(WerkLayout.usesOuterRestRail(compactWidth: true, hasVerticalBar: true))
+        // Regular-width inner portrait, book/chair and iPad keep their existing controls.
+        XCTAssertFalse(WerkLayout.usesOuterRestRail(compactWidth: false, hasVerticalBar: true))
+        XCTAssertFalse(WerkLayout.usesOuterRestRail(compactWidth: false, hasVerticalBar: false))
+        XCTAssertFalse(WerkLayout.usesOuterRestRail(compactWidth: true, hasVerticalBar: false))
+    }
+
     func testColumnThresholds() {
         for width in [375, 440, 669, 759.9] as [CGFloat] {
             XCTAssertEqual(WerkLayout.columnCount(forContainerWidth: width), 1)
