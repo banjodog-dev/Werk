@@ -8,6 +8,17 @@ enum WerkLayout {
         compactWidth && hasVerticalBar
     }
 
+    /// Collapsed card transform, using global frames from separate content/toolbar hosts.
+    nonisolated static func restRailTransform(card: CGRect, pill: CGRect) -> (scale: CGSize, offset: CGSize) {
+        guard !card.isEmpty, !pill.isEmpty else {
+            return (CGSize(width: 1, height: 1), .zero)
+        }
+        return (
+            CGSize(width: max(0.01, pill.width / card.width), height: max(0.01, pill.height / card.height)),
+            CGSize(width: pill.midX - card.midX, height: pill.midY - card.midY)
+        )
+    }
+
     nonisolated static let readableWidth: CGFloat = 680
     nonisolated static let twoColumnMinWidth: CGFloat = 760
     nonisolated static let maxTwoColumnWidth: CGFloat = 1100
