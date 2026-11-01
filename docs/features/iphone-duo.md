@@ -81,8 +81,10 @@ places it below the top navigation actions and before the tabs in the shared
 vertical rail, handles either rail edge, and manages overflow when space is tight.
 There is no content overlay or guessed rail coordinate for the compact timer.
 
-Tap the timer symbol/countdown to show the existing rest card. Its chevron-down
-button collapses it. Every new rest ID resets expansion, including when a new
+Tap the timer symbol/countdown to unfold the rest card from the rail. The rail
+item stays visible, showing a minimise symbol above the countdown while open;
+tap it again to fold the card back into the item. Reduce Motion or an unmeasured
+rail item uses a fade. Every new rest ID resets expansion, including when a new
 rest replaces an active rest; adjustments and pause/resume retain the same ID.
 Ending or skipping rest removes both presentations. Pause and continuation cues
 keep their existing behavior. In book pose the earlier inline companion controls
