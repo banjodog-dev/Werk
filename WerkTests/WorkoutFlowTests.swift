@@ -274,6 +274,24 @@ final class RestCountdownTests: XCTestCase {
         XCTAssertNil(RestCountdownStore.current)
     }
 
+    func testRemainingFractionAtDateDecreasesSmoothlyAndClamps() {
+        let previous = RestCountdownStore.current
+        let timer = RestTimer(audio: .init(begin: {}, finish: {}, cancel: {}))
+        defer { timer.skip(); RestCountdownStore.save(previous) }
+        XCTAssertEqual(timer.remainingFraction(at: Date()), 0)
+        timer.bind(to: "fraction-test")
+        timer.start(seconds: 120, exerciseName: "Row")
+        let now = Date()
+        let earlier = timer.remainingFraction(at: now.addingTimeInterval(30))
+        let later = timer.remainingFraction(at: now.addingTimeInterval(30.5))
+        XCTAssertGreaterThan(earlier, later)
+        XCTAssertEqual(earlier - later, 0.5 / 120, accuracy: 0.000001)
+        XCTAssertGreaterThanOrEqual(later, 0)
+        XCTAssertLessThanOrEqual(earlier, 1)
+        XCTAssertEqual(timer.remainingFraction(at: now.addingTimeInterval(-300)), 1)
+        XCTAssertEqual(timer.remainingFraction(at: now.addingTimeInterval(300)), 0)
+    }
+
     func testSwitchingWorkoutAbandonsItsRestAndExpiredRestoreStaysSilent() {
         let previous = RestCountdownStore.current
         let timer = RestTimer(audio: .init(begin: {}, finish: {}, cancel: {}))

@@ -394,21 +394,57 @@ private struct SplitNavigationBarBehavior: ViewModifier {
 }
 
 /// Maps the card's untransformed global frame into the toolbar pill.
-private struct RestGenieModifier: ViewModifier {
-    let collapsed: Bool
+private struct RestGenieModifier: ViewModifier, Animatable {
+    nonisolated var progress: Double
     let pill: CGRect
 
+    nonisolated var animatableData: Double {
+        get { progress }
+        set { progress = newValue }
+    }
+
     func body(content: Content) -> some View {
-        content.visualEffect { content, geometry in
-            let target = WerkLayout.restRailTransform(card: geometry.frame(in: .global), pill: pill)
+        let progress = progress
+        let pill = pill
+        return content.visualEffect { content, geometry in
+            let flight = WerkLayout.restRailGenie(
+                card: geometry.frame(in: .global), pill: pill, progress: progress)
             return content
-                .scaleEffect(
-                    x: collapsed ? target.scale.width : 1,
-                    y: collapsed ? target.scale.height : 1)
-                .offset(
-                    x: collapsed ? target.offset.width : 0,
-                    y: collapsed ? target.offset.height : 0)
+                .scaleEffect(x: flight.scale.width, y: flight.scale.height, anchor: .center)
+                .offset(x: flight.offset.width, y: flight.offset.height)
+                .opacity(flight.opacity)
         }
+    }
+}
+
+private struct RestRailRing: View {
+    let timer: RestTimer
+    let expanded: Bool
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: timer.isPaused)) { context in
+            ZStack {
+                Circle().stroke(Theme.accent.opacity(0.22), lineWidth: 3)
+                Circle().trim(from: 0, to: timer.remainingFraction(at: context.date))
+                    .stroke(Theme.accent, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+                if expanded {
+                    Image(systemName: "arrow.down.right.and.arrow.up.left")
+                        .font(.system(size: 12, weight: .semibold))
+                        .contentTransition(.symbolEffect(.replace))
+                } else {
+                    Text(timer.label)
+                        .font(.system(size: 10, weight: .semibold)).monospacedDigit()
+                        .minimumScaleFactor(0.7)
+                        .lineLimit(1)
+                        .padding(.horizontal, 3)
+                }
+            }
+            .frame(width: 34, height: 34)
+        }
+        .foregroundStyle(Theme.accent)
+        .fixedSize()
+        .accessibilityHidden(true)
     }
 }
 
@@ -594,29 +630,19 @@ private struct SessionScroll: View {
                !session.isPaused {
                 ToolbarItem(placement: .bottomBar) {
                     Button {
-                        let animation: Animation = reduceRestMotion
-                            ? .easeInOut(duration: 0.2)
-                            : .spring(response: 0.45, dampingFraction: 0.75)
                         if restPresented {
-                            withAnimation(reduceRestMotion ? .easeInOut(duration: 0.2) : .easeOut(duration: 0.08)) {
+                            withAnimation(reduceRestMotion ? .easeInOut(duration: 0.2) : .easeOut(duration: 0.1)) {
                                 restContentsVisible = false
                             }
-                            withAnimation(animation) { restPresented = false }
+                            withAnimation(reduceRestMotion ? .easeInOut(duration: 0.2) : .smooth(duration: 0.32)) { restPresented = false }
                         } else {
-                            withAnimation(animation) { restPresented = true }
-                            withAnimation(reduceRestMotion ? .easeInOut(duration: 0.2) : .easeOut(duration: 0.18).delay(0.12)) {
+                            withAnimation(reduceRestMotion ? .easeInOut(duration: 0.2) : .spring(response: 0.38, dampingFraction: 0.86)) { restPresented = true }
+                            withAnimation(reduceRestMotion ? .easeInOut(duration: 0.2) : .easeOut(duration: 0.14).delay(0.06)) {
                                 restContentsVisible = true
                             }
                         }
                     } label: {
-                        VStack(spacing: 3) {
-                            Image(systemName: restPresented ? "arrow.down.right.and.arrow.up.left" : "timer")
-                                .contentTransition(.symbolEffect(.replace))
-                            Text(timer.label).monospacedDigit()
-                        }
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(Theme.accent)
-                        .fixedSize()
+                        RestRailRing(timer: timer, expanded: restPresented)
                     }
                     // Keep the native item mounted so its global destination never moves.
                     .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: {
@@ -642,8 +668,8 @@ private struct SessionScroll: View {
         guard outerRestRail else { return .opacity }
         guard !reduceRestMotion, !restPillFrame.isEmpty else { return .opacity }
         return .modifier(
-            active: RestGenieModifier(collapsed: true, pill: restPillFrame),
-            identity: RestGenieModifier(collapsed: false, pill: restPillFrame))
+            active: RestGenieModifier(progress: 0, pill: restPillFrame),
+            identity: RestGenieModifier(progress: 1, pill: restPillFrame))
     }
 
     private func resetRestExpansion() {
@@ -927,6 +953,7 @@ private struct SessionScroll: View {
                         withAnimation(.easeInOut(duration: 0.3)) { proxy.scrollTo(order, anchor: .top) }
                     }
                 }
+                .zIndex(outerRestRail ? 1 : 0)
                 .transition(restCardTransition)
                 .allowsHitTesting(!outerRestRail || restPresented)
                 .accessibilityHidden(outerRestRail && !restPresented)

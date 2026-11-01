@@ -155,5 +155,11 @@ final class RestTimer {
         return min(1, max(0, Double(remaining) / Double(total)))
     }
 
+    func remainingFraction(at now: Date) -> Double {
+        guard !isPaused, let endDate else { return remainingFraction }
+        guard total > 0 else { return 0 }
+        return min(1, max(0, endDate.timeIntervalSince(now) / Double(total)))
+    }
+
     var label: String { String(format: "%d:%02d", remaining / 60, remaining % 60) }
 }
