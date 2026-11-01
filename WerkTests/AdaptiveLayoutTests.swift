@@ -10,6 +10,22 @@ final class AdaptiveLayoutTests: XCTestCase {
         XCTAssertFalse(WerkLayout.usesOuterRestRail(compactWidth: true, hasVerticalBar: false))
     }
 
+    func testRestRailTransformMapsCardToPill() {
+        let card = CGRect(x: 20, y: 600, width: 320, height: 160)
+        let pill = CGRect(x: 360, y: 400, width: 40, height: 48)
+        let transform = WerkLayout.restRailTransform(card: card, pill: pill)
+        XCTAssertEqual(card.width * transform.scale.width, pill.width, accuracy: 0.001)
+        XCTAssertEqual(card.height * transform.scale.height, pill.height, accuracy: 0.001)
+        XCTAssertEqual(card.midX + transform.offset.width, pill.midX, accuracy: 0.001)
+        XCTAssertEqual(card.midY + transform.offset.height, pill.midY, accuracy: 0.001)
+        let missing = WerkLayout.restRailTransform(card: card, pill: .zero)
+        XCTAssertEqual(missing.scale, CGSize(width: 1, height: 1))
+        XCTAssertEqual(missing.offset, .zero)
+        let unmeasured = WerkLayout.restRailTransform(card: .zero, pill: pill)
+        XCTAssertEqual(unmeasured.scale, CGSize(width: 1, height: 1))
+        XCTAssertEqual(unmeasured.offset, .zero)
+    }
+
     func testColumnThresholds() {
         for width in [375, 440, 669, 759.9] as [CGFloat] {
             XCTAssertEqual(WerkLayout.columnCount(forContainerWidth: width), 1)

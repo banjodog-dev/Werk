@@ -410,7 +410,13 @@ private struct SessionScroll: View {
     @State private var containerWidth: CGFloat = 0
     @State private var containerHeight: CGFloat = 0
     @Environment(\.werkOuterRestRail) private var outerRestRail
+    @Environment(\.accessibilityReduceMotion) private var reduceRestMotion
     @State private var restExpanded = false
+    @State private var restPresented = false
+    @State private var restUnfurled = false
+    @State private var restContentsVisible = false
+    @State private var restPillVisible = true
+    @State private var restPillFrame: CGRect = .zero
     @State private var timer = RestTimer.shared
     @State private var swapTarget: ExercisePrescription?
     @State private var showAddExercise = false
@@ -569,9 +575,9 @@ private struct SessionScroll: View {
         }
         .toolbar {
             if #available(iOS 27.1, *), outerRestRail, timer.isActive,
-               !session.isPaused, !restExpanded {
+               !session.isPaused {
                 ToolbarItem(placement: .bottomBar) {
-                    Button { restExpanded = true } label: {
+                    Button { restPresented = true; restExpanded = true } label: {
                         VStack(spacing: 3) {
                             Image(systemName: "timer")
                             Text(timer.label).monospacedDigit()
@@ -580,6 +586,13 @@ private struct SessionScroll: View {
                         .foregroundStyle(Theme.accent)
                         .fixedSize()
                     }
+                    // Keep the native item mounted so its global destination never moves.
+                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: {
+                        restPillFrame = $0
+                    }
+                    .opacity(restPillVisible ? 1 : 0)
+                    .allowsHitTesting(!restPresented)
+                    .accessibilityHidden(restPresented)
                     .accessibilityLabel("Rest remaining, \(timer.label)")
                     .accessibilityHint("Show rest timer controls")
                 }
@@ -588,11 +601,48 @@ private struct SessionScroll: View {
             }
         }
         } // ScrollViewReader
-        .onChange(of: timer.restID) { _, _ in restExpanded = false }
+        .onChange(of: timer.restID) { _, _ in resetRestExpansion() }
+        .onChange(of: outerRestRail) { _, _ in resetRestExpansion() }
+        .task(id: restExpanded) {
+            guard restPresented else { return }
+            if restExpanded {
+                // Let the inserted card lay out before starting its flight from the rail.
+                await Task.yield()
+                guard !Task.isCancelled else { return }
+                withAnimation(.easeOut(duration: 0.12)) { restPillVisible = false }
+                withAnimation(reduceRestMotion ? .easeInOut(duration: 0.2) : .spring(response: 0.45, dampingFraction: 0.75)) {
+                    restUnfurled = true
+                }
+                withAnimation(.easeOut(duration: 0.18).delay(reduceRestMotion ? 0 : 0.12)) {
+                    restContentsVisible = true
+                }
+            } else {
+                withAnimation(.easeOut(duration: 0.08)) { restContentsVisible = false }
+                do { try await Task.sleep(for: .milliseconds(reduceRestMotion ? 0 : 80)) }
+                catch { return }
+                withAnimation(reduceRestMotion ? .easeInOut(duration: 0.2) : .spring(response: 0.45, dampingFraction: 0.75)) {
+                    restUnfurled = false
+                }
+                withAnimation(.easeIn(duration: 0.16).delay(reduceRestMotion ? 0 : 0.22)) {
+                    restPillVisible = true
+                }
+                do { try await Task.sleep(for: .milliseconds(550)) }
+                catch { return }
+                restPresented = false
+            }
+        }
         .onGeometryChange(for: CGSize.self) { $0.size } action: {
             containerWidth = $0.width
             containerHeight = $0.height
         }
+    }
+
+    private func resetRestExpansion() {
+        restExpanded = false
+        restPresented = false
+        restUnfurled = false
+        restContentsVisible = false
+        restPillVisible = true
     }
 
     private func primaryPane(proxy: ScrollViewProxy, barInCompanion: Bool = false) -> some View {
@@ -855,8 +905,9 @@ private struct SessionScroll: View {
             .background(.regularMaterial, in: RoundedRectangle(cornerRadius: inline ? 16 : 0))
             .padding(.horizontal, inline ? 16 : 0)
         } else if timer.isActive {
-            if !outerRestRail || restExpanded {
-                RestTimerBar(timer: timer, onCollapse: outerRestRail ? { restExpanded = false } : nil) {
+            if !outerRestRail || restPresented {
+                RestTimerBar(timer: timer, onCollapse: outerRestRail ? { restExpanded = false } : nil,
+                             contentsVisible: !outerRestRail || restContentsVisible) {
                     // Tap the bar to jump the list back to the exercise you're resting for. An
                     // ANIMATED scrollTo is ignored while the list is still decelerating from a flick;
                     // an un-animated one interrupts the momentum and lands immediately. Fire it now to
@@ -867,6 +918,24 @@ private struct SessionScroll: View {
                         withAnimation(.easeInOut(duration: 0.3)) { proxy.scrollTo(order, anchor: .top) }
                     }
                 }
+                // visualEffect reads the untransformed global frame, including across the
+                // toolbar's hosting boundary. Scale and translation share the same spring,
+                // keeping the shape opaque into the pill; without morphing, use a plain fade.
+                .visualEffect { content, geometry in
+                    let target = WerkLayout.restRailTransform(card: geometry.frame(in: .global), pill: restPillFrame)
+                    let morph = outerRestRail && !reduceRestMotion && !restPillFrame.isEmpty
+                    let collapsed = outerRestRail && !restUnfurled
+                    return content
+                        .scaleEffect(
+                            x: morph && collapsed ? target.scale.width : 1,
+                            y: morph && collapsed ? target.scale.height : 1)
+                        .offset(
+                            x: morph && collapsed ? target.offset.width : 0,
+                            y: morph && collapsed ? target.offset.height : 0)
+                        .opacity(collapsed && !morph ? 0 : 1)
+                }
+                .allowsHitTesting(!outerRestRail || restExpanded)
+                .accessibilityHidden(outerRestRail && !restExpanded)
                 .padding(.bottom, inline ? 0 : 6)
             }
         } else if let cue = continuationCue {
@@ -884,7 +953,7 @@ private struct SessionScroll: View {
     /// Persistent "ask your coach" button, stacked above the rest/cue bar in the bottom inset.
     /// Hides while the keyboard is up so it never covers the number pad.
     @ViewBuilder private func coachButton(barInCompanion: Bool) -> some View {
-        let barShowing = !barInCompanion && (session.isPaused || (timer.isActive && (!outerRestRail || restExpanded)) || continuationCue != nil)
+        let barShowing = !barInCompanion && (session.isPaused || (timer.isActive && (!outerRestRail || restPresented)) || continuationCue != nil)
         if showCoachChat && !keyboardUp && !programme.isRebuild {
             Button { showCoach = true } label: {
                 Image(systemName: "bubble.left")
@@ -2260,6 +2329,7 @@ private struct RestTimerBar: View {
 
     let timer: RestTimer
     var onCollapse: (() -> Void)? = nil
+    var contentsVisible = true
     /// Fired when the header row is tapped — scrolls the list back to this rest's exercise.
     var onTap: () -> Void = {}
 
@@ -2302,6 +2372,7 @@ private struct RestTimerBar: View {
             .font(.subheadline).buttonStyle(WerkPressStyle(filled: true)).tint(Theme.accent)
             .sensoryFeedback(.selection, trigger: adjustmentCount)
         }
+        .opacity(contentsVisible ? 1 : 0)
         .padding(14)
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16))
         .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Theme.cardStroke))
