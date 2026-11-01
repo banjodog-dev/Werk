@@ -81,7 +81,9 @@ places it below the top navigation actions and before the tabs in the shared
 vertical rail, handles either rail edge, and manages overflow when space is tight.
 There is no content overlay or guessed rail coordinate for the compact timer.
 
-The rail item shows a smoothly depleting progress ring around the countdown.
+The rail item hides its system shared background and draws a 44pt interactive
+glass circle matching the system rail glass. A 3pt smoothly depleting progress
+ring traces its outer edge clockwise from 12 o’clock around the countdown.
 Tap it to unfold the rest card. The ring stays visible, showing only a minimise
 symbol inside while open;
 tap it again to fold the card back into the item. Reduce Motion or an unmeasured
