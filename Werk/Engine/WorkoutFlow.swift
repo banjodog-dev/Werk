@@ -73,7 +73,9 @@ enum WorkoutFlow {
     }
 
     static func restCue(after completed: SetLog, next: SetLog?) -> RestCue {
-        guard let next, next.order == completed.order, next.setIndex > completed.setIndex else { return .full }
+        // No remaining working sets means the workout needs no rest.
+        guard let next else { return .finished }
+        guard next.order == completed.order, next.setIndex > completed.setIndex else { return .full }
         switch next.specialSet {
         case .dropSet where !next.countsForProgression, .myoReps: return .none
         case .restPause where !next.countsForProgression: return .fixed(WorkoutService.restPauseIntraRestSeconds)
@@ -92,6 +94,7 @@ enum WorkoutFlow {
 }
 
 enum RestCue: Equatable {
+    case finished
     case full
     case fixed(Int)
     case none

@@ -139,6 +139,27 @@ final class WorkoutFlowTests: XCTestCase {
         XCTAssertEqual(WorkoutFlow.cue(in: s, programme: p, displayUnits: .kg).setLabel, "Set 2 of 3")
     }
 
+    func testTickingLastRemainingSetFinishesWithoutRest() throws {
+        let s = session()
+        let rows = s.sortedLogs
+        let warmup = rows[0]
+        warmup.isWarmup = true
+        let lastRemaining = rows[2]
+        for row in rows where row !== warmup && row !== lastRemaining {
+            row.completed = true
+        }
+        XCTAssertTrue(WorkoutFlow.nextSet(in: s) === lastRemaining)
+
+        lastRemaining.completed = true
+        XCTAssertFalse(warmup.completed)
+        XCTAssertNil(WorkoutFlow.nextSet(in: s))
+        XCTAssertEqual(WorkoutFlow.restCue(after: lastRemaining, next: nil), .finished)
+
+        rows[4].completed = false
+        let next = try XCTUnwrap(WorkoutFlow.nextSet(in: s))
+        XCTAssertNotEqual(WorkoutFlow.restCue(after: lastRemaining, next: next), .finished)
+    }
+
     func testAllSetsFinishedHasNoInventedNextLift() {
         let s = session(); let p = Programme()
         s.sortedLogs.forEach { $0.completed = true }
