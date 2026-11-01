@@ -512,6 +512,9 @@ private struct SessionScroll: View {
         let cue = WorkoutFlow.restCue(after: log, next: next)
         continuationCue = nil
         switch cue {
+        case .finished:
+            timer.skip()
+            continuationCue = nil
         case .full, .fixed:
             NotificationManager.requestAuthorization()
             let seconds: Int
