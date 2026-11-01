@@ -69,3 +69,28 @@ On the Duo with Xcode 27.2, use actual finger drags, flicks and edge overscroll 
 both panes with the vertical bars visible. The idle pane's content position must
 remain fixed. Repeat with the keyboard, active rest timer, paused/continuation
 bars, session reloads and rotation across 760pt; check controls clear all bars.
+
+## Outer-display rest controls
+
+On iOS 27.1+, Today uses compact horizontal size class together with a non-nil
+`toolbarVerticalEdge` to select the outer rail layout; it does not match screen
+sizes or query a main screen. Regular-width inner layouts retain their controls.
+The rest countdown is a native `.bottomBar` toolbar item with
+`.axisBehavior(.verticalPreferred)` and high visibility priority. The system
+places it below the top navigation actions and before the tabs in the shared
+vertical rail, handles either rail edge, and manages overflow when space is tight.
+There is no content overlay or guessed rail coordinate for the compact timer.
+
+Tap the timer symbol/countdown to show the existing rest card. Its chevron-down
+button collapses it. Every new rest ID resets expansion, including when a new
+rest replaces an active rest; adjustments and pause/resume retain the same ID.
+Ending or skipping rest removes both presentations. Pause and continuation cues
+keep their existing behavior. In book pose the earlier inline companion controls
+remain above the companion panel.
+
+On macOS, run AdaptiveLayoutTests and check outer portrait/tent layouts with the
+native rail: initial compact timer, expansion, collapse, ±15s, Skip, expiry,
+replacement rests, tap-to-scroll, pause/resume, tab switching, large text and
+keyboard overflow. Rotate/unfold through inner portrait, chair and book, and
+check iPad and ordinary iPhone layouts. Native rail spacing and overflow still
+require simulator/device verification.

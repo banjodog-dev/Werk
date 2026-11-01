@@ -25,7 +25,7 @@ final class RestTimer {
     private(set) var sourceSetIndex: Int?
     private(set) var nextPreview: String?
     @ObservationIgnored private var workoutID: String?
-    @ObservationIgnored private var restID: String?
+    private(set) var restID: String?
     @ObservationIgnored private var endDate: Date?
     @ObservationIgnored private var ticker: Timer?
     @ObservationIgnored private let audio: Audio

@@ -2,6 +2,12 @@ import SwiftUI
 
 /// Width rules and deterministic masonry geometry, independent of view isolation.
 enum WerkLayout {
+    /// A native vertical rail in compact width is the outer-display layout.
+    /// Inner display layouts (including book/chair) use regular width.
+    nonisolated static func usesOuterRestRail(compactWidth: Bool, hasVerticalBar: Bool) -> Bool {
+        compactWidth && hasVerticalBar
+    }
+
     nonisolated static let readableWidth: CGFloat = 680
     nonisolated static let twoColumnMinWidth: CGFloat = 760
     nonisolated static let maxTwoColumnWidth: CGFloat = 1100
@@ -102,5 +108,38 @@ struct WerkColumns: Layout {
                        proposal: ProposedViewSize(width: item.column == nil ? g.width : columnWidth,
                                                   height: g.heights[index]))
         }
+    }
+}
+
+private struct OuterRestRailKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    var werkOuterRestRail: Bool {
+        get { self[OuterRestRailKey.self] }
+        set { self[OuterRestRailKey.self] = newValue }
+    }
+}
+
+/// Read the system bar axis outside SessionScroll so every pane shares the same decision.
+struct OuterRestRailEnvironment: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 27.1, *) {
+            content.modifier(VerticalRestRailEnvironment())
+        } else {
+            content
+        }
+    }
+}
+
+@available(iOS 27.1, *)
+private struct VerticalRestRailEnvironment: ViewModifier {
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.toolbarVerticalEdge) private var edge
+
+    func body(content: Content) -> some View {
+        content.environment(\.werkOuterRestRail, WerkLayout.usesOuterRestRail(
+            compactWidth: sizeClass == .compact, hasVerticalBar: edge != nil))
     }
 }
