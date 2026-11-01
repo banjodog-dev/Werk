@@ -26,6 +26,30 @@ final class AdaptiveLayoutTests: XCTestCase {
         XCTAssertEqual(unmeasured.offset, .zero)
     }
 
+    func testRestRailGenieInterpolatesAndClampsProgress() {
+        let card = CGRect(x: 20, y: 600, width: 320, height: 160)
+        let pill = CGRect(x: 360, y: 400, width: 40, height: 48)
+        let target = WerkLayout.restRailTransform(card: card, pill: pill)
+        for progress in [-1.0, 0] {
+            let flight = WerkLayout.restRailGenie(card: card, pill: pill, progress: progress)
+            XCTAssertEqual(flight.scale, target.scale)
+            XCTAssertEqual(flight.offset, target.offset)
+            XCTAssertEqual(flight.opacity, 0)
+        }
+        for progress in [1.0, 2] {
+            let flight = WerkLayout.restRailGenie(card: card, pill: pill, progress: progress)
+            XCTAssertEqual(flight.scale, CGSize(width: 1, height: 1))
+            XCTAssertEqual(flight.offset, .zero)
+            XCTAssertEqual(flight.opacity, 1)
+        }
+        let flight = WerkLayout.restRailGenie(card: card, pill: pill, progress: 0.175)
+        XCTAssertEqual(flight.scale.width, target.scale.width + (1 - target.scale.width) * 0.175, accuracy: 0.001)
+        XCTAssertEqual(flight.scale.height, target.scale.height + (1 - target.scale.height) * 0.175, accuracy: 0.001)
+        XCTAssertEqual(flight.offset.width, target.offset.width * 0.825, accuracy: 0.001)
+        XCTAssertEqual(flight.offset.height, target.offset.height * 0.825, accuracy: 0.001)
+        XCTAssertEqual(flight.opacity, 0.5, accuracy: 0.001)
+    }
+
     func testColumnThresholds() {
         for width in [375, 440, 669, 759.9] as [CGFloat] {
             XCTAssertEqual(WerkLayout.columnCount(forContainerWidth: width), 1)

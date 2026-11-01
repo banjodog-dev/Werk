@@ -81,8 +81,9 @@ places it below the top navigation actions and before the tabs in the shared
 vertical rail, handles either rail edge, and manages overflow when space is tight.
 There is no content overlay or guessed rail coordinate for the compact timer.
 
-Tap the timer symbol/countdown to unfold the rest card from the rail. The rail
-item stays visible, showing a minimise symbol above the countdown while open;
+The rail item shows a smoothly depleting progress ring around the countdown.
+Tap it to unfold the rest card. The ring stays visible, showing only a minimise
+symbol inside while open;
 tap it again to fold the card back into the item. Reduce Motion or an unmeasured
 rail item uses a fade. Every new rest ID resets expansion, including when a new
 rest replaces an active rest; adjustments and pause/resume retain the same ID.

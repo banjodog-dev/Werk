@@ -19,6 +19,20 @@ enum WerkLayout {
         )
     }
 
+    /// Fade the card before it reaches the rail item.
+    nonisolated static func restRailGenie(card: CGRect, pill: CGRect, progress: Double) -> (scale: CGSize, offset: CGSize, opacity: Double) {
+        let p = min(1, max(0, progress))
+        let target = restRailTransform(card: card, pill: pill)
+        let fraction = CGFloat(p)
+        return (
+            CGSize(width: target.scale.width + (1 - target.scale.width) * fraction,
+                   height: target.scale.height + (1 - target.scale.height) * fraction),
+            CGSize(width: target.offset.width * (1 - fraction),
+                   height: target.offset.height * (1 - fraction)),
+            min(1, p / 0.35)
+        )
+    }
+
     nonisolated static let readableWidth: CGFloat = 680
     nonisolated static let twoColumnMinWidth: CGFloat = 760
     nonisolated static let maxTwoColumnWidth: CGFloat = 1100
