@@ -418,29 +418,37 @@ private struct RestGenieModifier: ViewModifier, Animatable {
 }
 
 private struct RestRailRing: View {
+    // 44pt matches the system rail glass.
+    private static let diameter: CGFloat = 44
+    private static let lineWidth: CGFloat = 3
+
     let timer: RestTimer
     let expanded: Bool
 
     var body: some View {
         TimelineView(.animation(minimumInterval: 1.0 / 30, paused: timer.isPaused)) { context in
             ZStack {
-                Circle().stroke(Theme.accent.opacity(0.22), lineWidth: 3)
-                Circle().trim(from: 0, to: timer.remainingFraction(at: context.date))
-                    .stroke(Theme.accent, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                Circle().inset(by: Self.lineWidth / 2)
+                    .stroke(Theme.accent.opacity(0.22), lineWidth: Self.lineWidth)
+                Circle().inset(by: Self.lineWidth / 2)
+                    .trim(from: 0, to: timer.remainingFraction(at: context.date))
+                    .stroke(Theme.accent, style: StrokeStyle(lineWidth: Self.lineWidth, lineCap: .round))
                     .rotationEffect(.degrees(-90))
                 if expanded {
                     Image(systemName: "arrow.down.right.and.arrow.up.left")
-                        .font(.system(size: 12, weight: .semibold))
+                        .font(.system(size: 13, weight: .semibold))
                         .contentTransition(.symbolEffect(.replace))
                 } else {
                     Text(timer.label)
-                        .font(.system(size: 10, weight: .semibold)).monospacedDigit()
+                        .font(.system(size: 11, weight: .semibold)).monospacedDigit()
                         .minimumScaleFactor(0.7)
                         .lineLimit(1)
                         .padding(.horizontal, 3)
                 }
             }
-            .frame(width: 34, height: 34)
+            .frame(width: Self.diameter, height: Self.diameter)
+            .glassEffect(.regular.interactive(), in: Circle())
+            .contentShape(Circle())
         }
         .foregroundStyle(Theme.accent)
         .fixedSize()
@@ -644,6 +652,8 @@ private struct SessionScroll: View {
                     } label: {
                         RestRailRing(timer: timer, expanded: restPresented)
                     }
+                    .buttonStyle(.plain)
+                    .contentShape(Circle())
                     // Keep the native item mounted so its global destination never moves.
                     .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: {
                         restPillFrame = $0
@@ -651,6 +661,7 @@ private struct SessionScroll: View {
                     .accessibilityLabel("Rest remaining, \(timer.label)")
                     .accessibilityHint(restPresented ? "Minimise rest timer" : "Show rest timer controls")
                 }
+                .sharedBackgroundVisibility(.hidden)
                 .axisBehavior(.verticalPreferred)
                 .visibilityPriority(.high)
             }
