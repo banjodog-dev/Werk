@@ -168,6 +168,65 @@ final class WorkoutFlowTests: XCTestCase {
         XCTAssertEqual(cue.exercise, "")
     }
 
+    func testScrollRestoresLastInteractionEvenAfterRestAndExerciseAreFinished() {
+        let s = session()
+        s.focusedExerciseOrder = 2; s.focusedSetIndex = 1
+        s.workingSets(forOrder: 2).forEach { $0.completed = true }
+        XCTAssertEqual(WorkoutFlow.nextSet(in: s)?.order, 0)
+        XCTAssertEqual(WorkoutFlow.scrollExerciseOrder(in: s, availableOrders: [0, 1, 2]), 2)
+        s.sortedLogs.forEach { $0.completed = true }
+        XCTAssertEqual(WorkoutFlow.scrollExerciseOrder(in: s, availableOrders: [0, 1, 2]), 2)
+        // Warm-up interactions restore the same exercise card.
+        s.focusedSetIndex = 0; s.workingSets(forOrder: 2)[0].isWarmup = true
+        XCTAssertEqual(WorkoutFlow.scrollExerciseOrder(in: s, availableOrders: [0, 1, 2]), 2)
+    }
+
+    func testScrollTargetHandlesRemovedSetsExercisesAndMissingPrescriptions() {
+        let s = session()
+        s.focusedExerciseOrder = 2; s.focusedSetIndex = 9
+        XCTAssertEqual(WorkoutFlow.scrollExerciseOrder(in: s, availableOrders: [0, 1, 2]), 2)
+        s.setLogs?.removeAll { $0.order == 2 }
+        XCTAssertEqual(WorkoutFlow.scrollExerciseOrder(in: s, availableOrders: [0, 1]), 0)
+        // A row with no rendered prescription must never become a dangling scroll target.
+        s.focusedExerciseOrder = 0; s.focusedSetIndex = 0
+        XCTAssertEqual(WorkoutFlow.scrollExerciseOrder(in: s, availableOrders: [1]), 1)
+        XCTAssertNil(WorkoutFlow.scrollExerciseOrder(in: s, availableOrders: []))
+    }
+
+    func testScrollTargetDoesNotLeakBetweenWorkoutsOrScrollUnstartedResolvedSessions() {
+        let a = session(); a.focusedExerciseOrder = 2; a.focusedSetIndex = 1
+        let b = session()
+        XCTAssertEqual(WorkoutFlow.scrollExerciseOrder(in: a, availableOrders: [0, 1, 2]), 2)
+        XCTAssertEqual(WorkoutFlow.scrollExerciseOrder(in: b, availableOrders: [0, 1, 2]), 0)
+        b.startedAt = nil
+        XCTAssertNil(WorkoutFlow.scrollExerciseOrder(in: b, availableOrders: [0, 1, 2]))
+        a.isComplete = true
+        XCTAssertNil(WorkoutFlow.scrollExerciseOrder(in: a, availableOrders: [0, 1, 2]))
+        a.isComplete = false; a.isSkipped = true
+        XCTAssertNil(WorkoutFlow.scrollExerciseOrder(in: a, availableOrders: [0, 1, 2]))
+    }
+
+    func testScrollTargetSurvivesReopeningThePersistentStore() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let schema = Schema([WorkoutSession.self, SetLog.self])
+        let configuration = ModelConfiguration(schema: schema, url: directory.appendingPathComponent("workout.store"), cloudKitDatabase: .none)
+        do {
+            let container = try ModelContainer(for: schema, configurations: [configuration])
+            let context = ModelContext(container)
+            let s = session(); s.focusedExerciseOrder = 2; s.focusedSetIndex = 1
+            s.workingSets(forOrder: 2).forEach { $0.completed = true }
+            context.insert(s)
+            try context.save()
+        }
+        let container = try ModelContainer(for: schema, configurations: [configuration])
+        let context = ModelContext(container)
+        let restored = try XCTUnwrap(context.fetch(FetchDescriptor<WorkoutSession>()).first)
+        XCTAssertEqual(restored.focusedSetIndex, 1)
+        XCTAssertEqual(WorkoutFlow.scrollExerciseOrder(in: restored, availableOrders: [0, 1, 2]), 2)
+    }
+
     func testRelaunchResumesTheWorkoutOwningTheRestEvenOnANonRecommendedDay() throws {
         let a = session(); a.programmeID = "plan"; a.dayIndex = 0
         let c = session(); c.programmeID = "plan"; c.dayIndex = 2

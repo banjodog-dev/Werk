@@ -132,7 +132,8 @@ struct TodayView: View {
                             }
                         })
                         .modifier(OuterRestRailEnvironment())
-                        .id(session.isRebuild || session.isBonus ? session.persistentModelID : nil)
+                        // Reset view-local state only when switching workouts, never when rest changes.
+                        .id(session.persistentModelID)
                     } else {
                         ProgressView().tint(Theme.accent)
                     }
@@ -472,6 +473,7 @@ private struct SessionScroll: View {
     @AppStorage(displayUnitsDefaultsKey) private var displayOverrideRaw = DisplayUnitsPreference.follow.rawValue
     @State private var containerWidth: CGFloat = 0
     @State private var containerHeight: CGFloat = 0
+    @State private var workoutPosition = ScrollPosition(idType: Int.self)
     @Environment(\.werkOuterRestRail) private var outerRestRail
     @Environment(\.accessibilityReduceMotion) private var reduceRestMotion
     @State private var restPresented = false
@@ -496,9 +498,7 @@ private struct SessionScroll: View {
 
     private func completedSet(_ log: SetLog, restSeconds: Int) {
         guard !session.isPaused else { return }
-        session.focusedExerciseOrder = log.order
-        session.focusedSetIndex = log.setIndex
-        try? context.save()
+        rememberInteraction(log)
         if log.isWarmup {
             if timer.exerciseOrder != log.order { timer.skip() }
             updateWorkoutActivity()
@@ -526,6 +526,23 @@ private struct SessionScroll: View {
             showContinuationCue(WorkoutFlow.continuationLabel(for: next) ?? "next set")
         }
         updateWorkoutActivity()
+    }
+
+    private func rememberInteraction(_ log: SetLog) {
+        guard session.startedAt != nil, !session.isPaused else { return }
+        session.focusedExerciseOrder = log.order
+        session.focusedSetIndex = log.setIndex
+        try? context.save()   // save before locking; autosave may not run before suspension
+    }
+
+    private func restoreWorkoutPosition() {
+        let visibleOrders = orders.filter { prescriptionsByOrder[$0] != nil }
+        guard let target = WorkoutFlow.scrollExerciseOrder(in: session, availableOrders: visibleOrders) else { return }
+        // ScrollPosition retains this request through layout, including newly mounted split panes.
+        // Bind it only to the workout ScrollView so the companion keeps its independent offset.
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) { workoutPosition.scrollTo(id: target, anchor: .top) }
     }
 
     /// Ensure the workout Live Activity exists — idempotent, so it doubles as the reconcile that
@@ -599,19 +616,16 @@ private struct SessionScroll: View {
     }
 
     var body: some View {
-        // ScrollViewReader so tapping the rest bar can scroll the list back to the exercise being
-        // rested for (each ExerciseCard carries an `.id(order)` anchor below).
-        ScrollViewReader { proxy in
         Group {
             if WerkLayout.columnCount(forContainerWidth: containerWidth) == 2 {
                 Group {
                     if #available(iOS 27.1, *), containerWidth > containerHeight {
                         ArrangementView {
-                            primaryPane(proxy: proxy, barInCompanion: true)
+                            primaryPane(barInCompanion: true)
                                 .splitArrangementLayoutRatio(0.5)
                         } secondary: {
                             VStack(spacing: 0) {
-                                workoutBar(proxy: proxy, inline: true)
+                                workoutBar(inline: true)
                                     .padding(.top, session.isPaused || timer.isActive || continuationCue != nil ? 8 : 0)
                                     .transition(.opacity)
                                 companionPane
@@ -623,7 +637,7 @@ private struct SessionScroll: View {
                         .arrangementViewStyle(.split.axes(.horizontal))
                     } else {
                         HStack(alignment: .top, spacing: 0) {
-                            primaryPane(proxy: proxy)
+                            primaryPane()
                             companionPane
                         }
                     }
@@ -633,7 +647,7 @@ private struct SessionScroll: View {
                 .frame(maxHeight: .infinity, alignment: .top)
                 .werkReadableWidth(WerkLayout.maxTwoColumnWidth)
             } else {
-                sessionContent(proxy: proxy)
+                sessionContent()
             }
         }
         .toolbar {
@@ -669,7 +683,6 @@ private struct SessionScroll: View {
                 .visibilityPriority(.high)
             }
         }
-        } // ScrollViewReader
         .onChange(of: timer.restID) { _, _ in resetRestExpansion() }
         .onChange(of: outerRestRail) { _, _ in resetRestExpansion() }
         .onGeometryChange(for: CGSize.self) { $0.size } action: {
@@ -695,8 +708,8 @@ private struct SessionScroll: View {
         }
     }
 
-    private func primaryPane(proxy: ScrollViewProxy, barInCompanion: Bool = false) -> some View {
-        sessionContent(proxy: proxy, barInCompanion: barInCompanion)
+    private func primaryPane(barInCompanion: Bool = false) -> some View {
+        sessionContent(barInCompanion: barInCompanion)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
 
@@ -713,7 +726,7 @@ private struct SessionScroll: View {
             ?? session.sortedLogs.first { !$0.isWarmup }
     }
 
-    private func sessionContent(proxy: ScrollViewProxy, barInCompanion: Bool = false) -> some View {
+    private func sessionContent(barInCompanion: Bool = false) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
                 if programme.isRebuild && !session.isTravel {
@@ -758,18 +771,18 @@ private struct SessionScroll: View {
                                      onSwap: { swapTarget = p },
                                      onSetCompleted: { log in completedSet(log, restSeconds: p.restSeconds) },
                                      onSetUncompleted: { log in
+                                         rememberInteraction(log)
                                          if timer.exerciseOrder == log.order && timer.sourceSetIndex == log.setIndex {
                                              timer.skip()
                                          }
                                          continuationCue = nil
                                      },
                                      onSetStarted: { log in
-                                         session.focusedExerciseOrder = log.order
-                                         session.focusedSetIndex = log.setIndex
+                                         rememberInteraction(log)
                                          timer.skip(); continuationCue = nil
-                                         try? context.save()
                                          updateWorkoutActivity()
                                      },
+                                     onSetInteracted: { log in rememberInteraction(log) },
                                      onConvertTechnique: { tech in
                                          WorkoutService.convertTechnique(order: order, to: tech, in: session,
                                                                          programme: programme, context: context)
@@ -783,7 +796,7 @@ private struct SessionScroll: View {
                                      workingSetCount: WorkoutService.workingSetCount(forOrder: order, in: session),
                                      minimumSetCount: WorkoutService.minimumSetCount(forOrder: order, in: session))
                         .disabled(session.isPaused)
-                        .id(order)   // scroll anchor for tap-the-rest-bar-to-return
+                        .id(order)   // stable exercise anchor, including after a model reload
                     }
                 }
 
@@ -810,9 +823,15 @@ private struct SessionScroll: View {
                     .padding(.top, 4)
                 }
             }
+            .scrollTargetLayout()
             .padding(.horizontal, 20)
             .padding(.bottom, 30)
             .werkReadableWidth()
+        }
+        .scrollPosition($workoutPosition)
+        .onAppear { restoreWorkoutPosition() }
+        .onChange(of: timer.isActive) { wasActive, active in
+            if wasActive && !active && scenePhase == .active { restoreWorkoutPosition() }
         }
         .scrollDismissesKeyboard(.immediately)   // swipe/scroll anywhere to dismiss the number pad
         .confirmationDialog(unfinishedWorkingSets > 0 ? "Finish with unfinished sets?" : "Complete this workout?",
@@ -836,7 +855,7 @@ private struct SessionScroll: View {
             VStack(alignment: .trailing, spacing: 0) {
                 coachButton(barInCompanion: barInCompanion)
                 if !barInCompanion {
-                    workoutBar(proxy: proxy)
+                    workoutBar()
                 }
             }
             .frame(maxWidth: .infinity, alignment: .trailing)
@@ -849,7 +868,12 @@ private struct SessionScroll: View {
         // Re-sync the timer when returning to the app — the user may have hit ±15s/Skip on the lock
         // screen — and reconcile the workout Live Activity (recreate it if a force-quit orphan was swept).
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active { syncWorkoutActivity(); updateWorkoutActivity() }
+            if phase == .active {
+                syncWorkoutActivity(); updateWorkoutActivity()
+                restoreWorkoutPosition()
+            } else {
+                try? context.save()
+            }
         }
         // Start the workout-scoped Live Activity the moment the workout begins…
         .onChange(of: session.startedAt) { _, started in
@@ -934,7 +958,7 @@ private struct SessionScroll: View {
     }
 
     /// Shared cue slot: inline above the companion content in book pose, inset otherwise.
-    @ViewBuilder private func workoutBar(proxy: ScrollViewProxy, inline: Bool = false) -> some View {
+    @ViewBuilder private func workoutBar(inline: Bool = false) -> some View {
         // The rest timer / continuation cue only appear on set completion, which already dismisses
         // the keyboard (toggle() resigns the first responder). Both used to be gated on !keyboardUp,
         // but a dropped or late keyboardWillHide could leave `keyboardUp` stuck true, hiding a cue
@@ -962,9 +986,11 @@ private struct SessionScroll: View {
                     // an un-animated one interrupts the momentum and lands immediately. Fire it now to
                     // stop the glide, then animate on the next runloop so an at-rest tap still eases.
                     guard let order = timer.exerciseOrder else { return }
-                    proxy.scrollTo(order, anchor: .top)
+                    workoutPosition.scrollTo(id: order, anchor: .top)
                     DispatchQueue.main.async {
-                        withAnimation(.easeInOut(duration: 0.3)) { proxy.scrollTo(order, anchor: .top) }
+                        withAnimation(.easeInOut(duration: 0.3)) {
+                            workoutPosition.scrollTo(id: order, anchor: .top)
+                        }
                     }
                 }
                 .zIndex(outerRestRail ? 1 : 0)
@@ -1211,6 +1237,7 @@ private struct ExerciseCard: View {
     let onSetCompleted: (SetLog) -> Void
     let onSetUncompleted: (SetLog) -> Void
     var onSetStarted: (SetLog) -> Void = { _ in }
+    var onSetInteracted: (SetLog) -> Void = { _ in }
     /// Change this exercise's intensity technique (straight / drop set / rest-pause) — per-exercise,
     /// applied to the prescription and today's not-yet-worked rows.
     var onConvertTechnique: (SpecialSet) -> Void = { _ in }
@@ -1606,6 +1633,7 @@ private struct ExerciseCard: View {
                                    onSetUncompleted(log)
                                },
                                onStarted: { onSetStarted(log) },
+                               onInteracted: { onSetInteracted(log) },
                                onLoadEdited: { propagateLoad(from: log) },
                                onRepsEdited: { propagateReps(from: log) },
                                onRIREdited: { restampIfCompleted(log) })
@@ -1755,6 +1783,7 @@ private struct SetRow: View {
     let onCompletedWorkingSet: () -> Void
     let onUncompleted: () -> Void
     var onStarted: () -> Void = {}
+    var onInteracted: () -> Void = {}
     var onLoadEdited: () -> Void = {}
     var onRepsEdited: () -> Void = {}
     var onRIREdited: () -> Void = {}
@@ -1783,7 +1812,8 @@ private struct SetRow: View {
     /// any platform without UIKit.
     @ViewBuilder private var weightEntry: some View {
         #if canImport(UIKit)
-        SelectAllNumberField(value: loadField, fieldLabel: "\(log.exerciseName), \(label), weight in \(displayUnits.display)").frame(width: 52)
+        SelectAllNumberField(value: loadField, fieldLabel: "\(log.exerciseName), \(label), weight in \(displayUnits.display)",
+                             onBeginEditing: onInteracted).frame(width: 52)
         #else
         TextField("", value: loadField, format: .number)
             .keyboardType(.decimalPad).multilineTextAlignment(.trailing)
@@ -1819,7 +1849,8 @@ private struct SetRow: View {
                 HStack(spacing: 1) {
                     #if canImport(UIKit)
                     SelectAllNumberField(value: secondsField, decimal: false, alignment: .right,
-                                         textColor: UIColor(Theme.accent), fieldLabel: "\(log.exerciseName), hold duration in seconds").frame(width: 34)
+                                         textColor: UIColor(Theme.accent), fieldLabel: "\(log.exerciseName), hold duration in seconds",
+                                         onBeginEditing: onInteracted).frame(width: 34)
                     #else
                     TextField("", value: secondsField, format: .number)
                         .keyboardType(.numberPad).multilineTextAlignment(.trailing)
@@ -1882,7 +1913,7 @@ private struct SetRow: View {
     @ViewBuilder private var repsEntry: some View {
         #if canImport(UIKit)
         SelectAllNumberField(value: repsField, decimal: false, alignment: .left,
-                             textColor: UIColor(Theme.accent), fieldLabel: "\(log.exerciseName), \(label), repetitions").frame(width: 34)
+                             textColor: UIColor(Theme.accent), fieldLabel: "\(log.exerciseName), \(label), repetitions", onBeginEditing: onInteracted).frame(width: 34)
         #else
         TextField("", value: $log.actualReps, format: .number)
             .keyboardType(.numberPad).multilineTextAlignment(.leading)
@@ -1978,6 +2009,7 @@ private struct SetRow: View {
         }
         .padding(.vertical, 10)
         .background(Theme.accent.opacity(rowFlash ? 0.13 : 0), in: RoundedRectangle(cornerRadius: 6))
+        .simultaneousGesture(TapGesture().onEnded { if isActive { onInteracted() } })
         .onChange(of: log.actualLoad) { _, _ in onLoadEdited() }
         .onChange(of: log.actualReps) { _, _ in onRepsEdited() }
         .onChange(of: log.rir) { _, _ in onRIREdited() }
@@ -2803,6 +2835,7 @@ struct SelectAllNumberField: UIViewRepresentable {
     var alignment: NSTextAlignment = .right
     var textColor: UIColor = UIColor(Theme.text)
     var fieldLabel: String = ""
+    var onBeginEditing: () -> Void = {}
 
     func makeUIView(context: Context) -> UITextField {
         let field = UITextField()
@@ -2823,6 +2856,7 @@ struct SelectAllNumberField: UIViewRepresentable {
 
     func updateUIView(_ field: UITextField, context: Context) {
         context.coordinator.value = $value
+        context.coordinator.onBeginEditing = onBeginEditing
         field.textColor = textColor
         field.tintColor = UIColor(Theme.accent)
         field.accessibilityLabel = fieldLabel
@@ -2833,14 +2867,18 @@ struct SelectAllNumberField: UIViewRepresentable {
         }
     }
 
-    func makeCoordinator() -> Coordinator { Coordinator(value: $value, fractionDigits: decimal ? 2 : 0) }
+    func makeCoordinator() -> Coordinator {
+        Coordinator(value: $value, fractionDigits: decimal ? 2 : 0, onBeginEditing: onBeginEditing)
+    }
 
     final class Coordinator: NSObject, UITextFieldDelegate {
         var value: Binding<Double>
+        var onBeginEditing: () -> Void
         private let formatter: NumberFormatter
 
-        init(value: Binding<Double>, fractionDigits: Int) {
+        init(value: Binding<Double>, fractionDigits: Int, onBeginEditing: @escaping () -> Void) {
             self.value = value
+            self.onBeginEditing = onBeginEditing
             let f = NumberFormatter()
             f.numberStyle = .decimal
             f.usesGroupingSeparator = false
@@ -2853,6 +2891,7 @@ struct SelectAllNumberField: UIViewRepresentable {
         func string(from v: Double) -> String { formatter.string(from: v as NSNumber) ?? "" }
 
         func textFieldDidBeginEditing(_ field: UITextField) {
+            onBeginEditing()
             // Defer to the next runloop so selection sticks after the field finishes focusing.
             DispatchQueue.main.async { field.selectAll(nil) }
         }
