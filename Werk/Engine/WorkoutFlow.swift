@@ -14,6 +14,15 @@ enum WorkoutFlow {
         session.startedAt.map { "\(session.programmeID).\(session.week).\(session.dayIndex).\($0.timeIntervalSince1970)" }
     }
 
+    /// Restore the last interaction, including a completed final set, rather than advancing to the
+    /// next lift when rest expires. Anchor the whole card so its heading and set table stay together.
+    static func scrollExerciseOrder(in session: WorkoutSession, availableOrders: [Int]) -> Int? {
+        guard session.startedAt != nil, !session.isComplete, !session.isSkipped else { return nil }
+        if let order = session.focusedExerciseOrder, availableOrders.contains(order) { return order }
+        if let next = nextSet(in: session), availableOrders.contains(next.order) { return next.order }
+        return availableOrders.first
+    }
+
     static func resumableSession(in sessions: [WorkoutSession], programmeID: String, week: Int,
                                  countdown: RestCountdown?, now: Date = Date()) -> WorkoutSession? {
         let open = sessions.filter {
