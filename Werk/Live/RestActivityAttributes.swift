@@ -7,8 +7,8 @@ import ActivityKit
 ///
 /// Scope: ONE activity spans a whole workout. It is created when the workout starts and ended when it
 /// completes / cancels / skips. Between sets it renders a "working" card (current exercise + set
-/// position + the elapsed clock); during a rest it overlays a live countdown with ±15s / Skip
-/// controls. `pausedAt` freezes both clocks; otherwise `restEnd` selects working or resting. The same activity
+/// position + the elapsed clock); during a rest it overlays a live countdown with +30s / Skip
+/// controls (the in-app bar keeps ±15s), then a brief green "Go" when it ends on time. `pausedAt` freezes both clocks; otherwise `restEnd` selects working or resting. The same activity
 /// surfaces on the iPhone lock screen, the Dynamic Island, AND — with no watch app — the Apple Watch
 /// Smart Stack (see `RestLiveActivity`'s `.supplementalActivityFamilies`).
 struct RestActivityAttributes: ActivityAttributes {
@@ -31,9 +31,18 @@ struct RestActivityAttributes: ActivityAttributes {
         var restID: String? = nil
         var restOrder: Int? = nil
         var restSetIndex: Int? = nil
+        /// Set while the brief "Go" presentation shows after a rest ends on time. Optional so state
+        /// saved before this field existed still decodes. `restID` and `nextSet` are retained during
+        /// Go so the delayed dismissal can verify it is still the same Go, and the card can preview
+        /// what's next.
+        var goUntil: Date? = nil
 
         /// True while a rest countdown is live. A paused workout shows its frozen workout clock.
-        var isResting: Bool { restEnd != nil && pausedAt == nil }
+        var isResting: Bool { restEnd != nil && pausedAt == nil && goUntil == nil }
+        /// True during the short "Go" presentation (never while paused).
+        var isGo: Bool { goUntil != nil && pausedAt == nil }
+        /// How long "Go" stays up before the working card returns.
+        static let goDuration: TimeInterval = 3
         var isPaused: Bool { pausedAt != nil }
 
         func elapsedSeconds(startedAt: Date, now: Date = Date()) -> Int {
@@ -52,6 +61,21 @@ struct RestActivityAttributes: ActivityAttributes {
             restTotal = max(1, total)
             self.restExercise = restExercise
             self.nextSet = nextSet
+            goUntil = nil  // a reused state must never keep a stale Go flag
+        }
+
+        /// Replace the countdown with the "Go" presentation. Keeps `restID` / `nextSet` (see `goUntil`).
+        mutating func enterGo(until: Date) {
+            restEnd = nil
+            restTotal = 0
+            restOrder = nil
+            restSetIndex = nil
+            goUntil = until
+        }
+
+        /// Leave "Go" and return to the plain working card.
+        mutating func clearGo() {
+            clearRest()
         }
 
         /// Remove only the countdown overlay. The next working exercise/set installed at rest start
@@ -64,6 +88,7 @@ struct RestActivityAttributes: ActivityAttributes {
             restID = nil
             restOrder = nil
             restSetIndex = nil
+            goUntil = nil
         }
     }
 

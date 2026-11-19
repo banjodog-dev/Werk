@@ -147,6 +147,7 @@ enum RestActivityController {
             NotificationManager.scheduleRestDone(after: max(1, Int(ceil(end.timeIntervalSinceNow))),
                                                  nextExercise: countdown.state.exercise)
         }
+        goTask?.cancel(); goTask = nil
         enqueue {
             guard let activity = current, activity.attributes.workoutID == countdown.workoutID else { return }
             var state = countdown.state
@@ -160,6 +161,9 @@ enum RestActivityController {
         }
         RestCountdownStore.save(countdown)
     }
+
+    /// Pending "Go" dismissal. Cancelled when a new rest installs; it is also guarded by rest ID.
+    private static var goTask: Task<Void, Never>?
 
     static func adjustRest(by seconds: Int, expectedID: String? = nil) {
         guard var countdown = RestCountdownStore.current,
@@ -180,6 +184,46 @@ enum RestActivityController {
             await activity.update(ActivityContent(state: s, staleDate: s.isPaused ? nil : workoutStale(activity)))
         }
         RestCountdownStore.save(nil)
+    }
+
+    /// A rest ended on time: show "Go" on the (still running) workout activity, then return to the
+    /// working card after `goDuration`. The saved countdown clears immediately. Never ends the
+    /// activity; skip and late restores use `clearRest` instead and stay silent.
+    static func announceGo(expectedID: String?, cancelNotification: Bool = true) {
+        guard let expectedID else { clearRest(cancelNotification: cancelNotification); return }
+        if let saved = RestCountdownStore.current, saved.id != expectedID { return }
+        if cancelNotification { NotificationManager.cancel() }
+        goTask?.cancel()
+        enqueue {
+            guard let activity = current, activity.content.state.restID == expectedID else { return }
+            var s = activity.content.state
+            if s.isPaused {
+                s.clearRest()
+                await activity.update(ActivityContent(state: s, staleDate: nil))
+                return
+            }
+            s.enterGo(until: Date().addingTimeInterval(RestActivityAttributes.ContentState.goDuration))
+            await activity.update(ActivityContent(state: s, staleDate: workoutStale(activity)))
+        }
+        RestCountdownStore.save(nil)
+        goTask = Task {
+            try? await Task.sleep(for: .seconds(RestActivityAttributes.ContentState.goDuration))
+            guard !Task.isCancelled else { return }
+            endGo(expectedID: expectedID)
+        }
+    }
+
+    /// Dismiss "Go" — only if the activity is still showing that same Go. A newer rest (different
+    /// ID, no `goUntil`) is never touched.
+    static func endGo(expectedID: String) {
+        enqueue {
+            guard let activity = current,
+                  activity.content.state.goUntil != nil,
+                  activity.content.state.restID == expectedID else { return }
+            var s = activity.content.state
+            s.clearGo()
+            await activity.update(ActivityContent(state: s, staleDate: s.isPaused ? nil : workoutStale(activity)))
+        }
     }
 
     /// End the whole workout activity (completion / cancel / skip / programme delete). Safe no-op when

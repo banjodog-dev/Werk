@@ -141,7 +141,11 @@ final class RestTimer {
         #else
         let inForeground = true
         #endif
-        RestActivityController.clearRest(expectedID: id, cancelNotification: !playAlert || inForeground)
+        if playAlert {
+            RestActivityController.announceGo(expectedID: id, cancelNotification: inForeground)
+        } else {
+            RestActivityController.clearRest(expectedID: id, cancelNotification: true)
+        }
         if playAlert {
             audio.finish()
             #if canImport(UIKit)
