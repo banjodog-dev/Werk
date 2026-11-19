@@ -497,4 +497,41 @@ final class RestCountdownTests: XCTestCase {
         XCTAssertTrue(value.adjust(by: -15, now: now.addingTimeInterval(10)))
         XCTAssertEqual(value.state.restTotal, 135)
     }
+
+    func testScrollRestorePolicyIgnoresInactiveBlipsButRestoresAfterBackground() {
+        typealias P = WorkoutScrollRestorePolicy
+        XCTAssertNil(P.sceneEvent(previous: .inactive, current: .active, sawBackground: false))
+        XCTAssertNil(P.sceneEvent(previous: .active, current: .inactive, sawBackground: true))
+        XCTAssertEqual(P.sceneEvent(previous: .inactive, current: .active, sawBackground: true), .returnedFromBackground)
+        XCTAssertEqual(P.sceneEvent(previous: .background, current: .active, sawBackground: true), .returnedFromBackground)
+    }
+
+    func testScrollRestorePolicyRestEndIsFallingEdgeInForegroundOnly() {
+        typealias P = WorkoutScrollRestorePolicy
+        XCTAssertEqual(P.restEvent(wasActive: true, isActive: false, scene: .active), .restEnded)
+        XCTAssertNil(P.restEvent(wasActive: true, isActive: false, scene: .background))
+        XCTAssertNil(P.restEvent(wasActive: false, isActive: true, scene: .active))
+        XCTAssertNil(P.restEvent(wasActive: true, isActive: true, scene: .active))
+    }
+
+    func testScrollRestorePolicyDefersWhileUserIsScrolling() {
+        typealias P = WorkoutScrollRestorePolicy
+        XCTAssertEqual(P.decision(for: .idle), .restore)
+        for busy in [P.ScrollState.interacting, .decelerating, .animating] {
+            XCTAssertEqual(P.decision(for: busy), .deferUntilIdle)
+        }
+        XCTAssertTrue(P.shouldRunDeferred(.appeared, restActive: true))
+        XCTAssertTrue(P.shouldRunDeferred(.returnedFromBackground, restActive: true))
+        XCTAssertTrue(P.shouldRunDeferred(.restEnded, restActive: false))
+        XCTAssertFalse(P.shouldRunDeferred(.restEnded, restActive: true))
+    }
+
+    func testScrollRestorePinIsReleasedOnceWhenIdleAndNeverBefore() {
+        typealias P = WorkoutScrollRestorePolicy
+        XCTAssertFalse(P.shouldReleasePin(awaitingRelease: true, scroll: .animating))
+        XCTAssertFalse(P.shouldReleasePin(awaitingRelease: true, scroll: .interacting))
+        XCTAssertTrue(P.shouldReleasePin(awaitingRelease: true, scroll: .idle))
+        // Once released the flag is cleared, so later idle transitions never re-pin.
+        XCTAssertFalse(P.shouldReleasePin(awaitingRelease: false, scroll: .idle))
+    }
 }
