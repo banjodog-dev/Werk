@@ -418,4 +418,83 @@ final class RestCountdownTests: XCTestCase {
         timer.start(seconds: 120, exerciseName: "Squat"); timer.skip()
         XCTAssertEqual(alerts, 1)
     }
+
+    func testGoStateInteractsWithRestingAndRoundTrips() throws {
+        let now = Date()
+        var state = snapshot(now: now).state
+        XCTAssertTrue(state.isResting); XCTAssertFalse(state.isGo)
+        let restID = state.restID
+        state.enterGo(until: now.addingTimeInterval(RestActivityAttributes.ContentState.goDuration))
+        XCTAssertTrue(state.isGo); XCTAssertFalse(state.isResting)
+        XCTAssertNil(state.restEnd); XCTAssertEqual(state.restID, restID)
+        XCTAssertEqual(state.nextSet, "Lat Pulldown · 42.5 kg × 10")
+        XCTAssertEqual(try JSONDecoder().decode(RestActivityAttributes.ContentState.self,
+                                                from: JSONEncoder().encode(state)), state)
+        state.pausedAt = now
+        XCTAssertFalse(state.isGo, "A paused workout shows the paused card, not Go")
+        state.pausedAt = nil
+        state.clearGo()
+        XCTAssertFalse(state.isGo); XCTAssertFalse(state.isResting)
+        XCTAssertNil(state.goUntil); XCTAssertNil(state.restID); XCTAssertNil(state.nextSet)
+        XCTAssertEqual(state.exercise, "Lat Pulldown"); XCTAssertEqual(state.setLabel, "Set 2 of 2")
+        var rest = snapshot(now: now).state
+        rest.enterGo(until: now); rest.clearRest()
+        XCTAssertNil(rest.goUntil, "clearRest also leaves Go")
+        var reused = snapshot(now: now).state
+        reused.enterGo(until: now)
+        reused.beginRest(end: now.addingTimeInterval(60), total: 60, restExercise: "Squat",
+                         nextSet: nil, workingExercise: "Squat", workingSetLabel: nil)
+        XCTAssertTrue(reused.isResting); XCTAssertFalse(reused.isGo, "beginRest after enterGo clears Go")
+    }
+
+    func testOldStateWithoutGoFieldDecodesAsNotGo() throws {
+        let old = Data(#"{"exercise":"Row","restTotal":0,"restID":"abc"}"#.utf8)
+        let state = try JSONDecoder().decode(RestActivityAttributes.ContentState.self, from: old)
+        XCTAssertNil(state.goUntil); XCTAssertFalse(state.isGo)
+    }
+
+    func testTimelyExpiryStopsTimerAndClearsStoreImmediatelyAndSkipNeverEntersGo() throws {
+        let previous = RestCountdownStore.current
+        var alerts = 0
+        let timer = RestTimer(audio: .init(begin: {}, finish: { alerts += 1 }, cancel: {}))
+        defer { timer.skip(); RestCountdownStore.save(previous) }
+        timer.bind(to: "go-test")
+        timer.start(seconds: 120, exerciseName: "Pulldown")
+        let end = try XCTUnwrap(RestCountdownStore.current?.state.restEnd)
+        timer.tick(now: end.addingTimeInterval(0.5))
+        XCTAssertEqual(alerts, 1)
+        XCTAssertFalse(timer.isActive); XCTAssertNil(RestCountdownStore.current)
+        timer.start(seconds: 120, exerciseName: "Row")
+        timer.skip()
+        XCTAssertEqual(alerts, 1, "Skip is silent")
+        XCTAssertFalse(timer.isActive); XCTAssertNil(RestCountdownStore.current)
+        var skipped = snapshot().state
+        skipped.clearRest()
+        XCTAssertFalse(skipped.isGo, "clearRest (skip / late wake) never produces Go")
+    }
+
+    func testPendingGoDismissalCannotClearOrAdjustANewRest() throws {
+        let previous = RestCountdownStore.current
+        let timer = RestTimer(audio: .init(begin: {}, finish: {}, cancel: {}))
+        defer { timer.skip(); RestCountdownStore.save(previous) }
+        timer.bind(to: "go-guard")
+        timer.start(seconds: 120, exerciseName: "Pulldown")
+        let oldID = try XCTUnwrap(RestCountdownStore.current?.id)
+        timer.start(seconds: 90, exerciseName: "Squat")   // replaces the first rest (and any Go)
+        let newer = try XCTUnwrap(RestCountdownStore.current)
+        XCTAssertNotEqual(newer.id, oldID)
+        RestActivityController.endGo(expectedID: oldID)
+        RestActivityController.announceGo(expectedID: oldID)   // stale Go for a superseded rest
+        XCTAssertEqual(RestCountdownStore.current, newer)
+        RestActivityController.adjustRest(by: 30, expectedID: oldID)   // stale island tap
+        XCTAssertEqual(RestCountdownStore.current, newer)
+    }
+
+    func testAdjustByThirtyExtendsRest() throws {
+        let now = Date(); var value = snapshot(now: now)
+        XCTAssertTrue(value.adjust(by: 30, now: now.addingTimeInterval(10)))
+        XCTAssertEqual(value.state.restTotal, 150)
+        XCTAssertTrue(value.adjust(by: -15, now: now.addingTimeInterval(10)))
+        XCTAssertEqual(value.state.restTotal, 135)
+    }
 }
