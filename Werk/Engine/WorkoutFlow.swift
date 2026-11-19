@@ -1,5 +1,48 @@
 import Foundation
 
+/// When the in-progress workout list may snap back to the last-interacted exercise. Restores are
+/// discrete events only (mount, real return from background, end of rest) and never run while the
+/// user is dragging or the list is still moving; those wait until the list is idle.
+enum WorkoutScrollRestorePolicy {
+    enum Event: Equatable {
+        case appeared              // first mount of the list (cold start, relaunch, pane re-mount)
+        case returnedFromBackground
+        case restEnded
+    }
+
+    /// Local mirror of SwiftUI's `ScenePhase`, so this engine file stays Foundation-only.
+    enum Scene: Equatable { case active, inactive, background }
+
+    enum ScrollState: Equatable { case idle, interacting, decelerating, animating }
+    enum Decision: Equatable { case restore, skip, deferUntilIdle }
+
+    /// `.inactive` -> `.active` blips (Control Center, notifications, Dynamic Island) are not events;
+    /// only an `.active` entry after the scene really reached `.background` is.
+    static func sceneEvent(previous: Scene, current: Scene, sawBackground: Bool) -> Event? {
+        current == .active && previous != .active && sawBackground ? .returnedFromBackground : nil
+    }
+
+    /// A rest ending only counts on its falling edge while the app is in the foreground.
+    static func restEvent(wasActive: Bool, isActive: Bool, scene: Scene) -> Event? {
+        wasActive && !isActive && scene == .active ? .restEnded : nil
+    }
+
+    static func decision(for scroll: ScrollState) -> Decision {
+        scroll == .idle ? .restore : .deferUntilIdle
+    }
+
+    /// A restore leaves a `.top` request pinned in `ScrollPosition`. Release it exactly once, after the
+    /// programmatic scroll has settled (idle); never before then, and never re-pin afterwards.
+    static func shouldReleasePin(awaitingRelease: Bool, scroll: ScrollState) -> Bool {
+        awaitingRelease && scroll == .idle
+    }
+
+    /// A deferred rest-end is stale once another rest has started; that rest owns the user's place.
+    static func shouldRunDeferred(_ event: Event, restActive: Bool) -> Bool {
+        event != .restEnded || !restActive
+    }
+}
+
 /// One next-set decision for the workout screen, rest notification and every Live Activity surface.
 @MainActor
 enum WorkoutFlow {

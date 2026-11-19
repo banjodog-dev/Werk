@@ -474,6 +474,20 @@ private struct SessionScroll: View {
     @State private var containerWidth: CGFloat = 0
     @State private var containerHeight: CGFloat = 0
     @State private var workoutPosition = ScrollPosition(idType: Int.self)
+    @State private var workoutScrollState = WorkoutScrollRestorePolicy.ScrollState.idle
+    @State private var pendingRestore: WorkoutScrollRestorePolicy.Event?
+    @State private var sawBackground = false
+    /// Set by a restore's `scrollTo(.top)`; cleared when that pin is released (see `releaseRestorePin`).
+    @State private var restorePinned = false
+    @State private var restoreTarget: Int?
+
+    private func policyScene(_ phase: ScenePhase) -> WorkoutScrollRestorePolicy.Scene {
+        switch phase {
+        case .active: .active
+        case .background: .background
+        default: .inactive
+        }
+    }
     @Environment(\.werkOuterRestRail) private var outerRestRail
     @Environment(\.accessibilityReduceMotion) private var reduceRestMotion
     @State private var restPresented = false
@@ -535,14 +549,53 @@ private struct SessionScroll: View {
         try? context.save()   // save before locking; autosave may not run before suspension
     }
 
+    /// Entry point for every restore event. Mid-gesture (drag, deceleration, animation) the event is
+    /// parked and replayed once the list goes idle, so we never fight the user's finger.
+    private func requestRestore(_ event: WorkoutScrollRestorePolicy.Event) {
+        switch WorkoutScrollRestorePolicy.decision(for: workoutScrollState) {
+        case .restore: pendingRestore = nil; restoreWorkoutPosition()
+        case .skip: break
+        case .deferUntilIdle: pendingRestore = event
+        }
+    }
+
     private func restoreWorkoutPosition() {
         let visibleOrders = orders.filter { prescriptionsByOrder[$0] != nil }
         guard let target = WorkoutFlow.scrollExerciseOrder(in: session, availableOrders: visibleOrders) else { return }
-        // ScrollPosition retains this request through layout, including newly mounted split panes.
+        // One-shot and instant. Callers are discrete events only (see WorkoutScrollRestorePolicy):
+        // ScrollPosition can keep a requested id pinned through later layout passes, so re-issuing it
+        // on timer ticks or inset changes would drag the list back while the user scrolls. A split
+        // pane that mounts later runs its own onAppear restore.
         // Bind it only to the workout ScrollView so the companion keeps its independent offset.
         var transaction = Transaction()
         transaction.disablesAnimations = true
         withTransaction(transaction) { workoutPosition.scrollTo(id: target, anchor: .top) }
+        restorePinned = true
+        restoreTarget = target
+        // A non-animated scrollTo often fires no phase change, so when already idle release on the next
+        // run loop (letting scrollTo land first). Non-idle states release via onScrollPhaseChange.
+        if workoutScrollState == .idle {
+            Task { @MainActor in
+                if restoreTarget == target,
+                   WorkoutScrollRestorePolicy.shouldReleasePin(awaitingRelease: restorePinned, scroll: workoutScrollState) {
+                    releaseRestorePin()
+                }
+            }
+        }
+    }
+
+    /// The `.top` request from `scrollTo` can stay pinned through later layout passes (rest-ring and
+    /// inset size changes, async history badges), re-snapping the card while the user scrolls. Once the
+    /// scroll is idle, swap it for an id-only position with no `.top` anchor: a no-op while the card
+    /// already sits at the top, so the list doesn't jump. An empty `ScrollPosition()` might reset to the
+    /// top, so it is deliberately not used. If the user already scrolled, SwiftUI has replaced the
+    /// request with tracked state, and we only clear the flag.
+    private func releaseRestorePin() {
+        defer { restorePinned = false; restoreTarget = nil }
+        guard !workoutPosition.isPositionedByUser,
+              let target = restoreTarget,
+              workoutPosition.viewID(type: Int.self) == target else { return }
+        workoutPosition = ScrollPosition(id: target, anchor: nil)
     }
 
     /// Ensure the workout Live Activity exists — idempotent, so it doubles as the reconcile that
@@ -829,9 +882,31 @@ private struct SessionScroll: View {
             .werkReadableWidth()
         }
         .scrollPosition($workoutPosition)
-        .onAppear { restoreWorkoutPosition() }
+        .onScrollPhaseChange { _, phase in
+            let state: WorkoutScrollRestorePolicy.ScrollState
+            switch phase {
+            case .idle: state = .idle
+            case .tracking, .interacting: state = .interacting
+            case .decelerating: state = .decelerating
+            case .animating: state = .animating
+            @unknown default: state = .interacting
+            }
+            workoutScrollState = state
+            if WorkoutScrollRestorePolicy.shouldReleasePin(awaitingRelease: restorePinned, scroll: state) {
+                releaseRestorePin()
+            }
+            if state == .idle, let event = pendingRestore {
+                pendingRestore = nil
+                if WorkoutScrollRestorePolicy.shouldRunDeferred(event, restActive: timer.isActive) {
+                    restoreWorkoutPosition()
+                }
+            }
+        }
+        .onAppear { requestRestore(.appeared) }
         .onChange(of: timer.isActive) { wasActive, active in
-            if wasActive && !active && scenePhase == .active { restoreWorkoutPosition() }
+            if let event = WorkoutScrollRestorePolicy.restEvent(wasActive: wasActive, isActive: active, scene: policyScene(scenePhase)) {
+                requestRestore(event)
+            }
         }
         .scrollDismissesKeyboard(.immediately)   // swipe/scroll anywhere to dismiss the number pad
         .confirmationDialog(unfinishedWorkingSets > 0 ? "Finish with unfinished sets?" : "Complete this workout?",
@@ -867,10 +942,15 @@ private struct SessionScroll: View {
         #endif
         // Re-sync the timer when returning to the app — the user may have hit ±15s/Skip on the lock
         // screen — and reconcile the workout Live Activity (recreate it if a force-quit orphan was swept).
-        .onChange(of: scenePhase) { _, phase in
+        .onChange(of: scenePhase) { previous, phase in
+            if phase == .background { sawBackground = true }
             if phase == .active {
                 syncWorkoutActivity(); updateWorkoutActivity()
-                restoreWorkoutPosition()
+                if let event = WorkoutScrollRestorePolicy.sceneEvent(previous: policyScene(previous), current: policyScene(phase),
+                                                                     sawBackground: sawBackground) {
+                    sawBackground = false
+                    requestRestore(event)
+                }
             } else {
                 try? context.save()
             }
