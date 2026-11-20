@@ -41,6 +41,21 @@ enum WerkLayout {
         w >= twoColumnMinWidth ? 2 : 1
     }
 
+    enum SessionArrangement: Equatable {
+        case singleColumn
+        case splitHorizontal   // iOS 27.1+ ArrangementView, landscape (width > height)
+        case splitStack        // HStack of two panes
+    }
+
+    /// Never enter a two-pane path until the container has a real, finite size: the first layout
+    /// pass reports 0x0, and proposing a zero width to the panes (or ArrangementView) is unsafe.
+    nonisolated static func sessionArrangement(width: CGFloat, height: CGFloat,
+                                               supportsArrangementView: Bool) -> SessionArrangement {
+        guard width.isFinite, height.isFinite, width > 0, height > 0,
+              columnCount(forContainerWidth: width) == 2 else { return .singleColumn }
+        return supportsArrangementView && width > height ? .splitHorizontal : .splitStack
+    }
+
     nonisolated static func horizontalPadding(forContainerWidth w: CGFloat) -> CGFloat {
         w >= 600 ? 28 : 20
     }

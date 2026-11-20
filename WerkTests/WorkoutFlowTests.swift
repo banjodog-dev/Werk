@@ -498,20 +498,19 @@ final class RestCountdownTests: XCTestCase {
         XCTAssertEqual(value.state.restTotal, 135)
     }
 
-    func testScrollRestorePolicyIgnoresInactiveBlipsButRestoresAfterBackground() {
+    func testScrollRestoreHappensOnceOnRelaunchOnly() {
         typealias P = WorkoutScrollRestorePolicy
-        XCTAssertNil(P.sceneEvent(previous: .inactive, current: .active, sawBackground: false))
-        XCTAssertNil(P.sceneEvent(previous: .active, current: .inactive, sawBackground: true))
-        XCTAssertEqual(P.sceneEvent(previous: .inactive, current: .active, sawBackground: true), .returnedFromBackground)
-        XCTAssertEqual(P.sceneEvent(previous: .background, current: .active, sawBackground: true), .returnedFromBackground)
+        XCTAssertTrue(P.shouldRestore(.appeared, alreadyRestored: false))
+        // A remount (rotation, 1↔2 columns, ArrangementView vs HStack) fires .appeared again: skipped.
+        XCTAssertFalse(P.shouldRestore(.appeared, alreadyRestored: true))
     }
 
-    func testScrollRestorePolicyRestEndIsFallingEdgeInForegroundOnly() {
+    func testScrollRestoreSkipsRestEndAndBackgroundReturn() {
         typealias P = WorkoutScrollRestorePolicy
-        XCTAssertEqual(P.restEvent(wasActive: true, isActive: false, scene: .active), .restEnded)
-        XCTAssertNil(P.restEvent(wasActive: true, isActive: false, scene: .background))
-        XCTAssertNil(P.restEvent(wasActive: false, isActive: true, scene: .active))
-        XCTAssertNil(P.restEvent(wasActive: true, isActive: true, scene: .active))
+        for done in [false, true] {
+            XCTAssertFalse(P.shouldRestore(.restEnded, alreadyRestored: done))
+            XCTAssertFalse(P.shouldRestore(.returnedFromBackground, alreadyRestored: done))
+        }
     }
 
     func testScrollRestorePolicyDefersWhileUserIsScrolling() {
@@ -520,10 +519,6 @@ final class RestCountdownTests: XCTestCase {
         for busy in [P.ScrollState.interacting, .decelerating, .animating] {
             XCTAssertEqual(P.decision(for: busy), .deferUntilIdle)
         }
-        XCTAssertTrue(P.shouldRunDeferred(.appeared, restActive: true))
-        XCTAssertTrue(P.shouldRunDeferred(.returnedFromBackground, restActive: true))
-        XCTAssertTrue(P.shouldRunDeferred(.restEnded, restActive: false))
-        XCTAssertFalse(P.shouldRunDeferred(.restEnded, restActive: true))
     }
 
     func testScrollRestorePinIsReleasedOnceWhenIdleAndNeverBefore() {
