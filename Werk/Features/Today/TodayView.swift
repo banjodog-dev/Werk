@@ -418,6 +418,42 @@ private struct RestGenieModifier: ViewModifier, Animatable {
     }
 }
 
+/// The rest-rail toolbar button. This is the only place (besides RestRailRing / RestTimerBar) that
+/// reads per-tick timer state for the rail, so ticks re-render just this view, never the list.
+private struct RestRailButton: View {
+    let timer: RestTimer
+    @Binding var presented: Bool
+    @Binding var contentsVisible: Bool
+    @Binding var pillFrame: CGRect
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        Button {
+            if presented {
+                withAnimation(reduceMotion ? .easeInOut(duration: 0.2) : .easeOut(duration: 0.1)) {
+                    contentsVisible = false
+                }
+                withAnimation(reduceMotion ? .easeInOut(duration: 0.2) : .smooth(duration: 0.32)) { presented = false }
+            } else {
+                withAnimation(reduceMotion ? .easeInOut(duration: 0.2) : .spring(response: 0.38, dampingFraction: 0.86)) { presented = true }
+                withAnimation(reduceMotion ? .easeInOut(duration: 0.2) : .easeOut(duration: 0.14).delay(0.06)) {
+                    contentsVisible = true
+                }
+            }
+        } label: {
+            RestRailRing(timer: timer, expanded: presented)
+        }
+        .buttonStyle(.plain)
+        .contentShape(Circle())
+        // Keep the native item mounted so its global destination never moves.
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: {
+            pillFrame = $0
+        }
+        .accessibilityLabel("Rest remaining, \(timer.label)")
+        .accessibilityHint(presented ? "Minimise rest timer" : "Show rest timer controls")
+    }
+}
+
 private struct RestRailRing: View {
     // 44pt matches the system rail glass.
     private static let diameter: CGFloat = 44
@@ -457,6 +493,11 @@ private struct RestRailRing: View {
     }
 }
 
+/// Workouts whose one-time relaunch scroll restore has already been requested this launch.
+@MainActor private enum RestoredWorkouts {
+    static var ids = Set<String>()
+}
+
 private struct SessionScroll: View {
     @Bindable var session: WorkoutSession
     let programme: Programme
@@ -476,18 +517,10 @@ private struct SessionScroll: View {
     @State private var workoutPosition = ScrollPosition(idType: Int.self)
     @State private var workoutScrollState = WorkoutScrollRestorePolicy.ScrollState.idle
     @State private var pendingRestore: WorkoutScrollRestorePolicy.Event?
-    @State private var sawBackground = false
     /// Set by a restore's `scrollTo(.top)`; cleared when that pin is released (see `releaseRestorePin`).
     @State private var restorePinned = false
     @State private var restoreTarget: Int?
 
-    private func policyScene(_ phase: ScenePhase) -> WorkoutScrollRestorePolicy.Scene {
-        switch phase {
-        case .active: .active
-        case .background: .background
-        default: .inactive
-        }
-    }
     @Environment(\.werkOuterRestRail) private var outerRestRail
     @Environment(\.accessibilityReduceMotion) private var reduceRestMotion
     @State private var restPresented = false
@@ -552,6 +585,11 @@ private struct SessionScroll: View {
     /// Entry point for every restore event. Mid-gesture (drag, deceleration, animation) the event is
     /// parked and replayed once the list goes idle, so we never fight the user's finger.
     private func requestRestore(_ event: WorkoutScrollRestorePolicy.Event) {
+        // Once per process per workout (= relaunch). Remounts of the list never restore again; the
+        // record outlives this view because rotation / 1↔2 columns can rebuild it.
+        guard let id = workoutID else { return }
+        guard WorkoutScrollRestorePolicy.shouldRestore(event, alreadyRestored: RestoredWorkouts.ids.contains(id)) else { return }
+        RestoredWorkouts.ids.insert(id)
         switch WorkoutScrollRestorePolicy.decision(for: workoutScrollState) {
         case .restore: pendingRestore = nil; restoreWorkoutPosition()
         case .skip: break
@@ -670,9 +708,11 @@ private struct SessionScroll: View {
 
     var body: some View {
         Group {
-            if WerkLayout.columnCount(forContainerWidth: containerWidth) == 2 {
+            let arrangement = WerkLayout.sessionArrangement(
+                width: containerWidth, height: containerHeight, supportsArrangementView: supportsArrangementView)
+            if arrangement != .singleColumn {
                 Group {
-                    if #available(iOS 27.1, *), containerWidth > containerHeight {
+                    if #available(iOS 27.1, *), arrangement == .splitHorizontal {
                         ArrangementView {
                             primaryPane(barInCompanion: true)
                                 .splitArrangementLayoutRatio(0.5)
@@ -707,29 +747,9 @@ private struct SessionScroll: View {
             if #available(iOS 27.1, *), outerRestRail, timer.isActive,
                !session.isPaused {
                 ToolbarItem(placement: .bottomBar) {
-                    Button {
-                        if restPresented {
-                            withAnimation(reduceRestMotion ? .easeInOut(duration: 0.2) : .easeOut(duration: 0.1)) {
-                                restContentsVisible = false
-                            }
-                            withAnimation(reduceRestMotion ? .easeInOut(duration: 0.2) : .smooth(duration: 0.32)) { restPresented = false }
-                        } else {
-                            withAnimation(reduceRestMotion ? .easeInOut(duration: 0.2) : .spring(response: 0.38, dampingFraction: 0.86)) { restPresented = true }
-                            withAnimation(reduceRestMotion ? .easeInOut(duration: 0.2) : .easeOut(duration: 0.14).delay(0.06)) {
-                                restContentsVisible = true
-                            }
-                        }
-                    } label: {
-                        RestRailRing(timer: timer, expanded: restPresented)
-                    }
-                    .buttonStyle(.plain)
-                    .contentShape(Circle())
-                    // Keep the native item mounted so its global destination never moves.
-                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: {
-                        restPillFrame = $0
-                    }
-                    .accessibilityLabel("Rest remaining, \(timer.label)")
-                    .accessibilityHint(restPresented ? "Minimise rest timer" : "Show rest timer controls")
+                    // Its own view: the per-second label/ring reads must not invalidate SessionScroll.
+                    RestRailButton(timer: timer, presented: $restPresented,
+                                   contentsVisible: $restContentsVisible, pillFrame: $restPillFrame)
                 }
                 .sharedBackgroundVisibility(.hidden)
                 .axisBehavior(.verticalPreferred)
@@ -739,9 +759,16 @@ private struct SessionScroll: View {
         .onChange(of: timer.restID) { _, _ in resetRestExpansion() }
         .onChange(of: outerRestRail) { _, _ in resetRestExpansion() }
         .onGeometryChange(for: CGSize.self) { $0.size } action: {
+            // Ignore the unmeasured/invalid passes and no-op repeats so the 1↔2 column flip can't flap.
+            guard $0.width.isFinite, $0.height.isFinite, $0.width > 0, $0.height > 0,
+                  $0.width != containerWidth || $0.height != containerHeight else { return }
             containerWidth = $0.width
             containerHeight = $0.height
         }
+    }
+
+    private var supportsArrangementView: Bool {
+        if #available(iOS 27.1, *) { true } else { false }
     }
 
     private var restCardTransition: AnyTransition {
@@ -895,19 +922,12 @@ private struct SessionScroll: View {
             if WorkoutScrollRestorePolicy.shouldReleasePin(awaitingRelease: restorePinned, scroll: state) {
                 releaseRestorePin()
             }
-            if state == .idle, let event = pendingRestore {
+            if state == .idle, pendingRestore != nil {
                 pendingRestore = nil
-                if WorkoutScrollRestorePolicy.shouldRunDeferred(event, restActive: timer.isActive) {
-                    restoreWorkoutPosition()
-                }
+                restoreWorkoutPosition()
             }
         }
         .onAppear { requestRestore(.appeared) }
-        .onChange(of: timer.isActive) { wasActive, active in
-            if let event = WorkoutScrollRestorePolicy.restEvent(wasActive: wasActive, isActive: active, scene: policyScene(scenePhase)) {
-                requestRestore(event)
-            }
-        }
         .scrollDismissesKeyboard(.immediately)   // swipe/scroll anywhere to dismiss the number pad
         .confirmationDialog(unfinishedWorkingSets > 0 ? "Finish with unfinished sets?" : "Complete this workout?",
                             isPresented: $showCompleteConfirm, titleVisibility: .visible) {
@@ -942,15 +962,9 @@ private struct SessionScroll: View {
         #endif
         // Re-sync the timer when returning to the app — the user may have hit ±15s/Skip on the lock
         // screen — and reconcile the workout Live Activity (recreate it if a force-quit orphan was swept).
-        .onChange(of: scenePhase) { previous, phase in
-            if phase == .background { sawBackground = true }
+        .onChange(of: scenePhase) { _, phase in
             if phase == .active {
                 syncWorkoutActivity(); updateWorkoutActivity()
-                if let event = WorkoutScrollRestorePolicy.sceneEvent(previous: policyScene(previous), current: policyScene(phase),
-                                                                     sawBackground: sawBackground) {
-                    sawBackground = false
-                    requestRestore(event)
-                }
             } else {
                 try? context.save()
             }
@@ -1255,6 +1269,25 @@ private struct SessionScroll: View {
     }
 }
 
+/// The once-a-second elapsed clock. Only this leaf re-renders on each tick. Monospaced digits with
+/// no numericText transition keep its size constant between ticks (it only grows when a digit is
+/// added, e.g. 9:59 → 10:00), and it's fixed-size so it never asks its row to reflow.
+private struct ElapsedTimeText: View {
+    let session: WorkoutSession
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { context in
+            Text(Format.duration(session.elapsedSeconds(at: context.date)))
+                .font(.title3.monospacedDigit().weight(.semibold))
+                .foregroundStyle(Theme.text)
+                .lineLimit(1)
+                .fixedSize()
+                .transaction { $0.animation = nil }
+        }
+        .fixedSize()
+    }
+}
+
 /// Start, pause and resume the workout, keeping the active elapsed time visible throughout.
 private struct WorkoutTimerRow: View {
     @Bindable var session: WorkoutSession
@@ -1265,16 +1298,12 @@ private struct WorkoutTimerRow: View {
     var body: some View {
         if session.startedAt != nil {
             VStack(alignment: .leading, spacing: 12) {
-                TimelineView(.periodic(from: .now, by: 1)) { context in
-                    HStack {
-                        Label(session.isPaused ? "Workout paused" : "Workout time",
-                              systemImage: session.isPaused ? "pause.circle" : "stopwatch")
-                            .font(.subheadline).foregroundStyle(Theme.secondaryText)
-                        Spacer()
-                        Text(Format.duration(session.elapsedSeconds(at: context.date)))
-                            .font(.title3.monospacedDigit().weight(.semibold))
-                            .foregroundStyle(Theme.text).contentTransition(.numericText())
-                    }
+                HStack {
+                    Label(session.isPaused ? "Workout paused" : "Workout time",
+                          systemImage: session.isPaused ? "pause.circle" : "stopwatch")
+                        .font(.subheadline).foregroundStyle(Theme.secondaryText)
+                    Spacer()
+                    ElapsedTimeText(session: session)
                 }
                 Button(action: session.isPaused ? onResume : onPause) {
                     Label(session.isPaused ? "Resume workout" : "Pause workout",

@@ -94,6 +94,32 @@ final class AdaptiveLayoutTests: XCTestCase {
         XCTAssertEqual(WerkLayout.masonryHeight(heights: heights, fullWidth: flags, columns: 2, spacing: 10), 200)
     }
 
+    func testSessionArrangementWaitsForAValidSize() {
+        typealias L = WerkLayout
+        for modern in [true, false] {
+            XCTAssertEqual(L.sessionArrangement(width: 0, height: 0, supportsArrangementView: modern), .singleColumn)
+            XCTAssertEqual(L.sessionArrangement(width: 951, height: 0, supportsArrangementView: modern), .singleColumn)
+            XCTAssertEqual(L.sessionArrangement(width: 0, height: 669, supportsArrangementView: modern), .singleColumn)
+            XCTAssertEqual(L.sessionArrangement(width: .nan, height: 669, supportsArrangementView: modern), .singleColumn)
+            XCTAssertEqual(L.sessionArrangement(width: .infinity, height: 669, supportsArrangementView: modern), .singleColumn)
+        }
+    }
+
+    func testSessionArrangementForDuoDisplays() {
+        typealias L = WerkLayout
+        // Cover display 466x678 and inner portrait 669x951 are both under 760: one column.
+        XCTAssertEqual(L.sessionArrangement(width: 466, height: 678, supportsArrangementView: true), .singleColumn)
+        XCTAssertEqual(L.sessionArrangement(width: 669, height: 951, supportsArrangementView: true), .singleColumn)
+        // Inner landscape 951x669.
+        XCTAssertEqual(L.sessionArrangement(width: 951, height: 669, supportsArrangementView: true), .splitHorizontal)
+        XCTAssertEqual(L.sessionArrangement(width: 951, height: 669, supportsArrangementView: false), .splitStack)
+    }
+
+    func testSessionArrangementWidePortraitUsesStack() {
+        XCTAssertEqual(WerkLayout.sessionArrangement(width: 820, height: 1180, supportsArrangementView: true), .splitStack)
+        XCTAssertEqual(WerkLayout.sessionArrangement(width: 760, height: 760, supportsArrangementView: true), .splitStack)
+    }
+
     func testEmptyLayoutHasNoTrailingSpacing() {
         XCTAssertTrue(WerkLayout.masonryPlacement(heights: [], fullWidth: [], columns: 2, spacing: 22).isEmpty)
         XCTAssertEqual(WerkLayout.masonryHeight(heights: [], fullWidth: [], columns: 2, spacing: 22), 0)

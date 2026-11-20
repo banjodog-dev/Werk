@@ -83,39 +83,9 @@ struct ExerciseCompanionPanel: View {
         failed = false
         guard !key.isEmpty else { return }
         do {
-            var unitByProgramme: [String: Units] = [:]
-            for programme in try context.fetch(FetchDescriptor<Programme>()) {
-                unitByProgramme[programme.uuid] = programme.units
-            }
-            var descriptor = FetchDescriptor<SetLog>(
-                predicate: #Predicate {
-                    $0.exerciseID == key && $0.completed && !$0.isWarmup && $0.session?.isComplete == true
-                },
-                sortBy: [SortDescriptor(\SetLog.session?.date, order: .reverse),
-                         SortDescriptor(\SetLog.setIndex)])
-            descriptor.fetchLimit = 60
-            var entries: [ExerciseCompanionHistory.Entry] = []
-            // Bounded pages keep model fetches scoped to this lift. Older pages are needed
-            // for an actual all-time best, rather than a best within the latest 60 sets.
-            while !Task.isCancelled {
-                let logs = try context.fetch(descriptor)
-                for log in logs {
-                    guard let session = log.session,
-                          session.persistentModelID != currentSession.persistentModelID else { continue }
-                    let conversion = UnitConvert(stored: unitByProgramme[session.programmeID] ?? units,
-                                                 display: units)
-                    entries.append(.init(
-                        id: String(describing: log.persistentModelID),
-                        sessionID: String(describing: session.persistentModelID), date: session.date,
-                        setIndex: log.setIndex, load: conversion.toDisplay(log.actualLoad),
-                        effectiveLoad: conversion.toDisplay(log.effectiveLoad), reps: log.actualReps,
-                        rir: log.rir, isWarmup: log.isWarmup, completed: log.completed,
-                        sessionComplete: session.isComplete, isDuration: log.metric == .duration))
-                }
-                if logs.count < 60 { break }
-                descriptor.fetchOffset = (descriptor.fetchOffset ?? 0) + logs.count
-                await Task.yield()
-            }
+            let entries = try await ExerciseCompanionStore.loadEntries(
+                context: context, exerciseID: key, excluding: currentSession.persistentModelID,
+                fallbackUnits: units, displayUnits: units)
             guard !Task.isCancelled else { return }
             history = ExerciseCompanionHistory.summarize(
                 entries, excluding: String(describing: currentSession.persistentModelID))
