@@ -379,7 +379,7 @@ enum WorkoutService {
         let groups = Dictionary(grouping: all, by: \.uuid)
         var changed = false
         for (_, dups) in groups where dups.count > 1 {
-            let keep = dups.max { trainedRank($0) < trainedRank($1) } ?? dups[0]
+            let keep = dups.max { survivorRank($0) < survivorRank($1) } ?? dups[0]
             for p in dups where p !== keep { context.delete(p); changed = true }
         }
         if changed { try? context.save() }
@@ -388,6 +388,13 @@ enum WorkoutService {
 
     /// How "trained" a programme copy is, for picking the survivor among duplicates: the count of
     /// prescriptions past their cold-start estimate (calibrated after real work), then cumulative load.
+    /// Template revision wins first: a future-weeks swap may land on an uncalibrated lift, which must
+    /// not lose to a stale copy that still holds the old, trained one.
+    private static func survivorRank(_ p: Programme) -> (Int, Int, Double) {
+        let (trained, load) = trainedRank(p)
+        return (p.templateRevision, trained, load)
+    }
+
     private static func trainedRank(_ p: Programme) -> (Int, Double) {
         var trained = 0
         var load = 0.0
@@ -2010,6 +2017,7 @@ enum WorkoutService {
         let resumedRepTarget = resume?.repTarget ?? bp.repMin
         switch scope {
         case .futureWeeks:
+            programme.templateRevision += 1
             p.exerciseID = bp.exerciseID
             p.exerciseName = bp.exerciseName
             p.primaryMuscleRaw = bp.primaryMuscle.rawValue
@@ -2039,13 +2047,16 @@ enum WorkoutService {
             if let session {
                 syncWeekRIR(p, at: programme.position(week: session.week))
             }
-            // Rebuild the swapped slot in EVERY already-materialised session for this day (including the
-            // from the swap's week onward (the current one plus any future session opened before the
-            // swap) — otherwise a pre-built session keeps the old movement's rows and the old exercise
-            // resurfaces when it is next trained. When there is no session (swapped from an editor),
-            // fromWeek 1 covers them all; the next build() also picks up the new prescription.
+            // Rebuild the swapped slot in EVERY already-materialised open session for this day, from
+            // week 1 up (not just the swap's week onward): an earlier open slot, e.g. a skipped week
+            // that nextUp can still offer, would otherwise resurface the old lift. The per-slot guard
+            // in propagate keeps completed work. Today renders session ROWS, so a pre-built session
+            // left on the old movement looks exactly like the swap not sticking. The day index comes
+            // from the session first: `p.day` can be nil/detached, which silently skipped this before.
+            let dayIndex = session?.dayIndex ?? p.day?.dayIndex
+                ?? programme.allDays.first { $0.prescriptions?.contains { $0 === p } == true }?.dayIndex ?? -1
             propagateSwapToFutureSessions(order: p.order, spec: spec(from: p),
-                                          fromWeek: session?.week ?? 1, dayIndex: p.day?.dayIndex ?? -1,
+                                          fromWeek: 1, dayIndex: dayIndex,
                                           programme: programme, context: context)
         case .thisSession:
             if let session {

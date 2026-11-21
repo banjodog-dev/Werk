@@ -498,18 +498,46 @@ final class RestCountdownTests: XCTestCase {
         XCTAssertEqual(value.state.restTotal, 135)
     }
 
-    func testScrollRestoreHappensOnceOnRelaunchOnly() {
+    func testColdLaunchRestoresActiveExercise() {
         typealias P = WorkoutScrollRestorePolicy
-        XCTAssertTrue(P.shouldRestore(.appeared, alreadyRestored: false))
-        // A remount (rotation, 1↔2 columns, ArrangementView vs HStack) fires .appeared again: skipped.
-        XCTAssertFalse(P.shouldRestore(.appeared, alreadyRestored: true))
+        XCTAssertEqual(P.action(for: .appeared, hasSavedPosition: false, firstMountInProcess: true,
+                                positionIntact: false), .restoreActiveExercise)
     }
 
-    func testScrollRestoreSkipsRestEndAndBackgroundReturn() {
+    func testRemountReappliesSavedPositionInsteadOfJumpingToActiveExercise() {
         typealias P = WorkoutScrollRestorePolicy
-        for done in [false, true] {
-            XCTAssertFalse(P.shouldRestore(.restEnded, alreadyRestored: done))
-            XCTAssertFalse(P.shouldRestore(.returnedFromBackground, alreadyRestored: done))
+        // Background return / scene recreation rebuilds the list at the top: put the user back.
+        for event in [P.Event.appeared, .returnedFromBackground] {
+            XCTAssertEqual(P.action(for: event, hasSavedPosition: true, firstMountInProcess: false,
+                                    positionIntact: false), .reapplySavedPosition)
+        }
+    }
+
+    func testIntactPositionIsNeverMoved() {
+        typealias P = WorkoutScrollRestorePolicy
+        for event in [P.Event.appeared, .returnedFromBackground] {
+            XCTAssertEqual(P.action(for: event, hasSavedPosition: true, firstMountInProcess: false,
+                                    positionIntact: true), .skip)
+        }
+    }
+
+    func testRemountWithNothingSavedDoesNotRelaunchRestore() {
+        typealias P = WorkoutScrollRestorePolicy
+        XCTAssertEqual(P.action(for: .appeared, hasSavedPosition: false, firstMountInProcess: false,
+                                positionIntact: false), .skip)
+        XCTAssertEqual(P.action(for: .returnedFromBackground, hasSavedPosition: false, firstMountInProcess: true,
+                                positionIntact: false), .skip)
+    }
+
+    func testRestEndNeverScrolls() {
+        typealias P = WorkoutScrollRestorePolicy
+        for saved in [false, true] {
+            for first in [false, true] {
+                for intact in [false, true] {
+                    XCTAssertEqual(P.action(for: .restEnded, hasSavedPosition: saved, firstMountInProcess: first,
+                                            positionIntact: intact), .skip)
+                }
+            }
         }
     }
 

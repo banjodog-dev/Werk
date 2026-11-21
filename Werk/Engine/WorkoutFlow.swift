@@ -1,10 +1,10 @@
 import Foundation
 
-/// When the in-progress workout list may snap back to the last-interacted exercise. The only
-/// programmatic restore is ONE on relaunch (the first appearance of the list for the in-progress
-/// workout). Later remounts (rotation, 1↔2 columns), returns from background and the end of a rest
-/// never scroll the list: any programmatic scroll can fight the user's finger. A restore that lands
-/// mid-gesture waits until the list is idle.
+/// When the in-progress workout list may be moved programmatically. On a cold launch (first mount in
+/// this process) it goes to the last-interacted exercise. On a later remount (background return,
+/// rotation, 1↔2 columns) the user's last saved position is reapplied, so they keep their place. The
+/// end of a rest, timer ticks and inactive blips never scroll the list: any programmatic scroll can
+/// fight the user's finger. A restore that lands mid-gesture waits until the list is idle.
 enum WorkoutScrollRestorePolicy {
     enum Event: Equatable {
         case appeared              // list mounted (cold start/relaunch, or a later remount)
@@ -15,9 +15,22 @@ enum WorkoutScrollRestorePolicy {
     enum ScrollState: Equatable { case idle, interacting, decelerating, animating }
     enum Decision: Equatable { case restore, skip, deferUntilIdle }
 
-    /// Only the first `.appeared` of a workout restores. Everything else is skipped.
-    static func shouldRestore(_ event: Event, alreadyRestored: Bool) -> Bool {
-        event == .appeared && !alreadyRestored
+    enum Action: Equatable {
+        case restoreActiveExercise   // cold launch: go to the last-interacted / next exercise
+        case reapplySavedPosition    // remount in a live process: put the list back where the user left it
+        case skip
+    }
+
+    /// - `hasSavedPosition`: this process already recorded a scroll position for the workout.
+    /// - `firstMountInProcess`: the workout's list has never mounted in this process (= cold launch).
+    /// - `positionIntact`: the mounted list still holds its own position (no remount happened).
+    /// A rest ending never moves the list. A live process never jumps to the active exercise: it keeps
+    /// the user's place (reapplying it only if a remount reset the list).
+    static func action(for event: Event, hasSavedPosition: Bool, firstMountInProcess: Bool,
+                       positionIntact: Bool) -> Action {
+        guard event != .restEnded else { return .skip }
+        if hasSavedPosition { return positionIntact ? .skip : .reapplySavedPosition }
+        return firstMountInProcess && event == .appeared ? .restoreActiveExercise : .skip
     }
 
     static func decision(for scroll: ScrollState) -> Decision {

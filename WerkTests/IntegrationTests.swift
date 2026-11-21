@@ -136,6 +136,36 @@ final class IntegrationTests: XCTestCase {
         XCTAssertFalse(sessions.isEmpty, "sessions linked by the shared uuid survive the dedup")
     }
 
+    /// A future-weeks swap onto a lift with no history is uncalibrated (`loadEstimated`). A stale
+    /// CloudKit duplicate still holding the old, calibrated lift must not win and revert the swap.
+    func testDeduplicateKeepsSwappedTemplateOverStaleTrainedCopy() throws {
+        let context = try makeContext()
+        let swapped = WorkoutService.insert(ProgrammeFactory.make(input: input), into: context)
+        let (_, p, to) = try swapSlot(in: swapped)
+        let originalID = p.exerciseID
+        try context.save()
+
+        // Stale duplicate: same uuid, original calibrated lift, plus extra load so it ranks as more trained.
+        let stale = WorkoutService.insert(ProgrammeFactory.make(input: input), into: context)
+        stale.uuid = swapped.uuid
+        for day in stale.sortedDays { for rx in day.sortedPrescriptions { rx.loadEstimated = false; rx.currentLoad += 20 } }
+        for day in swapped.sortedDays { for rx in day.sortedPrescriptions { rx.loadEstimated = false } }
+
+        WorkoutService.swap(prescription: p, to: to, scope: .futureWeeks, input: input,
+                            session: nil, programme: swapped, context: context)
+        p.loadEstimated = true   // new lift has no history
+        try context.save()
+        XCTAssertGreaterThan(swapped.templateRevision, stale.templateRevision)
+
+        WorkoutService.deduplicateProgrammes(context: context)
+
+        let remaining = (try context.fetch(FetchDescriptor<Programme>())).filter { $0.uuid == swapped.uuid }
+        XCTAssertEqual(remaining.count, 1)
+        let ids = remaining[0].sortedDays.flatMap { $0.sortedPrescriptions.map(\.exerciseID) }
+        XCTAssertTrue(ids.contains(to.id), "the swapped exercise survives dedup")
+        XCTAssertFalse(originalID == to.id)
+    }
+
     func testFactoryProducesBalancedProgramme() {
         let bp = ProgrammeFactory.make(input: input)
         XCTAssertEqual(bp.days.count, 4)
@@ -208,6 +238,132 @@ final class IntegrationTests: XCTestCase {
         let working = session.sortedLogs.filter { $0.order == 0 && !$0.isWarmup }
         XCTAssertFalse(working.isEmpty)
         XCTAssertTrue(working.allSatisfy { $0.exerciseID == unwrapped.id }, "session rows now reference the swapped exercise")
+    }
+
+    // MARK: - Future-weeks swap must stick (build 63 regression)
+
+    /// A slot with a leg curl when the programme has one, else any isolation slot with an alternative.
+    private func swapSlot(in programme: Programme) throws -> (day: TrainingDay, p: ExercisePrescription, to: ExerciseDef) {
+        let catalog = ExerciseCatalog.shared
+        for day in programme.sortedDays {
+            for p in day.sortedPrescriptions where p.exerciseID.contains("leg_curl") {
+                if let ext = catalog.exercise(id: "leg_extension"), ext.id != p.exerciseID { return (day, p, ext) }
+            }
+        }
+        for day in programme.sortedDays {
+            for p in day.sortedPrescriptions where catalog.exercise(id: p.exerciseID)?.pattern == .isolation {
+                let taken = Set(day.sortedPrescriptions.map(\.exerciseID))
+                if let alt = catalog.candidates(for: p.primaryMuscle, equipment: input.equipment)
+                    .first(where: { !taken.contains($0.id) }) { return (day, p, alt) }
+            }
+        }
+        throw XCTSkip("no swappable isolation slot in the generated programme")
+    }
+
+    private func finish(_ s: WorkoutSession, programme: Programme, context: ModelContext) {
+        WorkoutService.start(s, context: context)
+        for log in s.sortedLogs where !log.isWarmup { log.actualReps = log.prescribedReps; log.rir = 2; log.completed = true }
+        WorkoutService.complete(s, programme: programme, context: context)
+    }
+
+    /// Everything RootView.task / WerkApp run at launch.
+    private func runLaunchRepairs(_ programme: Programme, context: ModelContext) {
+        WorkoutService.deduplicateProgrammes(context: context)
+        WorkoutService.migrateLoadModel(programme, context: context)
+        WorkoutService.resumeEstimatedLoadsFromHistory(programme, context: context)
+        WorkoutService.repairOpenLegacyNewBlockSeedIfNeeded(programme, context: context,
+                                                            defaults: UserDefaults(suiteName: "swap-\(UUID())")!)
+        WorkoutService.normalizeDayCount(programme, context: context)
+        WorkoutService.pruneOrphanedSessions(programme, context: context)
+    }
+
+    private func workingIDs(_ s: WorkoutSession, order: Int) -> Set<String> {
+        Set(s.workingSets(forOrder: order).map(\.exerciseID))
+    }
+
+    func testFutureWeeksSwapSurvivesCompletionNextWeekBuildAndLaunchRepairs() throws {
+        let context = try makeContext()
+        let programme = WorkoutService.insert(ProgrammeFactory.make(input: input), into: context)
+        let (day, p, to) = try swapSlot(in: programme)
+        let originalID = p.exerciseID
+        let order = p.order
+
+        let week1 = try XCTUnwrap(WorkoutService.session(for: programme, week: 1, dayIndex: day.dayIndex, context: context))
+        WorkoutService.swap(prescription: p, to: to, scope: .futureWeeks, input: input,
+                            session: week1, programme: programme, context: context)
+        try context.save()
+        XCTAssertEqual(p.exerciseID, to.id)
+        XCTAssertEqual(workingIDs(week1, order: order), [to.id])
+
+        finish(week1, programme: programme, context: context)
+        XCTAssertEqual(p.exerciseID, to.id, "completing the session must not rewrite the template")
+
+        let week2 = try XCTUnwrap(WorkoutService.session(for: programme, week: 2, dayIndex: day.dayIndex, context: context))
+        XCTAssertEqual(workingIDs(week2, order: order), [to.id])
+
+        runLaunchRepairs(programme, context: context)
+
+        let template = try XCTUnwrap(programme.sortedDays.first { $0.dayIndex == day.dayIndex }?
+            .sortedPrescriptions.first { $0.order == order })
+        XCTAssertEqual(template.exerciseID, to.id)
+        XCTAssertNotEqual(template.exerciseID, originalID)
+        let again = try XCTUnwrap(WorkoutService.session(for: programme, week: 2, dayIndex: day.dayIndex, context: context))
+        XCTAssertEqual(workingIDs(again, order: order), [to.id])
+    }
+
+    func testFutureWeeksSwapUpdatesNextWeekSessionMaterialisedBeforeTheSwap() throws {
+        let context = try makeContext()
+        let programme = WorkoutService.insert(ProgrammeFactory.make(input: input), into: context)
+        let (day, p, to) = try swapSlot(in: programme)
+        let order = p.order
+
+        let week1 = try XCTUnwrap(WorkoutService.session(for: programme, week: 1, dayIndex: day.dayIndex, context: context))
+        let prebuiltWeek2 = try XCTUnwrap(WorkoutService.session(for: programme, week: 2, dayIndex: day.dayIndex, context: context))
+        XCTAssertEqual(workingIDs(prebuiltWeek2, order: order), [p.exerciseID])
+
+        WorkoutService.swap(prescription: p, to: to, scope: .futureWeeks, input: input,
+                            session: week1, programme: programme, context: context)
+        try context.save()
+        XCTAssertEqual(workingIDs(prebuiltWeek2, order: order), [to.id], "already-built next week must follow the swap")
+
+        finish(week1, programme: programme, context: context)
+        runLaunchRepairs(programme, context: context)
+
+        let week2 = try XCTUnwrap(WorkoutService.session(for: programme, week: 2, dayIndex: day.dayIndex, context: context))
+        XCTAssertTrue(week2 === prebuiltWeek2)
+        XCTAssertEqual(workingIDs(week2, order: order), [to.id])
+        XCTAssertEqual(p.exerciseID, to.id)
+    }
+
+    func testFutureWeeksSwapFromLaterWeekAlsoUpdatesEarlierOpenSession() throws {
+        let context = try makeContext()
+        let programme = WorkoutService.insert(ProgrammeFactory.make(input: input), into: context)
+        let (day, p, to) = try swapSlot(in: programme)
+        let order = p.order
+
+        let earlier = try XCTUnwrap(WorkoutService.session(for: programme, week: 1, dayIndex: day.dayIndex, context: context))
+        let current = try XCTUnwrap(WorkoutService.session(for: programme, week: 2, dayIndex: day.dayIndex, context: context))
+        WorkoutService.swap(prescription: p, to: to, scope: .futureWeeks, input: input,
+                            session: current, programme: programme, context: context)
+        XCTAssertEqual(workingIDs(current, order: order), [to.id])
+        XCTAssertEqual(workingIDs(earlier, order: order), [to.id], "an open earlier-week slot must not resurface the old lift")
+    }
+
+    func testFutureWeeksSwapKeepsCompletedSetsInStartedSlot() throws {
+        let context = try makeContext()
+        let programme = WorkoutService.insert(ProgrammeFactory.make(input: input), into: context)
+        let (day, p, to) = try swapSlot(in: programme)
+        let order = p.order
+        let session = try XCTUnwrap(WorkoutService.session(for: programme, week: 1, dayIndex: day.dayIndex, context: context))
+        WorkoutService.start(session, context: context)
+        let done = try XCTUnwrap(session.workingSets(forOrder: order).first)
+        done.completed = true
+        WorkoutService.swap(prescription: p, to: to, scope: .futureWeeks, input: input,
+                            session: session, programme: programme, context: context)
+        XCTAssertEqual(p.exerciseID, to.id)
+        XCTAssertTrue(session.sortedLogs.contains { $0 === done }, "logged work is never discarded")
+        let week2 = try XCTUnwrap(WorkoutService.session(for: programme, week: 2, dayIndex: day.dayIndex, context: context))
+        XCTAssertEqual(workingIDs(week2, order: order), [to.id])
     }
 
     func testSwapBackToKnownExerciseResumesItsEarnedLoadAndRepStep() throws {
