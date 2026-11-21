@@ -1,6 +1,14 @@
 import Foundation
 import SwiftData
 
+extension WorkoutSession {
+    /// Identity of the programme slot (not the date, which is restamped when the workout starts), shared by CloudKit duplicate copies of one session (unlike
+    /// `persistentModelID`), so views keyed on it don't reset when a duplicate is swapped in.
+    var stableSlotID: String {
+        "\(programmeID)|\(week)|\(dayIndex)"
+    }
+}
+
 /// A performed (or in-progress) workout — one calendar instance of a TrainingDay in a given week.
 @Model
 final class WorkoutSession {

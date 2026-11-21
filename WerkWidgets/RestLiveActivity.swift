@@ -365,6 +365,8 @@ private func restBar(_ s: RestActivityAttributes.ContentState) -> some View {
 /// +30s / Skip pair shared by the lock screen and the expanded island.
 @MainActor private func restButtons(_ s: RestActivityAttributes.ContentState) -> some View {
     HStack(spacing: 10) {
+        lockButton(AdjustRestIntent(seconds: -15, restID: s.restID), "−15s",
+                   textColor: werkAccent, fill: werkAccent.opacity(0.16))
         lockButton(AdjustRestIntent(seconds: 30, restID: s.restID), "+30s",
                    textColor: werkAccent, fill: werkAccent.opacity(0.16))
         lockButton(SkipRestIntent(restID: s.restID), "Skip",

@@ -1,4 +1,5 @@
 import Foundation
+import CoreGraphics
 
 /// When the in-progress workout list may be moved programmatically. On a cold launch (first mount in
 /// this process) it goes to the last-interacted exercise. On a later remount (background return,
@@ -44,6 +45,25 @@ enum WorkoutScrollRestorePolicy {
     static func listJumped(current: Int?, saved: Int, userScrolling: Bool) -> Bool {
         guard !userScrolling, let current else { return false }
         return current != saved && abs(current - saved) > 1
+    }
+
+    /// Only the user's own scrolling may update the remembered position. A hard cut to the top (or any
+    /// layout-driven idle) must never overwrite it.
+    static func shouldRecordPosition(userScrolled: Bool, state: ScrollState) -> Bool {
+        userScrolled && state == .idle
+    }
+
+    static let foregroundWindow: TimeInterval = 3
+    static let maxForegroundCorrections = 3
+    static let foregroundJumpDistance: CGFloat = 150
+
+    /// True when the offset jumped up toward the top shortly after foregrounding with nobody touching
+    /// the list: a cause-agnostic signal that the list was reset and should be put back.
+    static func isForegroundJump(oldOffset: CGFloat, newOffset: CGFloat, secondsSinceForeground: TimeInterval,
+                                 userInteracting: Bool, keyboardUp: Bool, correctionsSoFar: Int) -> Bool {
+        guard secondsSinceForeground >= 0, secondsSinceForeground < foregroundWindow,
+              !userInteracting, !keyboardUp, correctionsSoFar < maxForegroundCorrections else { return false }
+        return oldOffset - newOffset > foregroundJumpDistance || (newOffset < 8 && oldOffset > foregroundJumpDistance)
     }
 
     static func decision(for scroll: ScrollState) -> Decision {
