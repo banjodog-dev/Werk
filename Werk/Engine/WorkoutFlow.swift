@@ -33,6 +33,19 @@ enum WorkoutScrollRestorePolicy {
         return firstMountInProcess && event == .appeared ? .restoreActiveExercise : .skip
     }
 
+    /// Where a saved position can actually be applied: the saved order if it still exists, otherwise nil
+    /// (the caller falls back to `.restoreActiveExercise`).
+    static func resolvedSavedOrder(_ saved: Int?, availableOrders: [Int]) -> Int? {
+        saved.flatMap { availableOrders.contains($0) ? $0 : nil }
+    }
+
+    /// True when the list jumped away from the saved position after a foreground return: not the saved
+    /// order, and more than one exercise away from it.
+    static func listJumped(current: Int?, saved: Int, userScrolling: Bool) -> Bool {
+        guard !userScrolling, let current else { return false }
+        return current != saved && abs(current - saved) > 1
+    }
+
     static func decision(for scroll: ScrollState) -> Decision {
         scroll == .idle ? .restore : .deferUntilIdle
     }
@@ -41,6 +54,52 @@ enum WorkoutScrollRestorePolicy {
     /// programmatic scroll has settled (idle); never before then, and never re-pin afterwards.
     static func shouldReleasePin(awaitingRelease: Bool, scroll: ScrollState) -> Bool {
         awaitingRelease && scroll == .idle
+    }
+}
+
+/// The topmost visible exercise per workout, persisted so it survives iOS killing the suspended app.
+/// Keyed by `WorkoutFlow.workoutID(for:)` (stable across launches).
+struct PersistedScrollPositions {
+    private struct Entry: Codable, Equatable { var order: Int; var savedAt: Date }
+
+    static let defaultsKey = "workoutScrollPositions.v1"
+    static let maxAge: TimeInterval = 36 * 3600
+    static let maxEntries = 4
+
+    private let defaults: UserDefaults
+    init(defaults: UserDefaults = .standard) { self.defaults = defaults }
+
+    func position(for workoutID: String, now: Date = Date()) -> Int? {
+        guard let entry = load()[workoutID], now.timeIntervalSince(entry.savedAt) <= Self.maxAge else { return nil }
+        return entry.order
+    }
+
+    func save(order: Int, for workoutID: String, now: Date = Date()) {
+        var entries = load()
+        entries[workoutID] = Entry(order: order, savedAt: now)
+        store(Self.pruned(entries, now: now))
+    }
+
+    func clear(_ workoutID: String) {
+        var entries = load()
+        guard entries.removeValue(forKey: workoutID) != nil else { return }
+        store(entries)
+    }
+
+    private static func pruned(_ entries: [String: Entry], now: Date) -> [String: Entry] {
+        let fresh = entries.filter { now.timeIntervalSince($0.value.savedAt) <= maxAge }
+        let newest = fresh.sorted { $0.value.savedAt > $1.value.savedAt }.prefix(maxEntries)
+        return Dictionary(uniqueKeysWithValues: newest.map { ($0.key, $0.value) })
+    }
+
+    private func load() -> [String: Entry] {
+        guard let data = defaults.data(forKey: Self.defaultsKey),
+              let entries = try? JSONDecoder().decode([String: Entry].self, from: data) else { return [:] }
+        return entries
+    }
+
+    private func store(_ entries: [String: Entry]) {
+        defaults.set(try? JSONEncoder().encode(entries), forKey: Self.defaultsKey)
     }
 }
 

@@ -513,6 +513,67 @@ final class RestCountdownTests: XCTestCase {
         }
     }
 
+    func testNewProcessWithPersistedPositionReappliesItInsteadOfActiveExercise() {
+        typealias P = WorkoutScrollRestorePolicy
+        // First mount in a new process; the saved position came from disk.
+        XCTAssertEqual(P.action(for: .appeared, hasSavedPosition: true, firstMountInProcess: true,
+                                positionIntact: false), .reapplySavedPosition)
+        XCTAssertEqual(P.action(for: .appeared, hasSavedPosition: false, firstMountInProcess: true,
+                                positionIntact: false), .restoreActiveExercise)
+    }
+
+    func testMissingSavedOrderFallsBackToActiveExercise() {
+        typealias P = WorkoutScrollRestorePolicy
+        XCTAssertEqual(P.resolvedSavedOrder(3, availableOrders: [0, 1, 3]), 3)
+        XCTAssertNil(P.resolvedSavedOrder(5, availableOrders: [0, 1, 3]))
+        XCTAssertNil(P.resolvedSavedOrder(nil, availableOrders: [0, 1, 3]))
+    }
+
+    func testListJumpDetection() {
+        typealias P = WorkoutScrollRestorePolicy
+        XCTAssertTrue(P.listJumped(current: 0, saved: 4, userScrolling: false))
+        XCTAssertFalse(P.listJumped(current: 4, saved: 4, userScrolling: false))
+        XCTAssertFalse(P.listJumped(current: 3, saved: 4, userScrolling: false))
+        XCTAssertFalse(P.listJumped(current: 0, saved: 4, userScrolling: true))
+        XCTAssertFalse(P.listJumped(current: nil, saved: 4, userScrolling: false))
+    }
+
+    private func scrollStore() -> PersistedScrollPositions {
+        let suite = "WorkoutFlowTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defaults.removePersistentDomain(forName: suite)
+        return PersistedScrollPositions(defaults: defaults)
+    }
+
+    func testPersistedScrollPositionRoundTripIsolationAndClear() {
+        let store = scrollStore()
+        let now = Date()
+        XCTAssertNil(store.position(for: "a", now: now))
+        store.save(order: 3, for: "a", now: now)
+        store.save(order: 5, for: "b", now: now)
+        XCTAssertEqual(store.position(for: "a", now: now), 3)
+        XCTAssertEqual(store.position(for: "b", now: now), 5)
+        store.save(order: 4, for: "a", now: now)
+        XCTAssertEqual(store.position(for: "a", now: now), 4)
+        store.clear("a")
+        XCTAssertNil(store.position(for: "a", now: now))
+        XCTAssertEqual(store.position(for: "b", now: now), 5)
+    }
+
+    func testPersistedScrollPositionPrunesOldAndExcessEntries() {
+        let store = scrollStore()
+        let now = Date()
+        store.save(order: 1, for: "old", now: now.addingTimeInterval(-40 * 3600))
+        XCTAssertNil(store.position(for: "old", now: now))
+        store.save(order: 2, for: "x", now: now)   // pruning drops "old" on write
+        for i in 0..<6 { store.save(order: i, for: "w\(i)", now: now.addingTimeInterval(Double(i))) }
+        let later = now.addingTimeInterval(10)
+        XCTAssertNil(store.position(for: "w0", now: later))
+        XCTAssertNil(store.position(for: "w1", now: later))
+        XCTAssertEqual(store.position(for: "w5", now: later), 5)
+        XCTAssertEqual(store.position(for: "w2", now: later), 2)
+    }
+
     func testIntactPositionIsNeverMoved() {
         typealias P = WorkoutScrollRestorePolicy
         for event in [P.Event.appeared, .returnedFromBackground] {
