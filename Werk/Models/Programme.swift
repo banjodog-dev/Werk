@@ -34,6 +34,8 @@ final class Programme {
     var splitTypeRaw: String = SplitType.upperLower.rawValue
     var trainingModeRaw: String = "standard"
     var baselineResetAt: Date? = nil
+    /// Bumped on each future-weeks swap so CloudKit dedup prefers the copy with the newer template.
+    var templateRevision: Int = 0
     var isEssentials: Bool { trainingModeRaw == "essentials" }
     func position(week: Int) -> BlockPosition {
         Periodization.position(week: week, accumulationWeeks: isEssentials ? max(totalWeeks, accumulationWeeks) : accumulationWeeks, steadyRIR: isEssentials ? 2 : nil)

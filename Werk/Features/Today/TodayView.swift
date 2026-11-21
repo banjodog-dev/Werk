@@ -493,9 +493,12 @@ private struct RestRailRing: View {
     }
 }
 
-/// Workouts whose one-time relaunch scroll restore has already been requested this launch.
-@MainActor private enum RestoredWorkouts {
-    static var ids = Set<String>()
+/// Process-wide scroll memory per workout. `@State` dies when SwiftUI remounts the list (background
+/// return, scene recreation, rotation), so the position lives here. A workout with no entry has never
+/// mounted in this process, which is how a cold launch is told apart from a remount.
+@MainActor private enum WorkoutScrollMemory {
+    static var mounted = Set<String>()
+    static var positions = [String: Int]()
 }
 
 private struct SessionScroll: View {
@@ -516,10 +519,14 @@ private struct SessionScroll: View {
     @State private var containerHeight: CGFloat = 0
     @State private var workoutPosition = ScrollPosition(idType: Int.self)
     @State private var workoutScrollState = WorkoutScrollRestorePolicy.ScrollState.idle
-    @State private var pendingRestore: WorkoutScrollRestorePolicy.Event?
+    @State private var pendingRestore: WorkoutScrollRestorePolicy.Action?
     /// Set by a restore's `scrollTo(.top)`; cleared when that pin is released (see `releaseRestorePin`).
     @State private var restorePinned = false
     @State private var restoreTarget: Int?
+    /// True only once THIS instance has applied a restore or remembered a position. Fresh @State after
+    /// a remount starts false, so a saved position is reapplied. Never infer it from `viewID`, which is
+    /// non-nil at the top of a freshly reset list.
+    @State private var positionEstablished = false
 
     @Environment(\.werkOuterRestRail) private var outerRestRail
     @Environment(\.accessibilityReduceMotion) private var reduceRestMotion
@@ -585,21 +592,44 @@ private struct SessionScroll: View {
     /// Entry point for every restore event. Mid-gesture (drag, deceleration, animation) the event is
     /// parked and replayed once the list goes idle, so we never fight the user's finger.
     private func requestRestore(_ event: WorkoutScrollRestorePolicy.Event) {
-        // Once per process per workout (= relaunch). Remounts of the list never restore again; the
-        // record outlives this view because rotation / 1↔2 columns can rebuild it.
+        // The memory outlives this view because a background return / rotation / 1↔2 columns can
+        // rebuild it with fresh @State (list back at the top).
         guard let id = workoutID else { return }
-        guard WorkoutScrollRestorePolicy.shouldRestore(event, alreadyRestored: RestoredWorkouts.ids.contains(id)) else { return }
-        RestoredWorkouts.ids.insert(id)
+        let firstMount = WorkoutScrollMemory.mounted.insert(id).inserted
+        let action = WorkoutScrollRestorePolicy.action(
+            for: event, hasSavedPosition: WorkoutScrollMemory.positions[id] != nil,
+            firstMountInProcess: firstMount,
+            positionIntact: positionEstablished)
+        guard action != .skip else { return }
         switch WorkoutScrollRestorePolicy.decision(for: workoutScrollState) {
-        case .restore: pendingRestore = nil; restoreWorkoutPosition()
+        case .restore: pendingRestore = nil; applyRestore(action)
         case .skip: break
-        case .deferUntilIdle: pendingRestore = event
+        case .deferUntilIdle: pendingRestore = action
         }
     }
 
-    private func restoreWorkoutPosition() {
-        let visibleOrders = orders.filter { prescriptionsByOrder[$0] != nil }
-        guard let target = WorkoutFlow.scrollExerciseOrder(in: session, availableOrders: visibleOrders) else { return }
+    private func applyRestore(_ action: WorkoutScrollRestorePolicy.Action) {
+        switch action {
+        case .restoreActiveExercise:
+            let visibleOrders = orders.filter { prescriptionsByOrder[$0] != nil }
+            guard let target = WorkoutFlow.scrollExerciseOrder(in: session, availableOrders: visibleOrders) else { return }
+            restoreWorkoutPosition(to: target)
+        case .reapplySavedPosition:
+            guard let id = workoutID, let target = WorkoutScrollMemory.positions[id],
+                  orders.contains(where: { $0 == target && prescriptionsByOrder[$0] != nil }) else { return }
+            restoreWorkoutPosition(to: target)
+        case .skip: break
+        }
+    }
+
+    /// Remember where the user is once the list settles, so a remount can put them back.
+    private func rememberScrollPosition() {
+        guard let id = workoutID, let current = workoutPosition.viewID(type: Int.self) else { return }
+        WorkoutScrollMemory.positions[id] = current
+        positionEstablished = true
+    }
+
+    private func restoreWorkoutPosition(to target: Int) {
         // One-shot and instant. Callers are discrete events only (see WorkoutScrollRestorePolicy):
         // ScrollPosition can keep a requested id pinned through later layout passes, so re-issuing it
         // on timer ticks or inset changes would drag the list back while the user scrolls. A split
@@ -610,6 +640,8 @@ private struct SessionScroll: View {
         withTransaction(transaction) { workoutPosition.scrollTo(id: target, anchor: .top) }
         restorePinned = true
         restoreTarget = target
+        positionEstablished = true
+        if let id = workoutID { WorkoutScrollMemory.positions[id] = target }
         // A non-animated scrollTo often fires no phase change, so when already idle release on the next
         // run loop (letting scrollTo land first). Non-idle states release via onScrollPhaseChange.
         if workoutScrollState == .idle {
@@ -922,9 +954,13 @@ private struct SessionScroll: View {
             if WorkoutScrollRestorePolicy.shouldReleasePin(awaitingRelease: restorePinned, scroll: state) {
                 releaseRestorePin()
             }
-            if state == .idle, pendingRestore != nil {
-                pendingRestore = nil
-                restoreWorkoutPosition()
+            if state == .idle {
+                if let action = pendingRestore {
+                    pendingRestore = nil
+                    applyRestore(action)
+                } else if !restorePinned {
+                    rememberScrollPosition()
+                }
             }
         }
         .onAppear { requestRestore(.appeared) }
