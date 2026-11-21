@@ -539,6 +539,7 @@ enum WorkoutService {
         clearOneOffs(programmeID: session.programmeID, dayIndex: session.dayIndex, context: context)
         session.countsTowardProgrammeWeek = !session.isBonus
         session.isSkipped = true
+        if let id = WorkoutFlow.workoutID(for: session) { PersistedScrollPositions().clear(id) }
         try? context.save()
     }
 
@@ -587,6 +588,7 @@ enum WorkoutService {
     /// Cancel an in-progress session: discard it (and its set logs) entirely without advancing
     /// the sequence. The same workout comes back fresh next time — nothing logged or progressed.
     static func cancel(_ session: WorkoutSession, context: ModelContext) {
+        if let id = WorkoutFlow.workoutID(for: session) { PersistedScrollPositions().clear(id) }
         clearOneOffs(programmeID: session.programmeID, dayIndex: session.dayIndex, context: context)
         context.delete(session)
         try? context.save()
@@ -3069,7 +3071,9 @@ enum WorkoutService {
             var recovery = session.recovery; recovery.completedAt = Date(); session.recovery = recovery
         }
         guard let day = programme.allDays.first(where: { $0.dayIndex == session.dayIndex }) else {
-            session.isComplete = true; try? context.save(); return nil
+            session.isComplete = true
+            if let id = WorkoutFlow.workoutID(for: session) { PersistedScrollPositions().clear(id) }
+            try? context.save(); return nil
         }
 
         var lifts: [SessionSummary.Lift] = []
@@ -3272,6 +3276,7 @@ enum WorkoutService {
         }
 
         session.isComplete = true
+        if let id = WorkoutFlow.workoutID(for: session) { PersistedScrollPositions().clear(id) }
         try? context.save()
 
         // Count PR sets session-wide (one-off add-ons included — a record is a record even on a
@@ -3399,6 +3404,7 @@ enum WorkoutService {
             for p in day.sortedPrescriptions where p.oneOff { context.delete(p) }
         }
         session.isComplete = true
+        if let id = WorkoutFlow.workoutID(for: session) { PersistedScrollPositions().clear(id) }
         try? context.save()
 
         // Travel PRs are real lifts (heavier hotel dumbbells still count) — surface them even

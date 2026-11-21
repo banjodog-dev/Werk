@@ -597,7 +597,7 @@ private struct SessionScroll: View {
         guard let id = workoutID else { return }
         let firstMount = WorkoutScrollMemory.mounted.insert(id).inserted
         let action = WorkoutScrollRestorePolicy.action(
-            for: event, hasSavedPosition: WorkoutScrollMemory.positions[id] != nil,
+            for: event, hasSavedPosition: savedPosition(for: id) != nil,
             firstMountInProcess: firstMount,
             positionIntact: positionEstablished)
         guard action != .skip else { return }
@@ -615,18 +615,59 @@ private struct SessionScroll: View {
             guard let target = WorkoutFlow.scrollExerciseOrder(in: session, availableOrders: visibleOrders) else { return }
             restoreWorkoutPosition(to: target)
         case .reapplySavedPosition:
-            guard let id = workoutID, let target = WorkoutScrollMemory.positions[id],
-                  orders.contains(where: { $0 == target && prescriptionsByOrder[$0] != nil }) else { return }
-            restoreWorkoutPosition(to: target)
+            guard let id = workoutID else { return }
+            let visibleOrders = orders.filter { prescriptionsByOrder[$0] != nil }
+            if let target = WorkoutScrollRestorePolicy.resolvedSavedOrder(savedPosition(for: id), availableOrders: visibleOrders) {
+                restoreWorkoutPosition(to: target)
+            } else if visibleOrders.isEmpty {
+                // Layout/prescriptions not resolved yet: retry once after the first layout pass.
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(300))
+                    guard workoutScrollState == .idle, !workoutPosition.isPositionedByUser else { return }
+                    let retry = orders.filter { prescriptionsByOrder[$0] != nil }
+                    guard !retry.isEmpty else { return }
+                    applyRestore(.reapplySavedPosition)
+                }
+            } else {
+                applyRestore(.restoreActiveExercise)   // saved exercise no longer exists
+            }
         case .skip: break
         }
+    }
+
+    /// In-process memory first, then the copy that survives the app being killed while suspended.
+    private func savedPosition(for id: String) -> Int? {
+        WorkoutScrollMemory.positions[id] ?? PersistedScrollPositions().position(for: id)
+    }
+
+    private func saveScrollPosition(_ order: Int, for id: String) {
+        WorkoutScrollMemory.positions[id] = order
+        PersistedScrollPositions().save(order: order, for: id)
     }
 
     /// Remember where the user is once the list settles, so a remount can put them back.
     private func rememberScrollPosition() {
         guard let id = workoutID, let current = workoutPosition.viewID(type: Int.self) else { return }
-        WorkoutScrollMemory.positions[id] = current
+        saveScrollPosition(current, for: id)
         positionEstablished = true
+    }
+
+    /// Leaving `.active` while a scroll is still decelerating (or never reported idle) would lose it.
+    private func rememberScrollPositionOnLeavingActive() {
+        guard positionEstablished, !restorePinned, pendingRestore == nil else { return }
+        rememberScrollPosition()
+    }
+
+    /// Defence in depth: if the list jumped on foreground, put it back where the user was.
+    private func reapplyIfListJumped() async {
+        try? await Task.sleep(for: .milliseconds(300))
+        guard let id = workoutID, let saved = savedPosition(for: id), positionEstablished,
+              workoutScrollState == .idle, !restorePinned, pendingRestore == nil,
+              !workoutPosition.isPositionedByUser,
+              WorkoutScrollRestorePolicy.listJumped(current: workoutPosition.viewID(type: Int.self),
+                                                    saved: saved, userScrolling: false),
+              orders.contains(where: { $0 == saved && prescriptionsByOrder[$0] != nil }) else { return }
+        restoreWorkoutPosition(to: saved)
     }
 
     private func restoreWorkoutPosition(to target: Int) {
@@ -641,7 +682,7 @@ private struct SessionScroll: View {
         restorePinned = true
         restoreTarget = target
         positionEstablished = true
-        if let id = workoutID { WorkoutScrollMemory.positions[id] = target }
+        if let id = workoutID { saveScrollPosition(target, for: id) }
         // A non-animated scrollTo often fires no phase change, so when already idle release on the next
         // run loop (letting scrollTo land first). Non-idle states release via onScrollPhaseChange.
         if workoutScrollState == .idle {
@@ -1001,7 +1042,9 @@ private struct SessionScroll: View {
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
                 syncWorkoutActivity(); updateWorkoutActivity()
+                Task { await reapplyIfListJumped() }
             } else {
+                rememberScrollPositionOnLeavingActive()
                 try? context.save()
             }
         }
