@@ -6,9 +6,11 @@ struct RootView: View {
     @Environment(\.modelContext) private var context
     @Query(filter: #Predicate<Programme> { $0.isActive }) private var activePrograms: [Programme]
 
+    private var activeProgramme: Programme? { WorkoutService.preferredProgramme(in: activePrograms) }
+
     var body: some View {
         Group {
-            if let programme = activePrograms.first {
+            if let programme = activeProgramme {
                 MainTabView(programme: programme).id(programme.uuid)
             } else {
                 OnboardingView()
@@ -23,9 +25,9 @@ struct RootView: View {
                 NotificationNavigation.shared.workoutRequest += 1
             }
         }
-        .task(id: activePrograms.first?.uuid) {
+        .task(id: activeProgramme?.uuid) {
             // One-time backfill for programmes created before the load-model rework.
-            if let programme = activePrograms.first {
+            if let programme = activeProgramme {
                 WorkoutService.migrateLoadModel(programme, context: context)
                 WorkoutService.normalizeImplementCounts(programme, context: context)
                 WorkoutService.normalizeIncrements(programme, context: context)

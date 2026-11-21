@@ -108,6 +108,7 @@ struct WerkApp: App {
                 }
                 .onChange(of: scenePhase) { _, phase in
                     if phase == .active {
+                        WorkoutScrollMemory.foregroundedAt = Date()
                         // A duplicate can re-arrive via CloudKit while the app is open; collapse it on
                         // foreground too (the most-trained survivor is stable, so the copy the UI holds
                         // is never the one removed).

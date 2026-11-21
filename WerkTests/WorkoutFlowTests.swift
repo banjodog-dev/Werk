@@ -307,6 +307,23 @@ final class RestCountdownTests: XCTestCase {
         XCTAssertEqual(value, expired)
     }
 
+    func testMinus15ShortensRestAndKeepsAtLeastOneSecond() throws {
+        let now = Date(); var value = snapshot(now: now)
+        let end = try XCTUnwrap(value.state.restEnd)
+        XCTAssertTrue(value.adjust(by: -15, now: now.addingTimeInterval(10)))
+        XCTAssertEqual(value.state.restEnd, end.addingTimeInterval(-15))
+        XCTAssertEqual(value.state.restTotal, 105)
+        // 5 s left: -15 floors at 1 s remaining.
+        var short = snapshot(now: now, seconds: 20)
+        XCTAssertTrue(short.adjust(by: -15, now: now.addingTimeInterval(15)))
+        XCTAssertEqual(short.state.restEnd, now.addingTimeInterval(16))
+        // An expired rest is left untouched.
+        var expired = snapshot(now: now, seconds: 20)
+        let before = expired
+        XCTAssertFalse(expired.adjust(by: -15, now: now.addingTimeInterval(25)))
+        XCTAssertEqual(expired, before)
+    }
+
     func testSnapshotRoundTripAndOldLiveActivityStateCompatibility() throws {
         let value = snapshot()
         XCTAssertEqual(try JSONDecoder().decode(RestCountdown.self, from: JSONEncoder().encode(value)), value)
@@ -527,6 +544,30 @@ final class RestCountdownTests: XCTestCase {
         XCTAssertEqual(P.resolvedSavedOrder(3, availableOrders: [0, 1, 3]), 3)
         XCTAssertNil(P.resolvedSavedOrder(5, availableOrders: [0, 1, 3]))
         XCTAssertNil(P.resolvedSavedOrder(nil, availableOrders: [0, 1, 3]))
+    }
+
+    func testOnlyUserScrollingRecordsPosition() {
+        typealias P = WorkoutScrollRestorePolicy
+        XCTAssertFalse(P.shouldRecordPosition(userScrolled: false, state: .idle))
+        XCTAssertTrue(P.shouldRecordPosition(userScrolled: true, state: .idle))
+        XCTAssertFalse(P.shouldRecordPosition(userScrolled: true, state: .decelerating))
+    }
+
+    func testForegroundJumpDetection() {
+        typealias P = WorkoutScrollRestorePolicy
+        func jump(_ old: CGFloat = 900, _ new: CGFloat = 0, secs: TimeInterval = 1, user: Bool = false,
+                  kb: Bool = false, n: Int = 0) -> Bool {
+            P.isForegroundJump(oldOffset: old, newOffset: new, secondsSinceForeground: secs,
+                               userInteracting: user, keyboardUp: kb, correctionsSoFar: n)
+        }
+        XCTAssertTrue(jump())
+        XCTAssertTrue(jump(900, 500))
+        XCTAssertFalse(jump(secs: 3.5))
+        XCTAssertFalse(jump(kb: true))
+        XCTAssertFalse(jump(user: true))
+        XCTAssertFalse(jump(n: 3))
+        XCTAssertFalse(jump(900, 800))   // small drift
+        XCTAssertFalse(jump(100, 0))     // already near the top
     }
 
     func testListJumpDetection() {

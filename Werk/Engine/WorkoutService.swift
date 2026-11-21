@@ -379,7 +379,7 @@ enum WorkoutService {
         let groups = Dictionary(grouping: all, by: \.uuid)
         var changed = false
         for (_, dups) in groups where dups.count > 1 {
-            let keep = dups.max { survivorRank($0) < survivorRank($1) } ?? dups[0]
+            let keep = preferredProgramme(in: dups) ?? dups[0]
             for p in dups where p !== keep { context.delete(p); changed = true }
         }
         if changed { try? context.save() }
@@ -390,9 +390,19 @@ enum WorkoutService {
     /// prescriptions past their cold-start estimate (calibrated after real work), then cumulative load.
     /// Template revision wins first: a future-weeks swap may land on an uncalibrated lift, which must
     /// not lose to a stale copy that still holds the old, trained one.
-    private static func survivorRank(_ p: Programme) -> (Int, Int, Double) {
+    static func survivorRank(_ p: Programme) -> (Int, Int, Double) {
         let (trained, load) = trainedRank(p)
         return (p.templateRevision, trained, load)
+    }
+
+    /// The copy the UI should hold and `deduplicateProgrammes` keeps: highest `survivorRank`, with a
+    /// deterministic tie-break (smallest persistentModelID string) so the held copy is never the one deleted.
+    static func preferredProgramme(in programmes: [Programme]) -> Programme? {
+        let ranked = programmes.map { (programme: $0, rank: survivorRank($0), id: String(describing: $0.persistentModelID)) }
+        return ranked.max { a, b in
+            if a.rank != b.rank { return a.rank < b.rank }
+            return a.id > b.id
+        }?.programme
     }
 
     private static func trainedRank(_ p: Programme) -> (Int, Double) {
@@ -410,7 +420,7 @@ enum WorkoutService {
     /// Remove exact-duplicate sessions (same programme slot + timestamp + logged-set count) left by a
     /// sync race, keeping the copy with the most completed sets. Conservative: two sessions for the
     /// same slot with a DIFFERENT date or set count are distinct work (a legit re-do), never merged.
-    private static func deduplicateSessions(context: ModelContext) {
+    static func deduplicateSessions(context: ModelContext) {
         let all = (try? context.fetch(FetchDescriptor<WorkoutSession>())) ?? []
         var changed = false
 
@@ -423,7 +433,9 @@ enum WorkoutService {
         }
         for group in candidates.values where group.count > 1 {
             var seenBySetCount: [Int: WorkoutSession] = [:]
-            for session in group {
+            // Stable order so ties keep the same copy on every run and device.
+            let ordered = group.sorted { String(describing: $0.persistentModelID) < String(describing: $1.persistentModelID) }
+            for session in ordered {
                 let setCount = (session.setLogs ?? []).count
                 if let kept = seenBySetCount[setCount] {
                     let keptDone = (kept.setLogs ?? []).filter(\.completed).count

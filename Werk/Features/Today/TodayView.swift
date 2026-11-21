@@ -133,7 +133,7 @@ struct TodayView: View {
                         })
                         .modifier(OuterRestRailEnvironment())
                         // Reset view-local state only when switching workouts, never when rest changes.
-                        .id(session.persistentModelID)
+                        .id(session.stableSlotID)
                     } else {
                         ProgressView().tint(Theme.accent)
                     }
@@ -496,9 +496,14 @@ private struct RestRailRing: View {
 /// Process-wide scroll memory per workout. `@State` dies when SwiftUI remounts the list (background
 /// return, scene recreation, rotation), so the position lives here. A workout with no entry has never
 /// mounted in this process, which is how a cold launch is told apart from a remount.
-@MainActor private enum WorkoutScrollMemory {
+@MainActor enum WorkoutScrollMemory {
     static var mounted = Set<String>()
     static var positions = [String: Int]()
+    /// When the app last became active; bounds the foreground jump guard.
+    static var foregroundedAt = Date.distantPast {
+        didSet { corrections = 0 }
+    }
+    static var corrections = 0
 }
 
 private struct SessionScroll: View {
@@ -527,6 +532,8 @@ private struct SessionScroll: View {
     /// a remount starts false, so a saved position is reapplied. Never infer it from `viewID`, which is
     /// non-nil at the top of a freshly reset list.
     @State private var positionEstablished = false
+    /// True once the user's own drag/flick moved the list; only then may an idle phase save the position.
+    @State private var userScrolled = false
 
     @Environment(\.werkOuterRestRail) private var outerRestRail
     @Environment(\.accessibilityReduceMotion) private var reduceRestMotion
@@ -620,13 +627,16 @@ private struct SessionScroll: View {
             if let target = WorkoutScrollRestorePolicy.resolvedSavedOrder(savedPosition(for: id), availableOrders: visibleOrders) {
                 restoreWorkoutPosition(to: target)
             } else if visibleOrders.isEmpty {
-                // Layout/prescriptions not resolved yet: retry once after the first layout pass.
+                // Layout/prescriptions not resolved yet: retry for up to ~2 s.
                 Task { @MainActor in
-                    try? await Task.sleep(for: .milliseconds(300))
-                    guard workoutScrollState == .idle, !workoutPosition.isPositionedByUser else { return }
-                    let retry = orders.filter { prescriptionsByOrder[$0] != nil }
-                    guard !retry.isEmpty else { return }
-                    applyRestore(.reapplySavedPosition)
+                    for _ in 0..<10 {
+                        try? await Task.sleep(for: .milliseconds(200))
+                        guard workoutScrollState == .idle, !workoutPosition.isPositionedByUser else { return }
+                        if !orders.filter({ prescriptionsByOrder[$0] != nil }).isEmpty {
+                            applyRestore(.reapplySavedPosition)
+                            return
+                        }
+                    }
                 }
             } else {
                 applyRestore(.restoreActiveExercise)   // saved exercise no longer exists
@@ -650,12 +660,40 @@ private struct SessionScroll: View {
         guard let id = workoutID, let current = workoutPosition.viewID(type: Int.self) else { return }
         saveScrollPosition(current, for: id)
         positionEstablished = true
+        userScrolled = false
     }
 
-    /// Leaving `.active` while a scroll is still decelerating (or never reported idle) would lose it.
+    /// Leaving `.active` while a user scroll is still decelerating (or never reported idle) would lose it.
+    /// Never saves otherwise: a non-user position may be a reset list.
     private func rememberScrollPositionOnLeavingActive() {
-        guard positionEstablished, !restorePinned, pendingRestore == nil else { return }
+        guard userScrolled, !restorePinned, pendingRestore == nil else { return }
         rememberScrollPosition()
+    }
+
+    /// Cause-agnostic foreground guard: the offset snapped toward the top right after foregrounding
+    /// while nobody was touching the list, so put it back at the trusted saved position (bounded).
+    private func correctForegroundJump(old: CGFloat, new: CGFloat) {
+        guard let id = workoutID, let saved = savedPosition(for: id),
+              WorkoutScrollRestorePolicy.isForegroundJump(
+                oldOffset: old, newOffset: new,
+                secondsSinceForeground: Date().timeIntervalSince(WorkoutScrollMemory.foregroundedAt),
+                userInteracting: workoutScrollState != .idle || workoutPosition.isPositionedByUser,
+                keyboardUp: keyboardUp,
+                correctionsSoFar: WorkoutScrollMemory.corrections) else { return }
+        WorkoutScrollMemory.corrections += 1
+        let stamp = WorkoutScrollMemory.foregroundedAt
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(150))
+            for _ in 0..<10 {
+                guard WorkoutScrollMemory.foregroundedAt == stamp, workoutScrollState == .idle,
+                      !workoutPosition.isPositionedByUser, !keyboardUp else { return }
+                if orders.contains(where: { $0 == saved && prescriptionsByOrder[$0] != nil }) {
+                    restoreWorkoutPosition(to: saved)
+                    return
+                }
+                try? await Task.sleep(for: .milliseconds(200))
+            }
+        }
     }
 
     /// Defence in depth: if the list jumped on foreground, put it back where the user was.
@@ -992,6 +1030,7 @@ private struct SessionScroll: View {
             @unknown default: state = .interacting
             }
             workoutScrollState = state
+            if phase == .tracking || phase == .interacting || phase == .decelerating { userScrolled = true }
             if WorkoutScrollRestorePolicy.shouldReleasePin(awaitingRelease: restorePinned, scroll: state) {
                 releaseRestorePin()
             }
@@ -999,10 +1038,14 @@ private struct SessionScroll: View {
                 if let action = pendingRestore {
                     pendingRestore = nil
                     applyRestore(action)
-                } else if !restorePinned {
+                } else if !restorePinned,
+                          WorkoutScrollRestorePolicy.shouldRecordPosition(userScrolled: userScrolled, state: state) {
                     rememberScrollPosition()
                 }
             }
+        }
+        .onScrollGeometryChange(for: CGFloat.self, of: { $0.contentOffset.y }) { old, new in
+            correctForegroundJump(old: old, new: new)
         }
         .onAppear { requestRestore(.appeared) }
         .scrollDismissesKeyboard(.immediately)   // swipe/scroll anywhere to dismiss the number pad
@@ -1041,6 +1084,9 @@ private struct SessionScroll: View {
         // screen — and reconcile the workout Live Activity (recreate it if a force-quit orphan was swept).
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
+                if Date().timeIntervalSince(WorkoutScrollMemory.foregroundedAt) > 0.5 {
+                    WorkoutScrollMemory.foregroundedAt = Date()
+                }
                 syncWorkoutActivity(); updateWorkoutActivity()
                 Task { await reapplyIfListJumped() }
             } else {
@@ -1071,7 +1117,7 @@ private struct SessionScroll: View {
         // up a travel session, or completing (which loads the next session) all refresh it — while
         // set-ticking and scrolling never re-fetch. Only completed sessions feed it, so it can't go
         // stale mid-workout.
-        .task(id: "\(session.persistentModelID)-\(programme.baselineResetAt?.timeIntervalSince1970 ?? 0)") {
+        .task(id: "\(session.stableSlotID)-\(programme.baselineResetAt?.timeIntervalSince1970 ?? 0)") {
             syncWorkoutActivity()   // re-adopt the workout Live Activity if we relaunched mid-session
             let historyReader = ExerciseHistoryReader(modelContainer: context.container)
             history = [:]
