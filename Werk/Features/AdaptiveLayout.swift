@@ -111,6 +111,55 @@ struct ReadableContent: ViewModifier {
     }
 }
 
+/// Container size that ignores layout only while the scene is in the background. A backgrounded scene
+/// can be laid out again at other sizes for app-switcher snapshots (e.g. the Duo inner display at 669pt
+/// portrait as well as 951pt landscape). Following those flips Today between its one- and two-pane
+/// layouts, which rebuilds the workout list at the top. Sizes in .active and .inactive apply at once:
+/// at launch the real size can arrive during a brief .inactive after a bogus tiny one, and on return
+/// (background → inactive → active) the real size may arrive during .inactive. A size reported while
+/// backgrounded is applied after leaving the background only if it still differs, i.e. a real rotation
+/// or fold while away.
+struct ActiveSceneSize: ViewModifier {
+    @Binding var size: CGSize
+    let label: String
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var held: CGSize?
+
+    func body(content: Content) -> some View {
+        content
+            .onGeometryChange(for: CGSize.self) { $0.size } action: { new in
+                // Ignore unmeasured/invalid passes. The first real size is taken in any phase.
+                guard new.width.isFinite, new.height.isFinite, new.width > 0, new.height > 0 else { return }
+                if scenePhase != .background || size == .zero {
+                    held = nil
+                    apply(new)
+                } else if new != size {
+                    held = new
+                    LifecycleLog.log("\(label) held \(Self.text(new)), kept \(Self.text(size)) (\(scenePhase))")
+                } else {
+                    held = nil
+                }
+            }
+            // Apply a held size a beat after leaving the background, so a real size arriving on the way
+            // back (the snapshot size being undone) lands first and clears it.
+            .task(id: scenePhase) {
+                guard scenePhase != .background, held != nil else { return }
+                try? await Task.sleep(for: .milliseconds(300))
+                guard !Task.isCancelled, let pending = held else { return }
+                held = nil
+                apply(pending)
+            }
+    }
+
+    private func apply(_ new: CGSize) {
+        guard new != size else { return }
+        LifecycleLog.log("\(label) size \(Self.text(size)) → \(Self.text(new)) (\(scenePhase))")
+        size = new
+    }
+
+    private static func text(_ size: CGSize) -> String { "\(Int(size.width))x\(Int(size.height))" }
+}
+
 struct WerkColumns: Layout {
     var columns: Int
     var spacing: CGFloat

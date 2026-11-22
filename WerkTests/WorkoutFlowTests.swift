@@ -168,45 +168,7 @@ final class WorkoutFlowTests: XCTestCase {
         XCTAssertEqual(cue.exercise, "")
     }
 
-    func testScrollRestoresLastInteractionEvenAfterRestAndExerciseAreFinished() {
-        let s = session()
-        s.focusedExerciseOrder = 2; s.focusedSetIndex = 1
-        s.workingSets(forOrder: 2).forEach { $0.completed = true }
-        XCTAssertEqual(WorkoutFlow.nextSet(in: s)?.order, 0)
-        XCTAssertEqual(WorkoutFlow.scrollExerciseOrder(in: s, availableOrders: [0, 1, 2]), 2)
-        s.sortedLogs.forEach { $0.completed = true }
-        XCTAssertEqual(WorkoutFlow.scrollExerciseOrder(in: s, availableOrders: [0, 1, 2]), 2)
-        // Warm-up interactions restore the same exercise card.
-        s.focusedSetIndex = 0; s.workingSets(forOrder: 2)[0].isWarmup = true
-        XCTAssertEqual(WorkoutFlow.scrollExerciseOrder(in: s, availableOrders: [0, 1, 2]), 2)
-    }
-
-    func testScrollTargetHandlesRemovedSetsExercisesAndMissingPrescriptions() {
-        let s = session()
-        s.focusedExerciseOrder = 2; s.focusedSetIndex = 9
-        XCTAssertEqual(WorkoutFlow.scrollExerciseOrder(in: s, availableOrders: [0, 1, 2]), 2)
-        s.setLogs?.removeAll { $0.order == 2 }
-        XCTAssertEqual(WorkoutFlow.scrollExerciseOrder(in: s, availableOrders: [0, 1]), 0)
-        // A row with no rendered prescription must never become a dangling scroll target.
-        s.focusedExerciseOrder = 0; s.focusedSetIndex = 0
-        XCTAssertEqual(WorkoutFlow.scrollExerciseOrder(in: s, availableOrders: [1]), 1)
-        XCTAssertNil(WorkoutFlow.scrollExerciseOrder(in: s, availableOrders: []))
-    }
-
-    func testScrollTargetDoesNotLeakBetweenWorkoutsOrScrollUnstartedResolvedSessions() {
-        let a = session(); a.focusedExerciseOrder = 2; a.focusedSetIndex = 1
-        let b = session()
-        XCTAssertEqual(WorkoutFlow.scrollExerciseOrder(in: a, availableOrders: [0, 1, 2]), 2)
-        XCTAssertEqual(WorkoutFlow.scrollExerciseOrder(in: b, availableOrders: [0, 1, 2]), 0)
-        b.startedAt = nil
-        XCTAssertNil(WorkoutFlow.scrollExerciseOrder(in: b, availableOrders: [0, 1, 2]))
-        a.isComplete = true
-        XCTAssertNil(WorkoutFlow.scrollExerciseOrder(in: a, availableOrders: [0, 1, 2]))
-        a.isComplete = false; a.isSkipped = true
-        XCTAssertNil(WorkoutFlow.scrollExerciseOrder(in: a, availableOrders: [0, 1, 2]))
-    }
-
-    func testScrollTargetSurvivesReopeningThePersistentStore() throws {
+    func testFocusSurvivesReopeningThePersistentStore() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -223,8 +185,8 @@ final class WorkoutFlowTests: XCTestCase {
         let container = try ModelContainer(for: schema, configurations: [configuration])
         let context = ModelContext(container)
         let restored = try XCTUnwrap(context.fetch(FetchDescriptor<WorkoutSession>()).first)
+        XCTAssertEqual(restored.focusedExerciseOrder, 2)
         XCTAssertEqual(restored.focusedSetIndex, 1)
-        XCTAssertEqual(WorkoutFlow.scrollExerciseOrder(in: restored, availableOrders: [0, 1, 2]), 2)
     }
 
     func testRelaunchResumesTheWorkoutOwningTheRestEvenOnANonRecommendedDay() throws {
@@ -513,150 +475,5 @@ final class RestCountdownTests: XCTestCase {
         XCTAssertEqual(value.state.restTotal, 150)
         XCTAssertTrue(value.adjust(by: -15, now: now.addingTimeInterval(10)))
         XCTAssertEqual(value.state.restTotal, 135)
-    }
-
-    func testColdLaunchRestoresActiveExercise() {
-        typealias P = WorkoutScrollRestorePolicy
-        XCTAssertEqual(P.action(for: .appeared, hasSavedPosition: false, firstMountInProcess: true,
-                                positionIntact: false), .restoreActiveExercise)
-    }
-
-    func testRemountReappliesSavedPositionInsteadOfJumpingToActiveExercise() {
-        typealias P = WorkoutScrollRestorePolicy
-        // Background return / scene recreation rebuilds the list at the top: put the user back.
-        for event in [P.Event.appeared, .returnedFromBackground] {
-            XCTAssertEqual(P.action(for: event, hasSavedPosition: true, firstMountInProcess: false,
-                                    positionIntact: false), .reapplySavedPosition)
-        }
-    }
-
-    func testNewProcessWithPersistedPositionReappliesItInsteadOfActiveExercise() {
-        typealias P = WorkoutScrollRestorePolicy
-        // First mount in a new process; the saved position came from disk.
-        XCTAssertEqual(P.action(for: .appeared, hasSavedPosition: true, firstMountInProcess: true,
-                                positionIntact: false), .reapplySavedPosition)
-        XCTAssertEqual(P.action(for: .appeared, hasSavedPosition: false, firstMountInProcess: true,
-                                positionIntact: false), .restoreActiveExercise)
-    }
-
-    func testMissingSavedOrderFallsBackToActiveExercise() {
-        typealias P = WorkoutScrollRestorePolicy
-        XCTAssertEqual(P.resolvedSavedOrder(3, availableOrders: [0, 1, 3]), 3)
-        XCTAssertNil(P.resolvedSavedOrder(5, availableOrders: [0, 1, 3]))
-        XCTAssertNil(P.resolvedSavedOrder(nil, availableOrders: [0, 1, 3]))
-    }
-
-    func testOnlyUserScrollingRecordsPosition() {
-        typealias P = WorkoutScrollRestorePolicy
-        XCTAssertFalse(P.shouldRecordPosition(userScrolled: false, state: .idle))
-        XCTAssertTrue(P.shouldRecordPosition(userScrolled: true, state: .idle))
-        XCTAssertFalse(P.shouldRecordPosition(userScrolled: true, state: .decelerating))
-    }
-
-    func testForegroundJumpDetection() {
-        typealias P = WorkoutScrollRestorePolicy
-        func jump(_ old: CGFloat = 900, _ new: CGFloat = 0, secs: TimeInterval = 1, user: Bool = false,
-                  kb: Bool = false, n: Int = 0) -> Bool {
-            P.isForegroundJump(oldOffset: old, newOffset: new, secondsSinceForeground: secs,
-                               userInteracting: user, keyboardUp: kb, correctionsSoFar: n)
-        }
-        XCTAssertTrue(jump())
-        XCTAssertTrue(jump(900, 500))
-        XCTAssertFalse(jump(secs: 3.5))
-        XCTAssertFalse(jump(kb: true))
-        XCTAssertFalse(jump(user: true))
-        XCTAssertFalse(jump(n: 3))
-        XCTAssertFalse(jump(900, 800))   // small drift
-        XCTAssertFalse(jump(100, 0))     // already near the top
-    }
-
-    func testListJumpDetection() {
-        typealias P = WorkoutScrollRestorePolicy
-        XCTAssertTrue(P.listJumped(current: 0, saved: 4, userScrolling: false))
-        XCTAssertFalse(P.listJumped(current: 4, saved: 4, userScrolling: false))
-        XCTAssertFalse(P.listJumped(current: 3, saved: 4, userScrolling: false))
-        XCTAssertFalse(P.listJumped(current: 0, saved: 4, userScrolling: true))
-        XCTAssertFalse(P.listJumped(current: nil, saved: 4, userScrolling: false))
-    }
-
-    private func scrollStore() -> PersistedScrollPositions {
-        let suite = "WorkoutFlowTests.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defaults.removePersistentDomain(forName: suite)
-        return PersistedScrollPositions(defaults: defaults)
-    }
-
-    func testPersistedScrollPositionRoundTripIsolationAndClear() {
-        let store = scrollStore()
-        let now = Date()
-        XCTAssertNil(store.position(for: "a", now: now))
-        store.save(order: 3, for: "a", now: now)
-        store.save(order: 5, for: "b", now: now)
-        XCTAssertEqual(store.position(for: "a", now: now), 3)
-        XCTAssertEqual(store.position(for: "b", now: now), 5)
-        store.save(order: 4, for: "a", now: now)
-        XCTAssertEqual(store.position(for: "a", now: now), 4)
-        store.clear("a")
-        XCTAssertNil(store.position(for: "a", now: now))
-        XCTAssertEqual(store.position(for: "b", now: now), 5)
-    }
-
-    func testPersistedScrollPositionPrunesOldAndExcessEntries() {
-        let store = scrollStore()
-        let now = Date()
-        store.save(order: 1, for: "old", now: now.addingTimeInterval(-40 * 3600))
-        XCTAssertNil(store.position(for: "old", now: now))
-        store.save(order: 2, for: "x", now: now)   // pruning drops "old" on write
-        for i in 0..<6 { store.save(order: i, for: "w\(i)", now: now.addingTimeInterval(Double(i))) }
-        let later = now.addingTimeInterval(10)
-        XCTAssertNil(store.position(for: "w0", now: later))
-        XCTAssertNil(store.position(for: "w1", now: later))
-        XCTAssertEqual(store.position(for: "w5", now: later), 5)
-        XCTAssertEqual(store.position(for: "w2", now: later), 2)
-    }
-
-    func testIntactPositionIsNeverMoved() {
-        typealias P = WorkoutScrollRestorePolicy
-        for event in [P.Event.appeared, .returnedFromBackground] {
-            XCTAssertEqual(P.action(for: event, hasSavedPosition: true, firstMountInProcess: false,
-                                    positionIntact: true), .skip)
-        }
-    }
-
-    func testRemountWithNothingSavedDoesNotRelaunchRestore() {
-        typealias P = WorkoutScrollRestorePolicy
-        XCTAssertEqual(P.action(for: .appeared, hasSavedPosition: false, firstMountInProcess: false,
-                                positionIntact: false), .skip)
-        XCTAssertEqual(P.action(for: .returnedFromBackground, hasSavedPosition: false, firstMountInProcess: true,
-                                positionIntact: false), .skip)
-    }
-
-    func testRestEndNeverScrolls() {
-        typealias P = WorkoutScrollRestorePolicy
-        for saved in [false, true] {
-            for first in [false, true] {
-                for intact in [false, true] {
-                    XCTAssertEqual(P.action(for: .restEnded, hasSavedPosition: saved, firstMountInProcess: first,
-                                            positionIntact: intact), .skip)
-                }
-            }
-        }
-    }
-
-    func testScrollRestorePolicyDefersWhileUserIsScrolling() {
-        typealias P = WorkoutScrollRestorePolicy
-        XCTAssertEqual(P.decision(for: .idle), .restore)
-        for busy in [P.ScrollState.interacting, .decelerating, .animating] {
-            XCTAssertEqual(P.decision(for: busy), .deferUntilIdle)
-        }
-    }
-
-    func testScrollRestorePinIsReleasedOnceWhenIdleAndNeverBefore() {
-        typealias P = WorkoutScrollRestorePolicy
-        XCTAssertFalse(P.shouldReleasePin(awaitingRelease: true, scroll: .animating))
-        XCTAssertFalse(P.shouldReleasePin(awaitingRelease: true, scroll: .interacting))
-        XCTAssertTrue(P.shouldReleasePin(awaitingRelease: true, scroll: .idle))
-        // Once released the flag is cleared, so later idle transitions never re-pin.
-        XCTAssertFalse(P.shouldReleasePin(awaitingRelease: false, scroll: .idle))
     }
 }

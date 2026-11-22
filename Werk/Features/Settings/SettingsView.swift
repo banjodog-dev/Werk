@@ -284,6 +284,10 @@ struct SettingsView: View {
             InfoRow(label: "App", value: "Werk")
             Text("AI designs your split; a deterministic engine auto-progresses load and reps each week on a build/deload wave.")
                 .font(.footnote).foregroundStyle(Theme.secondaryText)
+            ShareLink("Share diagnostics log", item: LifecycleLog.fileURL)
+                .font(.footnote)
+            Button("Clear log") { LifecycleLog.clear() }
+                .font(.footnote)
         }
     }
 

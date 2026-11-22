@@ -8,6 +8,8 @@ struct RootView: View {
 
     private var activeProgramme: Programme? { WorkoutService.preferredProgramme(in: activePrograms) }
 
+    init() { LifecycleLog.log("RootView init") }
+
     var body: some View {
         Group {
             if let programme = activeProgramme {
@@ -25,7 +27,11 @@ struct RootView: View {
                 NotificationNavigation.shared.workoutRequest += 1
             }
         }
+        .onAppear { LifecycleLog.log("RootView appear") }
+        .onDisappear { LifecycleLog.log("RootView disappear") }
         .task(id: activeProgramme?.uuid) {
+            // nil here means the onboarding branch replaced the whole tab view.
+            LifecycleLog.log("RootView programme \(activeProgramme?.uuid ?? "nil") (\(activePrograms.count) active)")
             // One-time backfill for programmes created before the load-model rework.
             if let programme = activeProgramme {
                 WorkoutService.migrateLoadModel(programme, context: context)
@@ -60,6 +66,11 @@ struct MainTabView: View {
         #endif
     }()
 
+    init(programme: Programme) {
+        self.programme = programme
+        LifecycleLog.log("MainTabView init")
+    }
+
     var body: some View {
         TabView(selection: $selection) {
             TodayView(programme: programme)
@@ -78,5 +89,7 @@ struct MainTabView: View {
         .onChange(of: navigation.workoutRequest, initial: true) { _, value in
             if value > 0 { selection = 0 }
         }
+        .onAppear { LifecycleLog.log("MainTabView appear") }
+        .onDisappear { LifecycleLog.log("MainTabView disappear") }
     }
 }
