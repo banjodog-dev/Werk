@@ -109,42 +109,209 @@ struct RestLiveActivity: Widget {
                 }
             }
         } compactLeading: {
-            if state.isPaused {
-                Image(systemName: "pause.fill").foregroundStyle(werkAccent)
-            } else if state.isGo {
-                Image(systemName: "checkmark.circle.fill").foregroundStyle(werkAccent)
-            } else if state.isResting {
-                restRing(state).frame(width: 22, height: 22)
-            } else {
-                Image(systemName: "dumbbell.fill").foregroundStyle(werkAccent)
-            }
+            IslandCompactLeading(state: state, attributes: attributes)
         } compactTrailing: {
-            if state.isPaused {
-                workoutClock(state, attributes).font(.caption.monospacedDigit().bold())
-                    .foregroundStyle(werkAccent).lineLimit(1).minimumScaleFactor(0.7).frame(width: 56, alignment: .trailing)
-            } else if state.isGo {
-                Text("Go").font(.caption.bold()).foregroundStyle(werkAccent).lineLimit(1)
-            } else if state.isResting {
-                // Fixed width sized for "99:59" in bold monospaced digits, so it never truncates to "0:…".
-                restCountdown(state).font(.system(.caption, design: .monospaced).bold())
-                    .foregroundStyle(werkAccent).lineLimit(1).frame(width: 46, alignment: .trailing)
-            } else {
-                workoutClock(state, attributes).font(.caption.monospacedDigit().bold())
-                    .foregroundStyle(werkAccent).lineLimit(1).minimumScaleFactor(0.7).frame(width: 56, alignment: .trailing)
-            }
+            IslandCompactTrailing(state: state, attributes: attributes)
         } minimal: {
-            if state.isPaused {
-                Image(systemName: "pause.fill").foregroundStyle(werkAccent)
-            } else if state.isGo {
-                Image(systemName: "checkmark.circle.fill").foregroundStyle(werkAccent)
-            } else if state.isResting {
-                restRing(state).frame(width: 17, height: 17)
-            } else {
-                Image(systemName: "dumbbell.fill").foregroundStyle(werkAccent)
-            }
+            IslandMinimal(state: state, attributes: attributes)
         }
         .widgetURL(URL(string: state.isResting ? "werk://rest" : "werk://today"))
     }
+}
+
+// MARK: - Dynamic Island compact / minimal
+//
+// The SAME views render in the horizontal iPhone island (leading left of the camera, trailing right)
+// and the iPhone Duo cover's vertical pill (leading above, trailing below; ~44 pt wide). So every
+// region is one self-contained, centred piece — a ring or badge on the leading side, a centred
+// readout on the trailing side — never a bare glyph next to a stray number, and nothing has a fixed
+// overflow width or trailing alignment. Content sits straight on the island (no backing plate).
+// `IslandPreviewHost.swift` renders these exact views inside mock island chrome.
+
+/// Sizes shared by the island regions and their previews.
+enum IslandMetrics {
+    /// Compact leading ring / badge: fits the ~37 pt horizontal island and the ~44 pt-wide pill.
+    static let leadingDiameter: CGFloat = 36
+    /// Minimal ring / badge: fills the minimal slot (~37 pt horizontal, 44 pt in the pill).
+    static let minimalDiameter: CGFloat = 38
+    /// Rest ring (and completed Go ring) stroke: thin, so the hole stays wide enough for "0:00".
+    static let ringStroke: CGFloat = 2.5
+    /// Smallest digit size worth putting inside a ring. A ring whose hole can't fit "0:00" at this
+    /// size is drawn without text (compact trailing already shows the time).
+    static let minRingDigitSize: CGFloat = 13
+    /// Compact trailing readout size (rest countdown, workout clock, "Go").
+    static let trailingFontSize: CGFloat = 16
+}
+
+/// Compact leading: rest = draining ring with the time inside; Go = check in a full ring;
+/// paused / working = a tinted badge.
+struct IslandCompactLeading: View {
+    let state: RestActivityAttributes.ContentState
+    let attributes: RestActivityAttributes
+
+    var body: some View {
+        let d = IslandMetrics.leadingDiameter
+        if state.isPaused {
+            IslandBadge(systemName: "pause.fill", diameter: d)
+        } else if state.isGo {
+            GoRing(diameter: d) {
+                Image(systemName: "checkmark").font(.system(size: d * 0.4, weight: .heavy))
+            }
+        } else if state.isResting {
+            RestRingGauge(state: state, diameter: d)
+        } else {
+            IslandBadge(systemName: "dumbbell.fill", diameter: d)
+        }
+    }
+}
+
+/// Compact trailing: one centred readout — rest countdown, workout clock (live or frozen), or "Go".
+/// Each sits in the footprint of a template string, so the island takes the readout's natural
+/// width rather than stretching, and only shrinks if the slot is narrower than that.
+struct IslandCompactTrailing: View {
+    let state: RestActivityAttributes.ContentState
+    let attributes: RestActivityAttributes
+
+    var body: some View {
+        let font = islandDigits(IslandMetrics.trailingFontSize)
+        Group {
+            if state.isGo {
+                Text("Go").font(.system(size: IslandMetrics.trailingFontSize + 1, weight: .bold))
+                    .lineLimit(1).minimumScaleFactor(0.6)
+            } else if state.isResting {
+                TemplateFitted(text: restCountdown(state), template: "0:00", font: font)
+            } else {
+                // Working or paused. Template chosen when rendered; past an hour the clock gains
+                // an "h:" field and minimumScaleFactor absorbs it until the next update.
+                let hours = state.elapsedSeconds(startedAt: attributes.startedAt) >= 3600
+                TemplateFitted(text: workoutClock(state, attributes), template: hours ? "0:00:00" : "00:00", font: font)
+            }
+        }
+        .foregroundStyle(werkAccent)
+    }
+}
+
+/// Minimal: rest = draining ring with the time inside; Go = "Go" in a full ring;
+/// paused / working = a tinted badge.
+struct IslandMinimal: View {
+    let state: RestActivityAttributes.ContentState
+    let attributes: RestActivityAttributes
+
+    var body: some View {
+        let d = IslandMetrics.minimalDiameter
+        if state.isPaused {
+            IslandBadge(systemName: "pause.fill", diameter: d)
+        } else if state.isGo {
+            GoRing(diameter: d) {
+                Text("Go").font(.system(size: d * 0.4, weight: .bold)).lineLimit(1).minimumScaleFactor(0.6)
+            }
+        } else if state.isResting {
+            RestRingGauge(state: state, diameter: d)
+        } else {
+            IslandBadge(systemName: "dumbbell.fill", diameter: d)
+        }
+    }
+}
+
+/// Draining rest ring with a live `m:ss` countdown centred in its hole ("0:14", "1:21", same format as
+/// compact trailing). The ring stays live through `ProgressView(timerInterval:)` drawn by
+/// `IslandRingStyle` (thin stroke, no system padding, so the hole size is predictable), the digits
+/// through `Text(timerInterval:)`. If the hole is too small for legible "0:00" the ring has no text.
+struct RestRingGauge: View {
+    let state: RestActivityAttributes.ContentState
+    let diameter: CGFloat
+
+    /// Width the readout may use: the ring's inner hole, less a point of air on each side.
+    private var holeWidth: CGFloat { diameter - 2 * IslandMetrics.ringStroke - 2 }
+    /// Condensed bold tabular "0:00" is ≈1.85 em wide; sizing it to 2 em of the hole leaves room for
+    /// the glyph box's corners to clear the ring. (36 pt ring → 14.5 pt digits, 38 pt → 15.5 pt.)
+    private var digitSize: CGFloat { holeWidth / 2 }
+
+    var body: some View {
+        ZStack {
+            ProgressView(timerInterval: restRange(state), countsDown: true) { EmptyView() } currentValueLabel: { EmptyView() }
+                .progressViewStyle(IslandRingStyle(lineWidth: IslandMetrics.ringStroke))
+                .accessibilityHidden(true)
+            if digitSize >= IslandMetrics.minRingDigitSize {
+                TemplateFitted(text: restCountdown(state), template: "0:00", font: islandDigits(digitSize))
+                    .frame(maxWidth: holeWidth)
+            }
+        }
+        .foregroundStyle(werkAccent)
+        .frame(width: diameter, height: diameter)
+        .clipShape(Circle())
+    }
+}
+
+/// Thin circular gauge for the island: a faint full track plus an accent arc trimmed to
+/// `fractionCompleted` (counting down, so it drains), starting at 12 o'clock. The stroke is inset by
+/// half its width so it sits entirely inside the frame; the hole is `diameter − 2 × lineWidth`.
+private struct IslandRingStyle: ProgressViewStyle {
+    let lineWidth: CGFloat
+
+    func makeBody(configuration: Configuration) -> some View {
+        let fraction = min(max(configuration.fractionCompleted ?? 0, 0), 1)
+        ZStack {
+            Circle()
+                .stroke(werkAccent.opacity(0.22), lineWidth: lineWidth)
+            Circle()
+                .trim(from: 0, to: fraction)
+                .stroke(werkAccent, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+        }
+        .padding(lineWidth / 2)
+    }
+}
+
+/// Centres `text` in the footprint of `template` (a hidden copy sets the size), so live timers, which
+/// would otherwise take every point offered, size to their content. If the slot is narrower than the
+/// template, or the value outgrows it, the text scales down instead of truncating to "0:…".
+private struct TemplateFitted: View {
+    let text: Text
+    let template: String
+    let font: Font
+
+    var body: some View {
+        Text(verbatim: template).font(font).lineLimit(1).minimumScaleFactor(0.6).hidden()
+            .padding(.horizontal, 1) // slack for sub-point rounding so equal-width values never clip
+            .overlay {
+                text.font(font).lineLimit(1).minimumScaleFactor(0.6)
+                    .multilineTextAlignment(.center)
+            }
+    }
+}
+
+/// A full accent ring around a short mark (a check, or "Go"): the rest ring, completed.
+private struct GoRing<Mark: View>: View {
+    let diameter: CGFloat
+    @ViewBuilder let mark: () -> Mark
+
+    var body: some View {
+        mark()
+            .foregroundStyle(werkAccent)
+            .frame(width: diameter, height: diameter)
+            .overlay { Circle().strokeBorder(werkAccent, lineWidth: IslandMetrics.ringStroke) }
+    }
+}
+
+/// An SF Symbol on a soft accent disc: a whole composition, never a bare glyph.
+private struct IslandBadge: View {
+    let systemName: String
+    let diameter: CGFloat
+
+    var body: some View {
+        Image(systemName: systemName)
+            .font(.system(size: diameter * 0.4, weight: .bold))
+            .foregroundStyle(werkAccent)
+            .frame(width: diameter, height: diameter)
+            .background(Circle().fill(werkAccent.opacity(0.2)))
+    }
+}
+
+/// Bold, condensed, tabular digits: wide enough to read at island sizes, narrow enough that "9:59"
+/// fits inside a ring and "17:23" fits the ~44 pt pill.
+private func islandDigits(_ size: CGFloat) -> Font {
+    .system(size: size, weight: .bold).width(.condensed).monospacedDigit()
 }
 
 // MARK: - Lock screen / Apple Watch Smart Stack
@@ -390,13 +557,6 @@ private struct LockPillButtonStyle: ButtonStyle {
             .opacity(configuration.isPressed ? 0.6 : 1)
             .contentShape(Capsule())
     }
-}
-
-/// Circular ring that drains over the rest period (solid accent; empty labels so no "0%" text).
-private func restRing(_ s: RestActivityAttributes.ContentState) -> some View {
-    ProgressView(timerInterval: restRange(s), countsDown: true) { EmptyView() } currentValueLabel: { EmptyView() }
-        .progressViewStyle(.circular)
-        .tint(werkAccent)
 }
 
 /// "Set 3 of 4 · 60 kg × 8". `nextSet` is preformatted by the app and may already start with the
