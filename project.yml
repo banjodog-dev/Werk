@@ -13,7 +13,7 @@ settings:
   base:
     SWIFT_VERSION: "6.0"
     MARKETING_VERSION: "1.2.2"
-    CURRENT_PROJECT_VERSION: 68   # build number — bump before each TestFlight upload
+    CURRENT_PROJECT_VERSION: 69   # build number — bump before each TestFlight upload
     GENERATE_INFOPLIST_FILE: YES
     DEVELOPMENT_TEAM: BFVFN4P4M2   # "Ryan Hartigan" team — set here so it survives regeneration
     CODE_SIGN_STYLE: Automatic
