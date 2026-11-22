@@ -136,15 +136,15 @@ enum IslandMetrics {
     static let minimalDiameter: CGFloat = 38
     /// Rest ring (and completed Go ring) stroke: thin, so the hole stays wide enough for "0:00".
     static let ringStroke: CGFloat = 2.5
-    /// Smallest digit size worth putting inside a ring. A ring whose hole can't fit "0:00" at this
-    /// size is drawn without text (compact trailing already shows the time).
+    /// Smallest digit size worth putting inside the minimal rest ring. A ring whose hole can't fit
+    /// "0:00" at this size is drawn without text. (The compact leading ring never has text.)
     static let minRingDigitSize: CGFloat = 13
     /// Compact trailing readout size (rest countdown, workout clock, "Go").
     static let trailingFontSize: CGFloat = 16
 }
 
-/// Compact leading: rest = draining ring with the time inside; Go = check in a full ring;
-/// paused / working = a tinted badge.
+/// Compact leading: the glanceable shape only — never a time or "Go", which compact trailing owns.
+/// Rest = an empty draining ring; Go = check in a full ring; paused / working = a tinted badge.
 struct IslandCompactLeading: View {
     let state: RestActivityAttributes.ContentState
     let attributes: RestActivityAttributes
@@ -158,7 +158,8 @@ struct IslandCompactLeading: View {
                 Image(systemName: "checkmark").font(.system(size: d * 0.4, weight: .heavy))
             }
         } else if state.isResting {
-            RestRingGauge(state: state, diameter: d)
+            // Ring only: the countdown is in compact trailing, so it must not repeat here.
+            RestRingGauge(state: state, diameter: d, showsTime: false)
         } else {
             IslandBadge(systemName: "dumbbell.fill", diameter: d)
         }
@@ -213,13 +214,16 @@ struct IslandMinimal: View {
     }
 }
 
-/// Draining rest ring with a live `m:ss` countdown centred in its hole ("0:14", "1:21", same format as
-/// compact trailing). The ring stays live through `ProgressView(timerInterval:)` drawn by
-/// `IslandRingStyle` (thin stroke, no system padding, so the hole size is predictable), the digits
-/// through `Text(timerInterval:)`. If the hole is too small for legible "0:00" the ring has no text.
+/// Draining rest ring, optionally with a live `m:ss` countdown centred in its hole ("0:14", "1:21",
+/// same format as compact trailing). The ring stays live through `ProgressView(timerInterval:)` drawn
+/// by `IslandRingStyle` (thin stroke, no system padding, so the hole size is predictable), the digits
+/// through `Text(timerInterval:)`. Minimal (one slot) shows the time; compact leading passes
+/// `showsTime: false` because compact trailing already shows it. If the hole is too small for legible
+/// "0:00" the ring has no text either way.
 struct RestRingGauge: View {
     let state: RestActivityAttributes.ContentState
     let diameter: CGFloat
+    var showsTime: Bool = true
 
     /// Width the readout may use: the ring's inner hole, less a point of air on each side.
     private var holeWidth: CGFloat { diameter - 2 * IslandMetrics.ringStroke - 2 }
@@ -232,7 +236,7 @@ struct RestRingGauge: View {
             ProgressView(timerInterval: restRange(state), countsDown: true) { EmptyView() } currentValueLabel: { EmptyView() }
                 .progressViewStyle(IslandRingStyle(lineWidth: IslandMetrics.ringStroke))
                 .accessibilityHidden(true)
-            if digitSize >= IslandMetrics.minRingDigitSize {
+            if showsTime && digitSize >= IslandMetrics.minRingDigitSize {
                 TemplateFitted(text: restCountdown(state), template: "0:00", font: islandDigits(digitSize))
                     .frame(maxWidth: holeWidth)
             }
