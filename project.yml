@@ -80,6 +80,7 @@ targets:
       - path: Werk/Live/RestLiveActivityIntents.swift
       - path: Werk/Live/RestNotifications.swift
       - path: Werk/Live/RestCountdown.swift
+      - path: Werk/Live/RestTimeLabel.swift
       - path: Werk/Live/RestActivityController.swift
     settings:
       base:
