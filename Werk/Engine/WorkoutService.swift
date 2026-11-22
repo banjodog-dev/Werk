@@ -377,12 +377,13 @@ enum WorkoutService {
     static func deduplicateProgrammes(context: ModelContext) {
         let all = (try? context.fetch(FetchDescriptor<Programme>())) ?? []
         let groups = Dictionary(grouping: all, by: \.uuid)
-        var changed = false
+        var deleted: [String] = []
         for (_, dups) in groups where dups.count > 1 {
             let keep = preferredProgramme(in: dups) ?? dups[0]
-            for p in dups where p !== keep { context.delete(p); changed = true }
+            for p in dups where p !== keep { deleted.append("\(p.persistentModelID)"); context.delete(p) }
         }
-        if changed { try? context.save() }
+        if !deleted.isEmpty { try? context.save() }
+        LifecycleLog.log("dedup programmes: \(all.count) fetched, \(groups.count) uuids, deleted \(deleted.count)\(deleted.isEmpty ? "" : ": " + deleted.joined(separator: ", "))")
         deduplicateSessions(context: context)   // CloudKit can duplicate sessions independently
     }
 
@@ -422,7 +423,7 @@ enum WorkoutService {
     /// same slot with a DIFFERENT date or set count are distinct work (a legit re-do), never merged.
     static func deduplicateSessions(context: ModelContext) {
         let all = (try? context.fetch(FetchDescriptor<WorkoutSession>())) ?? []
-        var changed = false
+        var deleted: [String] = []
 
         // First group only on scalar columns. The old implementation touched `setLogs` for every
         // historical session on every launch merely to construct a key; with CloudKit-backed faults
@@ -441,18 +442,20 @@ enum WorkoutService {
                     let keptDone = (kept.setLogs ?? []).filter(\.completed).count
                     let sessionDone = (session.setLogs ?? []).filter(\.completed).count
                     if sessionDone > keptDone {
+                        deleted.append("\(kept.persistentModelID)")
                         context.delete(kept)
                         seenBySetCount[setCount] = session
                     } else {
+                        deleted.append("\(session.persistentModelID)")
                         context.delete(session)
                     }
-                    changed = true
                 } else {
                     seenBySetCount[setCount] = session
                 }
             }
         }
-        if changed { try? context.save() }
+        if !deleted.isEmpty { try? context.save() }
+        LifecycleLog.log("dedup sessions: \(all.count) fetched, \(candidates.values.filter { $0.count > 1 }.count) colliding, deleted \(deleted.count)\(deleted.isEmpty ? "" : ": " + deleted.joined(separator: ", "))")
     }
 
     /// Backfill: an older AI-designed programme may have stored the *requested* days/week while
@@ -551,7 +554,6 @@ enum WorkoutService {
         clearOneOffs(programmeID: session.programmeID, dayIndex: session.dayIndex, context: context)
         session.countsTowardProgrammeWeek = !session.isBonus
         session.isSkipped = true
-        if let id = WorkoutFlow.workoutID(for: session) { PersistedScrollPositions().clear(id) }
         try? context.save()
     }
 
@@ -600,7 +602,6 @@ enum WorkoutService {
     /// Cancel an in-progress session: discard it (and its set logs) entirely without advancing
     /// the sequence. The same workout comes back fresh next time — nothing logged or progressed.
     static func cancel(_ session: WorkoutSession, context: ModelContext) {
-        if let id = WorkoutFlow.workoutID(for: session) { PersistedScrollPositions().clear(id) }
         clearOneOffs(programmeID: session.programmeID, dayIndex: session.dayIndex, context: context)
         context.delete(session)
         try? context.save()
@@ -3083,9 +3084,7 @@ enum WorkoutService {
             var recovery = session.recovery; recovery.completedAt = Date(); session.recovery = recovery
         }
         guard let day = programme.allDays.first(where: { $0.dayIndex == session.dayIndex }) else {
-            session.isComplete = true
-            if let id = WorkoutFlow.workoutID(for: session) { PersistedScrollPositions().clear(id) }
-            try? context.save(); return nil
+            session.isComplete = true; try? context.save(); return nil
         }
 
         var lifts: [SessionSummary.Lift] = []
@@ -3288,7 +3287,6 @@ enum WorkoutService {
         }
 
         session.isComplete = true
-        if let id = WorkoutFlow.workoutID(for: session) { PersistedScrollPositions().clear(id) }
         try? context.save()
 
         // Count PR sets session-wide (one-off add-ons included — a record is a record even on a
@@ -3416,7 +3414,6 @@ enum WorkoutService {
             for p in day.sortedPrescriptions where p.oneOff { context.delete(p) }
         }
         session.isComplete = true
-        if let id = WorkoutFlow.workoutID(for: session) { PersistedScrollPositions().clear(id) }
         try? context.save()
 
         // Travel PRs are real lifts (heavier hotel dumbbells still count) — surface them even

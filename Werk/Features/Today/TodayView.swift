@@ -12,7 +12,7 @@ struct TodayView: View {
     @Query private var profiles: [TrainingProfile]
     @AppStorage(displayUnitsDefaultsKey) private var displayOverrideRaw = DisplayUnitsPreference.follow.rawValue
     @State private var session: WorkoutSession?
-    @State private var containerWidth: CGFloat = 0   // drives the inline title in the wide split
+    @State private var containerSize = CGSize.zero   // drives the inline title in the wide split
     @State private var reloadToken = 0
     @State private var selectedDayIndex: Int?       // nil ⇒ follow the recommended next day
     @State private var showSkipConfirm = false
@@ -26,6 +26,11 @@ struct TodayView: View {
     @State private var showWeekCarryover = false
     @State private var showTravelCompletionChoice = false
     @AppStorage("werk.week-carryover-dismissed") private var dismissedWeekCarryoverID = ""
+
+    init(programme: Programme) {
+        self.programme = programme
+        LifecycleLog.log("TodayView init")
+    }
 
     private var plan: WorkoutService.WeekPlan? {
         if let plan = WorkoutService.weekPlan(for: programme, context: context) { return plan }
@@ -74,7 +79,7 @@ struct TodayView: View {
     }
 
     private var isSplit: Bool {
-        session != nil && WerkLayout.columnCount(forContainerWidth: containerWidth) == 2
+        session != nil && WerkLayout.columnCount(forContainerWidth: containerSize.width) == 2
     }
 
     var body: some View {
@@ -149,7 +154,7 @@ struct TodayView: View {
                     .werkReadableWidth()
                 }
             }
-            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { containerWidth = $0 }
+            .modifier(ActiveSceneSize(size: $containerSize, label: "TodayView"))
             .background { ThemeCanvas() }
             .navigationTitle("Today")
             // In the wide split both panes scroll. A collapsing large title follows whichever pane
@@ -196,6 +201,8 @@ struct TodayView: View {
                 }
             }
         }
+        .onAppear { LifecycleLog.log("TodayView appear") }
+        .onDisappear { LifecycleLog.log("TodayView disappear") }
         .alert("Bonus workout unavailable", isPresented: Binding(get: { bonusError != nil }, set: { if !$0 { bonusError = nil } })) {
             Button("OK", role: .cancel) { bonusError = nil }
         } message: { Text(bonusError ?? "") }
@@ -307,6 +314,9 @@ struct TodayView: View {
     }
 
     private func resolveSession() {
+        defer {
+            LifecycleLog.log("TodayView resolve reloadToken=\(reloadToken) → \(session.map { "\($0.stableSlotID) \($0.persistentModelID)" } ?? "nil")")
+        }
         if let session, session.isBonus, !session.isComplete, !session.isSkipped { return }
         let currentWeek = plan?.week ?? programme.totalWeeks
         if selectedDayIndex == nil, session == nil,
@@ -493,19 +503,6 @@ private struct RestRailRing: View {
     }
 }
 
-/// Process-wide scroll memory per workout. `@State` dies when SwiftUI remounts the list (background
-/// return, scene recreation, rotation), so the position lives here. A workout with no entry has never
-/// mounted in this process, which is how a cold launch is told apart from a remount.
-@MainActor enum WorkoutScrollMemory {
-    static var mounted = Set<String>()
-    static var positions = [String: Int]()
-    /// When the app last became active; bounds the foreground jump guard.
-    static var foregroundedAt = Date.distantPast {
-        didSet { corrections = 0 }
-    }
-    static var corrections = 0
-}
-
 private struct SessionScroll: View {
     @Bindable var session: WorkoutSession
     let programme: Programme
@@ -520,21 +517,7 @@ private struct SessionScroll: View {
     @Environment(\.scenePhase) private var scenePhase
     @Query private var profiles: [TrainingProfile]
     @AppStorage(displayUnitsDefaultsKey) private var displayOverrideRaw = DisplayUnitsPreference.follow.rawValue
-    @State private var containerWidth: CGFloat = 0
-    @State private var containerHeight: CGFloat = 0
-    @State private var workoutPosition = ScrollPosition(idType: Int.self)
-    @State private var workoutScrollState = WorkoutScrollRestorePolicy.ScrollState.idle
-    @State private var pendingRestore: WorkoutScrollRestorePolicy.Action?
-    /// Set by a restore's `scrollTo(.top)`; cleared when that pin is released (see `releaseRestorePin`).
-    @State private var restorePinned = false
-    @State private var restoreTarget: Int?
-    /// True only once THIS instance has applied a restore or remembered a position. Fresh @State after
-    /// a remount starts false, so a saved position is reapplied. Never infer it from `viewID`, which is
-    /// non-nil at the top of a freshly reset list.
-    @State private var positionEstablished = false
-    /// True once the user's own drag/flick moved the list; only then may an idle phase save the position.
-    @State private var userScrolled = false
-
+    @State private var containerSize = CGSize.zero
     @Environment(\.werkOuterRestRail) private var outerRestRail
     @Environment(\.accessibilityReduceMotion) private var reduceRestMotion
     @State private var restPresented = false
@@ -553,6 +536,21 @@ private struct SessionScroll: View {
     /// Per-exercise "last time" sets + best-ever e1RM, loaded ONCE per session (see `.task` below)
     /// and handed to each card — never fetched inside card/row bodies, which would wreck scrolling.
     @State private var history: [String: WorkoutService.ExerciseHistory] = [:]
+
+    init(session: WorkoutSession, programme: Programme, plan: WorkoutService.WeekPlan, selectedDayIndex: Int,
+         onSelectDay: @escaping (Int) -> Void, onBonus: @escaping () -> Void, onComplete: @escaping () -> Void,
+         onTravel: @escaping (WorkoutService.TravelFocus, Set<Equipment>, Int) -> Void) {
+        _session = Bindable(wrappedValue: session)
+        self.programme = programme
+        self.plan = plan
+        self.selectedDayIndex = selectedDayIndex
+        self.onSelectDay = onSelectDay
+        self.onBonus = onBonus
+        self.onComplete = onComplete
+        self.onTravel = onTravel
+        LifecycleLog.log("SessionScroll init")
+    }
+
     private var workoutCard: WorkoutFlow.Cue {
         WorkoutFlow.cue(in: session, programme: programme, displayUnits: displayUnits)
     }
@@ -594,157 +592,6 @@ private struct SessionScroll: View {
         session.focusedExerciseOrder = log.order
         session.focusedSetIndex = log.setIndex
         try? context.save()   // save before locking; autosave may not run before suspension
-    }
-
-    /// Entry point for every restore event. Mid-gesture (drag, deceleration, animation) the event is
-    /// parked and replayed once the list goes idle, so we never fight the user's finger.
-    private func requestRestore(_ event: WorkoutScrollRestorePolicy.Event) {
-        // The memory outlives this view because a background return / rotation / 1↔2 columns can
-        // rebuild it with fresh @State (list back at the top).
-        guard let id = workoutID else { return }
-        let firstMount = WorkoutScrollMemory.mounted.insert(id).inserted
-        let action = WorkoutScrollRestorePolicy.action(
-            for: event, hasSavedPosition: savedPosition(for: id) != nil,
-            firstMountInProcess: firstMount,
-            positionIntact: positionEstablished)
-        guard action != .skip else { return }
-        switch WorkoutScrollRestorePolicy.decision(for: workoutScrollState) {
-        case .restore: pendingRestore = nil; applyRestore(action)
-        case .skip: break
-        case .deferUntilIdle: pendingRestore = action
-        }
-    }
-
-    private func applyRestore(_ action: WorkoutScrollRestorePolicy.Action) {
-        switch action {
-        case .restoreActiveExercise:
-            let visibleOrders = orders.filter { prescriptionsByOrder[$0] != nil }
-            guard let target = WorkoutFlow.scrollExerciseOrder(in: session, availableOrders: visibleOrders) else { return }
-            restoreWorkoutPosition(to: target)
-        case .reapplySavedPosition:
-            guard let id = workoutID else { return }
-            let visibleOrders = orders.filter { prescriptionsByOrder[$0] != nil }
-            if let target = WorkoutScrollRestorePolicy.resolvedSavedOrder(savedPosition(for: id), availableOrders: visibleOrders) {
-                restoreWorkoutPosition(to: target)
-            } else if visibleOrders.isEmpty {
-                // Layout/prescriptions not resolved yet: retry for up to ~2 s.
-                Task { @MainActor in
-                    for _ in 0..<10 {
-                        try? await Task.sleep(for: .milliseconds(200))
-                        guard workoutScrollState == .idle, !workoutPosition.isPositionedByUser else { return }
-                        if !orders.filter({ prescriptionsByOrder[$0] != nil }).isEmpty {
-                            applyRestore(.reapplySavedPosition)
-                            return
-                        }
-                    }
-                }
-            } else {
-                applyRestore(.restoreActiveExercise)   // saved exercise no longer exists
-            }
-        case .skip: break
-        }
-    }
-
-    /// In-process memory first, then the copy that survives the app being killed while suspended.
-    private func savedPosition(for id: String) -> Int? {
-        WorkoutScrollMemory.positions[id] ?? PersistedScrollPositions().position(for: id)
-    }
-
-    private func saveScrollPosition(_ order: Int, for id: String) {
-        WorkoutScrollMemory.positions[id] = order
-        PersistedScrollPositions().save(order: order, for: id)
-    }
-
-    /// Remember where the user is once the list settles, so a remount can put them back.
-    private func rememberScrollPosition() {
-        guard let id = workoutID, let current = workoutPosition.viewID(type: Int.self) else { return }
-        saveScrollPosition(current, for: id)
-        positionEstablished = true
-        userScrolled = false
-    }
-
-    /// Leaving `.active` while a user scroll is still decelerating (or never reported idle) would lose it.
-    /// Never saves otherwise: a non-user position may be a reset list.
-    private func rememberScrollPositionOnLeavingActive() {
-        guard userScrolled, !restorePinned, pendingRestore == nil else { return }
-        rememberScrollPosition()
-    }
-
-    /// Cause-agnostic foreground guard: the offset snapped toward the top right after foregrounding
-    /// while nobody was touching the list, so put it back at the trusted saved position (bounded).
-    private func correctForegroundJump(old: CGFloat, new: CGFloat) {
-        guard let id = workoutID, let saved = savedPosition(for: id),
-              WorkoutScrollRestorePolicy.isForegroundJump(
-                oldOffset: old, newOffset: new,
-                secondsSinceForeground: Date().timeIntervalSince(WorkoutScrollMemory.foregroundedAt),
-                userInteracting: workoutScrollState != .idle || workoutPosition.isPositionedByUser,
-                keyboardUp: keyboardUp,
-                correctionsSoFar: WorkoutScrollMemory.corrections) else { return }
-        WorkoutScrollMemory.corrections += 1
-        let stamp = WorkoutScrollMemory.foregroundedAt
-        Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(150))
-            for _ in 0..<10 {
-                guard WorkoutScrollMemory.foregroundedAt == stamp, workoutScrollState == .idle,
-                      !workoutPosition.isPositionedByUser, !keyboardUp else { return }
-                if orders.contains(where: { $0 == saved && prescriptionsByOrder[$0] != nil }) {
-                    restoreWorkoutPosition(to: saved)
-                    return
-                }
-                try? await Task.sleep(for: .milliseconds(200))
-            }
-        }
-    }
-
-    /// Defence in depth: if the list jumped on foreground, put it back where the user was.
-    private func reapplyIfListJumped() async {
-        try? await Task.sleep(for: .milliseconds(300))
-        guard let id = workoutID, let saved = savedPosition(for: id), positionEstablished,
-              workoutScrollState == .idle, !restorePinned, pendingRestore == nil,
-              !workoutPosition.isPositionedByUser,
-              WorkoutScrollRestorePolicy.listJumped(current: workoutPosition.viewID(type: Int.self),
-                                                    saved: saved, userScrolling: false),
-              orders.contains(where: { $0 == saved && prescriptionsByOrder[$0] != nil }) else { return }
-        restoreWorkoutPosition(to: saved)
-    }
-
-    private func restoreWorkoutPosition(to target: Int) {
-        // One-shot and instant. Callers are discrete events only (see WorkoutScrollRestorePolicy):
-        // ScrollPosition can keep a requested id pinned through later layout passes, so re-issuing it
-        // on timer ticks or inset changes would drag the list back while the user scrolls. A split
-        // pane that mounts later runs its own onAppear restore.
-        // Bind it only to the workout ScrollView so the companion keeps its independent offset.
-        var transaction = Transaction()
-        transaction.disablesAnimations = true
-        withTransaction(transaction) { workoutPosition.scrollTo(id: target, anchor: .top) }
-        restorePinned = true
-        restoreTarget = target
-        positionEstablished = true
-        if let id = workoutID { saveScrollPosition(target, for: id) }
-        // A non-animated scrollTo often fires no phase change, so when already idle release on the next
-        // run loop (letting scrollTo land first). Non-idle states release via onScrollPhaseChange.
-        if workoutScrollState == .idle {
-            Task { @MainActor in
-                if restoreTarget == target,
-                   WorkoutScrollRestorePolicy.shouldReleasePin(awaitingRelease: restorePinned, scroll: workoutScrollState) {
-                    releaseRestorePin()
-                }
-            }
-        }
-    }
-
-    /// The `.top` request from `scrollTo` can stay pinned through later layout passes (rest-ring and
-    /// inset size changes, async history badges), re-snapping the card while the user scrolls. Once the
-    /// scroll is idle, swap it for an id-only position with no `.top` anchor: a no-op while the card
-    /// already sits at the top, so the list doesn't jump. An empty `ScrollPosition()` might reset to the
-    /// top, so it is deliberately not used. If the user already scrolled, SwiftUI has replaced the
-    /// request with tracked state, and we only clear the flag.
-    private func releaseRestorePin() {
-        defer { restorePinned = false; restoreTarget = nil }
-        guard !workoutPosition.isPositionedByUser,
-              let target = restoreTarget,
-              workoutPosition.viewID(type: Int.self) == target else { return }
-        workoutPosition = ScrollPosition(id: target, anchor: nil)
     }
 
     /// Ensure the workout Live Activity exists — idempotent, so it doubles as the reconcile that
@@ -817,42 +664,49 @@ private struct SessionScroll: View {
             equipment: equipment, injuries: "", likes: "", dislikes: "")
     }
 
+    private var arrangement: WerkLayout.SessionArrangement {
+        WerkLayout.sessionArrangement(width: containerSize.width, height: containerSize.height,
+                                      supportsArrangementView: supportsArrangementView)
+    }
+
     var body: some View {
-        Group {
-            let arrangement = WerkLayout.sessionArrangement(
-                width: containerWidth, height: containerHeight, supportsArrangementView: supportsArrangementView)
-            if arrangement != .singleColumn {
-                Group {
-                    if #available(iOS 27.1, *), arrangement == .splitHorizontal {
-                        ArrangementView {
-                            primaryPane(barInCompanion: true)
-                                .splitArrangementLayoutRatio(0.5)
-                        } secondary: {
-                            VStack(spacing: 0) {
-                                workoutBar(inline: true)
-                                    .padding(.top, session.isPaused || timer.isActive || continuationCue != nil ? 8 : 0)
-                                    .transition(.opacity)
-                                companionPane
-                            }
-                            .animation(.easeInOut(duration: 0.2), value: session.isPaused)
-                            .animation(.easeInOut(duration: 0.2), value: timer.isActive)
-                            .animation(.easeInOut(duration: 0.2), value: continuationCue)
-                        }
-                        .arrangementViewStyle(.split.axes(.horizontal))
-                    } else {
-                        HStack(alignment: .top, spacing: 0) {
-                            primaryPane()
+        // ScrollViewReader so tapping the rest bar can scroll the list back to the exercise being
+        // rested for (each ExerciseCard carries an `.id(order)` anchor below).
+        ScrollViewReader { proxy in
+            let split = arrangement != .singleColumn
+            Group {
+                if #available(iOS 27.1, *), arrangement == .splitHorizontal {
+                    // ArrangementView keeps the panes off the fold in book pose. It is a separate
+                    // container, so entering or leaving it rebuilds the list at the top; the held scene
+                    // size limits that to a real rotation or fold, never a trip to the app switcher.
+                    ArrangementView {
+                        primaryPane(proxy: proxy, barInCompanion: true)
+                            .splitArrangementLayoutRatio(0.5)
+                    } secondary: {
+                        VStack(spacing: 0) {
+                            workoutBar(proxy: proxy, inline: true)
+                                .padding(.top, session.isPaused || timer.isActive || continuationCue != nil ? 8 : 0)
+                                .transition(.opacity)
                             companionPane
                         }
+                        .animation(.easeInOut(duration: 0.2), value: session.isPaused)
+                        .animation(.easeInOut(duration: 0.2), value: timer.isActive)
+                        .animation(.easeInOut(duration: 0.2), value: continuationCue)
+                    }
+                    .arrangementViewStyle(.split.axes(.horizontal))
+                } else {
+                    // One column and the stacked split share this container. The companion is added
+                    // beside the list, so crossing 760pt never moves the list into another branch.
+                    HStack(alignment: .top, spacing: 0) {
+                        primaryPane(proxy: proxy)
+                        if split { companionPane }
                     }
                 }
-                // Fixed bars: no per-pane scroll edge effect.
-                .scrollEdgeEffectHidden(true)
-                .frame(maxHeight: .infinity, alignment: .top)
-                .werkReadableWidth(WerkLayout.maxTwoColumnWidth)
-            } else {
-                sessionContent()
             }
+            // Fixed bars in the split: no per-pane scroll edge effect.
+            .scrollEdgeEffectHidden(split)
+            .frame(maxHeight: .infinity, alignment: .top)
+            .werkReadableWidth(split ? WerkLayout.maxTwoColumnWidth : .infinity)
         }
         .toolbar {
             if #available(iOS 27.1, *), outerRestRail, timer.isActive,
@@ -868,14 +722,16 @@ private struct SessionScroll: View {
             }
         }
         .onChange(of: timer.restID) { _, _ in resetRestExpansion() }
-        .onChange(of: outerRestRail) { _, _ in resetRestExpansion() }
-        .onGeometryChange(for: CGSize.self) { $0.size } action: {
-            // Ignore the unmeasured/invalid passes and no-op repeats so the 1↔2 column flip can't flap.
-            guard $0.width.isFinite, $0.height.isFinite, $0.width > 0, $0.height > 0,
-                  $0.width != containerWidth || $0.height != containerHeight else { return }
-            containerWidth = $0.width
-            containerHeight = $0.height
+        .onChange(of: outerRestRail) { _, rail in
+            LifecycleLog.log("SessionScroll outerRestRail → \(rail) (\(scenePhase))")
+            resetRestExpansion()
         }
+        .onChange(of: arrangement) { old, new in
+            LifecycleLog.log("SessionScroll arrangement \(old) → \(new) (\(scenePhase))")
+        }
+        .modifier(ActiveSceneSize(size: $containerSize, label: "SessionScroll"))
+        .onAppear { LifecycleLog.log("SessionScroll appear \(session.stableSlotID)") }
+        .onDisappear { LifecycleLog.log("SessionScroll disappear \(session.stableSlotID)") }
     }
 
     private var supportsArrangementView: Bool {
@@ -899,8 +755,8 @@ private struct SessionScroll: View {
         }
     }
 
-    private func primaryPane(barInCompanion: Bool = false) -> some View {
-        sessionContent(barInCompanion: barInCompanion)
+    private func primaryPane(proxy: ScrollViewProxy, barInCompanion: Bool = false) -> some View {
+        sessionContent(proxy: proxy, barInCompanion: barInCompanion)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
 
@@ -917,7 +773,7 @@ private struct SessionScroll: View {
             ?? session.sortedLogs.first { !$0.isWarmup }
     }
 
-    private func sessionContent(barInCompanion: Bool = false) -> some View {
+    private func sessionContent(proxy: ScrollViewProxy, barInCompanion: Bool = false) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
                 if programme.isRebuild && !session.isTravel {
@@ -987,7 +843,7 @@ private struct SessionScroll: View {
                                      workingSetCount: WorkoutService.workingSetCount(forOrder: order, in: session),
                                      minimumSetCount: WorkoutService.minimumSetCount(forOrder: order, in: session))
                         .disabled(session.isPaused)
-                        .id(order)   // stable exercise anchor, including after a model reload
+                        .id(order)   // scroll anchor for tap-the-rest-bar-to-return
                     }
                 }
 
@@ -1014,40 +870,13 @@ private struct SessionScroll: View {
                     .padding(.top, 4)
                 }
             }
-            .scrollTargetLayout()
             .padding(.horizontal, 20)
             .padding(.bottom, 30)
             .werkReadableWidth()
         }
-        .scrollPosition($workoutPosition)
-        .onScrollPhaseChange { _, phase in
-            let state: WorkoutScrollRestorePolicy.ScrollState
-            switch phase {
-            case .idle: state = .idle
-            case .tracking, .interacting: state = .interacting
-            case .decelerating: state = .decelerating
-            case .animating: state = .animating
-            @unknown default: state = .interacting
-            }
-            workoutScrollState = state
-            if phase == .tracking || phase == .interacting || phase == .decelerating { userScrolled = true }
-            if WorkoutScrollRestorePolicy.shouldReleasePin(awaitingRelease: restorePinned, scroll: state) {
-                releaseRestorePin()
-            }
-            if state == .idle {
-                if let action = pendingRestore {
-                    pendingRestore = nil
-                    applyRestore(action)
-                } else if !restorePinned,
-                          WorkoutScrollRestorePolicy.shouldRecordPosition(userScrolled: userScrolled, state: state) {
-                    rememberScrollPosition()
-                }
-            }
-        }
-        .onScrollGeometryChange(for: CGFloat.self, of: { $0.contentOffset.y }) { old, new in
-            correctForegroundJump(old: old, new: new)
-        }
-        .onAppear { requestRestore(.appeared) }
+        // A new list starts at the top: logged so a remount on device shows up in the shared log.
+        .onAppear { LifecycleLog.log("workout list appear (\(arrangement))") }
+        .onDisappear { LifecycleLog.log("workout list disappear") }
         .scrollDismissesKeyboard(.immediately)   // swipe/scroll anywhere to dismiss the number pad
         .confirmationDialog(unfinishedWorkingSets > 0 ? "Finish with unfinished sets?" : "Complete this workout?",
                             isPresented: $showCompleteConfirm, titleVisibility: .visible) {
@@ -1070,7 +899,7 @@ private struct SessionScroll: View {
             VStack(alignment: .trailing, spacing: 0) {
                 coachButton(barInCompanion: barInCompanion)
                 if !barInCompanion {
-                    workoutBar()
+                    workoutBar(proxy: proxy)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .trailing)
@@ -1082,15 +911,11 @@ private struct SessionScroll: View {
         #endif
         // Re-sync the timer when returning to the app — the user may have hit ±15s/Skip on the lock
         // screen — and reconcile the workout Live Activity (recreate it if a force-quit orphan was swept).
+        // Save on the way out: autosave may not run before suspension.
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
-                if Date().timeIntervalSince(WorkoutScrollMemory.foregroundedAt) > 0.5 {
-                    WorkoutScrollMemory.foregroundedAt = Date()
-                }
                 syncWorkoutActivity(); updateWorkoutActivity()
-                Task { await reapplyIfListJumped() }
             } else {
-                rememberScrollPositionOnLeavingActive()
                 try? context.save()
             }
         }
@@ -1177,7 +1002,7 @@ private struct SessionScroll: View {
     }
 
     /// Shared cue slot: inline above the companion content in book pose, inset otherwise.
-    @ViewBuilder private func workoutBar(inline: Bool = false) -> some View {
+    @ViewBuilder private func workoutBar(proxy: ScrollViewProxy, inline: Bool = false) -> some View {
         // The rest timer / continuation cue only appear on set completion, which already dismisses
         // the keyboard (toggle() resigns the first responder). Both used to be gated on !keyboardUp,
         // but a dropped or late keyboardWillHide could leave `keyboardUp` stuck true, hiding a cue
@@ -1205,11 +1030,9 @@ private struct SessionScroll: View {
                     // an un-animated one interrupts the momentum and lands immediately. Fire it now to
                     // stop the glide, then animate on the next runloop so an at-rest tap still eases.
                     guard let order = timer.exerciseOrder else { return }
-                    workoutPosition.scrollTo(id: order, anchor: .top)
+                    proxy.scrollTo(order, anchor: .top)
                     DispatchQueue.main.async {
-                        withAnimation(.easeInOut(duration: 0.3)) {
-                            workoutPosition.scrollTo(id: order, anchor: .top)
-                        }
+                        withAnimation(.easeInOut(duration: 0.3)) { proxy.scrollTo(order, anchor: .top) }
                     }
                 }
                 .zIndex(outerRestRail ? 1 : 0)

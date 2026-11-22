@@ -33,6 +33,7 @@ struct WerkApp: App {
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
+        LifecycleLog.start()
         UNUserNotificationCenter.current().delegate = notificationDelegate
         NavBarStyle.apply()
 
@@ -106,9 +107,9 @@ struct WerkApp: App {
                     await HealthKitManager.shared.removeWorkoutsDuplicatedByOtherSources()
                     await WorkoutService.syncBodyweightFromHealth(context: container.mainContext)
                 }
-                .onChange(of: scenePhase) { _, phase in
+                .onChange(of: scenePhase) { old, phase in
+                    LifecycleLog.log("scenePhase \(old) → \(phase)")
                     if phase == .active {
-                        WorkoutScrollMemory.foregroundedAt = Date()
                         // A duplicate can re-arrive via CloudKit while the app is open; collapse it on
                         // foreground too (the most-trained survivor is stable, so the copy the UI holds
                         // is never the one removed).
