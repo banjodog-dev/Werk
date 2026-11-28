@@ -89,7 +89,7 @@ struct ProgrammeDesigner {
         Athlete profile:
         - Goal: \(input.goal.display)
         - Experience: \(input.experience.display)
-        - Days/week: \(input.daysPerWeek) (suggested structure: \(split.display) = \(dayKinds.map { "\($0)" }.joined(separator: ", ")))
+        - Days/week: \(input.daysPerWeek) (suggested structure: \(split.display) = \(DayNaming.displayNames(for: dayKinds).joined(separator: ", ")))
         - Session length: \(input.sessionMinutes) min — target \(perSession) exercises per session (aim for this count, do not under-fill)
         - Equipment: \(input.equipment.map(\.display).sorted().joined(separator: ", "))
         - Injuries/limitations: \(input.injuries.isEmpty ? "none" : input.injuries)
@@ -101,7 +101,8 @@ struct ProgrammeDesigner {
         Exercise catalog (id: name [primaryMuscle, pattern]):
         \(menu)
 
-        Produce \(input.daysPerWeek) days. Each exercise must reference a catalog id above.
+        Produce \(input.daysPerWeek) days, each named with a short readable title like those above. \
+        Each exercise must reference a catalog id above.
         """
 
         let schema: [String: Any] = [
@@ -164,6 +165,8 @@ struct ProgrammeDesigner {
             days.append(DayBlueprint(name: day.name, targetMuscles: Array(targets), exercises: prescriptions))
         }
         guard days.count >= max(1, input.daysPerWeek - 1) else { return nil }
+        // Claude may still echo a template key ("fullBodyA") as the day's title.
+        for (i, name) in DayNaming.sanitized(days.map(\.name)).enumerated() { days[i].name = name }
         let split = SplitType(rawValue: design.split) ?? SplitLibrary.days(for: input.daysPerWeek, experience: input.experience).0
         return ProgrammeBlueprint(
             title: design.title.isEmpty ? "\(input.goal.display) \(String(localized: "Programme"))" : design.title,

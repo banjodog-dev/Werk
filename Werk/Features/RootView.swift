@@ -44,6 +44,8 @@ struct RootView: View {
                 // percentage bump. Open, untouched sessions are rebuilt with demonstrated seeds.
                 if !programme.isRebuild { WorkoutService.repairOpenLegacyNewBlockSeedIfNeeded(programme, context: context) }
                 WorkoutService.normalizeDayCount(programme, context: context)
+                // AI days once stored template keys ("fullBodyA") as titles; fix days + sessions.
+                WorkoutService.repairDayNames(context: context)
                 WorkoutService.pruneOrphanedSessions(programme, context: context)
                 WorkoutService.backfillMuscleAttribution(programme, context: context)
             }

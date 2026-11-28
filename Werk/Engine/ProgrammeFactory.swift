@@ -145,6 +145,7 @@ enum ProgrammeFactory {
 
         // Track usage across the week so A/B days vary their exercise picks.
         var weeklyUsage: [String: Int] = [:]
+        let dayNames = DayNaming.displayNames(for: dayKinds)
 
         var days: [DayBlueprint] = []
         for (i, kind) in dayKinds.enumerated() {
@@ -161,7 +162,7 @@ enum ProgrammeFactory {
             }
 
             days.append(DayBlueprint(
-                name: dayName(kind, occurrence: occurrence(of: kind, upTo: i, in: dayKinds)),
+                name: dayNames[i],
                 targetMuscles: kind.muscles,
                 exercises: exercises
             ))
@@ -317,23 +318,83 @@ enum ProgrammeFactory {
         }
     }
 
+}
 
-    // MARK: - Naming
+// MARK: - Day naming
 
-    private static func occurrence(of kind: DayKind, upTo index: Int, in kinds: [DayKind]) -> Int {
-        kinds[0...index].filter { $0 == kind }.count
+/// Display titles for template days. `DayKind` stringifies as its case name ("fullBodyA"); that once
+/// leaked into the AI prompt, came back as the day's `name` and showed on the Today card. Every
+/// generated title goes through here, and stored raw keys are repaired with `sanitized`.
+enum DayNaming {
+    private static let titles: [(key: String, title: String)] = [
+        ("fullbody", "Full Body"), ("upper", "Upper"), ("lower", "Lower"),
+        ("push", "Push"), ("pull", "Pull"), ("legs", "Legs")
+    ]
+    private static let fullBody = "Full Body"
+
+    /// "Full Body A/B/C" carry their own letter; a repeated kind is lettered from its second
+    /// occurrence ("Upper", "Upper B").
+    static func displayName(_ kind: DayKind, occurrence: Int) -> String {
+        switch kind {
+        case .fullBodyA: return "\(fullBody) A"
+        case .fullBodyB: return "\(fullBody) B"
+        case .fullBodyC: return "\(fullBody) C"
+        case .upper: return lettered("Upper", occurrence)
+        case .lower: return lettered("Lower", occurrence)
+        case .push: return lettered("Push", occurrence)
+        case .pull: return lettered("Pull", occurrence)
+        case .legs: return lettered("Legs", occurrence)
+        }
     }
 
-    private static func dayName(_ kind: DayKind, occurrence: Int) -> String {
-        let suffix = occurrence > 1 ? " \(letter(occurrence))" : ""
-        switch kind {
-        case .fullBodyA, .fullBodyB, .fullBodyC: return "Full Body \(letter(occurrence))"
-        case .upper: return "Upper\(suffix)"
-        case .lower: return "Lower\(suffix)"
-        case .push: return "Push\(suffix)"
-        case .pull: return "Pull\(suffix)"
-        case .legs: return "Legs\(suffix)"
+    static func displayNames(for kinds: [DayKind]) -> [String] {
+        kinds.indices.map { i in
+            displayName(kinds[i], occurrence: kinds[...i].filter { $0 == kinds[i] }.count)
         }
+    }
+
+    /// A template key rather than a title: no spaces, names a day kind, and not already title case
+    /// ("fullBodyA", "upper", "full_body_b", "UPPER" — never "Push" or "Full Body A").
+    static func isRawKey(_ name: String) -> Bool {
+        guard let first = name.first, !name.contains(where: \.isWhitespace), parse(name) != nil else { return false }
+        let titleCase = first.isUppercase && name.dropFirst().allSatisfy(\.isLowercase)
+        return !titleCase
+    }
+
+    /// Replace raw keys with display titles, leaving real titles untouched. Repeats are lettered
+    /// against every earlier day of the same kind, so ["upper", "lower", "upper"] reads
+    /// "Upper, Lower, Upper B" like the built-in factory.
+    static func sanitized(_ names: [String]) -> [String] {
+        var seen: [String: Int] = [:]
+        return names.map { name in
+            guard let parsed = parse(name) else { return name }
+            seen[parsed.title, default: 0] += 1
+            guard isRawKey(name) else { return name }
+            let occurrence = seen[parsed.title] ?? 1
+            if parsed.title == fullBody { return "\(fullBody) \(parsed.letter ?? letter(occurrence))" }
+            return lettered(parsed.title, occurrence)
+        }
+    }
+
+    static func sanitized(_ name: String) -> String { sanitized([name])[0] }
+
+    /// The day kind's title ("Upper" for "upper" or "Upper B"), for matching a raw session name to
+    /// its repaired day.
+    static func kindTitle(_ name: String) -> String? { parse(name)?.title }
+
+    /// "fullBodyA" → ("Full Body", "A"); "Upper B" → ("Upper", "B"); "Strength A" → nil.
+    private static func parse(_ name: String) -> (title: String, letter: String?)? {
+        let squashed = name.lowercased().filter(\.isLetter)
+        for (key, title) in titles where squashed.hasPrefix(key) {
+            let rest = squashed.dropFirst(key.count)
+            if rest.isEmpty { return (title, nil) }
+            if rest.count == 1, let c = rest.first, "abcdefgh".contains(c) { return (title, c.uppercased()) }
+        }
+        return nil
+    }
+
+    private static func lettered(_ title: String, _ occurrence: Int) -> String {
+        occurrence > 1 ? "\(title) \(letter(occurrence))" : title
     }
 
     private static func letter(_ n: Int) -> String {

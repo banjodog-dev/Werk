@@ -57,6 +57,15 @@ enum DebugSeed {
             return
         }
         let programme = WorkoutService.insert(ProgrammeFactory.make(input: input), into: context)
+        // `--raw-day-names`: store camelCase template keys ("fullBodyA", "upperB") the way old AI
+        // programmes did, so sessions copy them too. RootView's launch repair should fix them.
+        if ProcessInfo.processInfo.arguments.contains("--raw-day-names") {
+            for day in programme.sortedDays {
+                let words = day.name.split(separator: " ")
+                day.name = (words.first?.lowercased() ?? "") + words.dropFirst().joined()
+            }
+            try? context.save()
+        }
 
         // Log a handful of sessions so Progress has a trend to draw.
         for _ in 0..<6 {
@@ -83,6 +92,17 @@ enum DebugSeed {
             )) ?? []
             for s in completed { s.date = Date().addingTimeInterval(-15 * 86_400) }
             try? context.save()
+        }
+
+        // `--complete`: resolve every remaining slot so Today shows "Programme complete"
+        // (`--essentials --seed --complete` also offers the bonus workout).
+        if ProcessInfo.processInfo.arguments.contains("--complete") {
+            let firstOpenWeek = WorkoutService.nextUp(for: programme, context: context).week
+            if firstOpenWeek <= programme.totalWeeks {
+                for week in firstOpenWeek...programme.totalWeeks {
+                    WorkoutService.skipRemainingWeek(programme: programme, week: week, context: context)
+                }
+            }
         }
     }
 }

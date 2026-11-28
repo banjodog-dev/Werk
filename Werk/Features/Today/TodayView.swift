@@ -6,6 +6,27 @@ import Charts
 import UIKit
 #endif
 
+/// What Today offers once every programme slot is resolved.
+@MainActor
+enum ProgrammeCompletion {
+    /// Essentials' three-day plan keeps its optional bonus workout.
+    static func offersBonus(_ programme: Programme) -> Bool {
+        programme.isEssentials && programme.sortedDays.count == 3
+    }
+
+    /// Questionnaire answers for the next programme: the saved profile, else the finished
+    /// programme's own goal, days, units and mode.
+    static func nextProgrammeInput(profile: TrainingProfile?, finished programme: Programme) -> TrainingInput {
+        if let profile { return profile.input }
+        let days = programme.sortedDays.count
+        return TrainingInput(
+            goal: programme.goal, experience: .intermediate, daysPerWeek: days > 0 ? days : programme.daysPerWeek,
+            sessionMinutes: programme.isEssentials && days == 4 ? 45 : 60, units: programme.units, bodyweight: 80,
+            equipment: Set(Equipment.allCases), injuries: "", likes: "", dislikes: "",
+            includeWarmups: programme.includeWarmups, essentials: programme.isEssentials)
+    }
+}
+
 struct TodayView: View {
     let programme: Programme
     @Environment(\.modelContext) private var context
@@ -25,6 +46,7 @@ struct TodayView: View {
     @State private var weekCarryover: WorkoutService.WeekCarryover?
     @State private var showWeekCarryover = false
     @State private var showTravelCompletionChoice = false
+    @State private var showNextProgramme = false
     @AppStorage("werk.week-carryover-dismissed") private var dismissedWeekCarryoverID = ""
 
     init(programme: Programme) {
@@ -37,7 +59,7 @@ struct TodayView: View {
         guard session?.isBonus == true else { return nil }
         return .init(week: programme.totalWeeks, recommendedDayIndex: 0, days: [])
     }
-    private var offersBonus: Bool { programme.isEssentials && programme.sortedDays.count == 3 }
+    private var offersBonus: Bool { ProgrammeCompletion.offersBonus(programme) }
 
     /// Assemble the post-session review seed. Built on EVERY completed session now (not just when
     /// notes exist), so the recap always closes with a short "bookend" assessing progress + quality.
@@ -145,11 +167,18 @@ struct TodayView: View {
                 } else {
                     VStack {
                         ContentUnavailableView("Programme complete", systemImage: "checkmark.seal",
-                            description: Text("You've logged every session. Add or regenerate a programme in Settings."))
-                        if offersBonus {
-                            Button("Add bonus workout") { selectBonus() }
-                                .buttonStyle(.bordered).tint(Theme.accent).padding(.bottom, 24)
+                            description: Text("You've logged every session. Build your next programme from your current answers."))
+                        VStack(spacing: 12) {
+                            // Not archived first: `insert` deactivates this programme only once the
+                            // new one is committed, so closing the sheet leaves everything as it is.
+                            Button("Build next programme") { showNextProgramme = true }
+                                .buttonStyle(.borderedProminent).tint(Theme.accent)
+                            if offersBonus {
+                                Button("Add bonus workout") { selectBonus() }
+                                    .buttonStyle(.bordered).tint(Theme.accent)
+                            }
                         }
+                        .padding(.bottom, 24)
                     }
                     .werkReadableWidth()
                 }
@@ -276,6 +305,10 @@ struct TodayView: View {
         }
         .sheet(item: $completion) {
             SessionSummaryView(summary: $0.summary, reflection: $0.reflection, programme: programme)
+        }
+        .sheet(isPresented: $showNextProgramme) {
+            OnboardingQuestionnaire(mode: .create, prefill: ProgrammeCompletion.nextProgrammeInput(
+                profile: profiles.first, finished: programme))
         }
         .task(id: reloadToken) { resolveSession() }
         .onChange(of: programme.baselineResetAt) { _, _ in reloadToken += 1 }
@@ -1095,7 +1128,8 @@ private struct SessionScroll: View {
                 // Tap the day to expand the week and pick a different workout to start.
                 Button { withAnimation(.easeInOut(duration: 0.2)) { daysExpanded.toggle() } } label: {
                     HStack(alignment: .firstTextBaseline) {
-                        Text(session.dayName).font(.title3.weight(.semibold)).foregroundStyle(Theme.text)
+                        // Safety net until the launch repair has rewritten a raw key ("fullBodyA").
+                        Text(DayNaming.sanitized(session.dayName)).font(.title3.weight(.semibold)).foregroundStyle(Theme.text)
                         Spacer()
                         Image(systemName: daysExpanded ? "chevron.up" : "chevron.down")
                             .font(.subheadline).foregroundStyle(Theme.secondaryText)
@@ -1116,7 +1150,8 @@ private struct SessionScroll: View {
                     .padding(.top, 4)
                 }
             } else {
-                Text(session.dayName)
+                // Same safety net as the un-started title above.
+                Text(DayNaming.sanitized(session.dayName))
                     .font(.title3.weight(.semibold)).foregroundStyle(Theme.text)
             }
             if session.isReentry {
@@ -1154,7 +1189,7 @@ private struct SessionScroll: View {
                     .font(.body).foregroundStyle(isSelected ? AnyShapeStyle(Theme.accent) : AnyShapeStyle(Theme.secondaryText))
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 5) {
-                        Text(day.name).font(.subheadline.weight(.medium)).foregroundStyle(Theme.text)
+                        Text(DayNaming.sanitized(day.name)).font(.subheadline.weight(.medium)).foregroundStyle(Theme.text)
                         if day.resolvedThisWeek {
                             Image(systemName: day.resolvedByTravel ? "airplane.circle.fill" : "checkmark.circle.fill")
                                 .font(.caption2)

@@ -24,9 +24,17 @@ struct OnboardingView: View {
 /// (profile + active programme); in `.preview` mode it renders the blueprint without persisting.
 struct OnboardingQuestionnaire: View {
     let mode: OnboardingMode
+    /// Answers to start from (Today's "Build next programme"); nil keeps the first-run defaults.
+    private let prefill: TrainingInput?
     @Environment(\.modelContext) private var context
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.isPresented) private var isPresented   // true as a sheet, false as RootView's onboarding
     @Query(sort: \Programme.createdAt, order: .reverse) private var programmes: [Programme]
+
+    init(mode: OnboardingMode, prefill: TrainingInput? = nil) {
+        self.mode = mode
+        self.prefill = prefill
+    }
 
     private enum GoalSelection: Equatable { case essentials, rebuild, standard(Goal) }
     @State private var selectedGoal: GoalSelection = .standard(.hypertrophy)
@@ -56,6 +64,7 @@ struct OnboardingQuestionnaire: View {
     @State private var previewSourceLabel = ""
     @State private var resetBaseline = false
     @State private var baselineDraft: BaselineSetupDraft?
+    @State private var didPrefill = false
 
     private enum Step: Int, CaseIterable { case goal, experience, schedule, equipment, about, preferences, design }
     private var steps: [Step] {
@@ -83,6 +92,7 @@ struct OnboardingQuestionnaire: View {
         .background(Theme.background.ignoresSafeArea())
         .preferredColorScheme(Theme.colorScheme)
         .presentationDetents([.large])   // full-height when shown as the Settings-preview sheet
+        .onAppear(perform: applyPrefill)
         .onChange(of: step) { previewBlueprint = nil }   // don't show a preview that no longer matches edited answers
         .sheet(item: $baselineDraft) { draft in
             BaselineResetView(programme: draft.programme, setupInput: draft.input) { suggestions in
@@ -97,7 +107,7 @@ struct OnboardingQuestionnaire: View {
     private var header: some View {
         VStack(spacing: 14) {
             HStack {
-                if mode == .preview {
+                if showsClose {
                     Button { dismiss() } label: {
                         Image(systemName: "xmark").font(.subheadline.weight(.semibold)).foregroundStyle(Theme.secondaryText)
                     }
@@ -109,7 +119,7 @@ struct OnboardingQuestionnaire: View {
                 // Balance the X button so WERK stays centred. MUST fix the height — a Color with only
                 // its width set is greedy VERTICALLY and would stretch the whole header to fill the
                 // screen (which pushed the questionnaire into the lower half in preview mode).
-                if mode == .preview { Color.clear.frame(width: 18, height: 18) }
+                if showsClose { Color.clear.frame(width: 18, height: 18) }
             }
             HStack(spacing: 6) {
                 ForEach(steps, id: \.self) { page in
@@ -123,6 +133,9 @@ struct OnboardingQuestionnaire: View {
         .padding(.horizontal, 20).padding(.top, 10).padding(.bottom, 6)
         .werkReadableWidth()
     }
+
+    /// The Settings preview and a sheet-presented create can be closed; first-run onboarding can't.
+    private var showsClose: Bool { mode == .preview || isPresented }
 
     private var essentialsIssue: String? {
         guard essentials else { return nil }
@@ -487,6 +500,25 @@ struct OnboardingQuestionnaire: View {
 
     // MARK: Actions
 
+    /// Seed the answers once from `prefill`, clamped to what each step offers.
+    private func applyPrefill() {
+        guard let prefill, !didPrefill else { return }
+        didPrefill = true
+        selectedGoal = prefill.essentials ? .essentials : .standard(prefill.goal)
+        experience = prefill.experience
+        daysPerWeek = prefill.essentials ? min(4, max(3, prefill.daysPerWeek)) : min(6, max(2, prefill.daysPerWeek))
+        sessionMinutes = prefill.sessionMinutes
+        units = prefill.units
+        bodyweight = prefill.bodyweight
+        sex = prefill.sex
+        if !prefill.equipment.isEmpty { equipment = prefill.equipment }
+        injuries = prefill.injuries
+        likes = prefill.likes
+        dislikes = prefill.dislikes
+        includeWarmups = prefill.includeWarmups
+        exerciseRotation = prefill.exerciseRotation
+    }
+
     private var trainingInput: TrainingInput {
         let reference = programmes.first(where: \Programme.isActive) ?? programmes.first
         let previousExerciseIDs = Set(reference?.sortedDays.flatMap { day in
@@ -513,6 +545,7 @@ struct OnboardingQuestionnaire: View {
                 } else {
                     WorkoutService.upsertTrainingProfile(snapshot, context: context)
                     RebuildService.create(input: snapshot, context: context)
+                    if isPresented { dismiss() }
                 }
             case .preview:
                 previewSourceLabel = "Recovery-led training"
@@ -538,6 +571,7 @@ struct OnboardingQuestionnaire: View {
                         programme.applyDesign(source)
                         statusMessage = label
                         // RootView's active-programme query fires and swaps in the main app.
+                        if isPresented { dismiss() }
                     }
                 case .preview:
                     // Never persists — render the blueprint read-only, real programme untouched.
