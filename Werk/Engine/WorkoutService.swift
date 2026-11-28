@@ -53,10 +53,11 @@ enum WorkoutService {
         programme.loadModelMigrated = true   // built with the current load model; no migration needed
 
         var days: [TrainingDay] = []
+        let dayNames = DayNaming.sanitized(blueprint.days.map(\.name))
         for (i, dayBP) in blueprint.days.enumerated() {
             let day = TrainingDay()
             day.dayIndex = i
-            day.name = dayBP.name
+            day.name = dayNames[i]
             day.targetMusclesRaw = dayBP.targetMuscles.map(\.rawValue)
             day.programme = programme
             var prescriptions: [ExercisePrescription] = []
@@ -467,6 +468,34 @@ enum WorkoutService {
         guard actual > 0, programme.daysPerWeek != actual else { return }
         programme.daysPerWeek = actual
         try? context.save()
+    }
+
+    /// Backfill: AI-designed programmes could store a template key ("fullBodyA") as the day title,
+    /// which every session built from that day then copied. Rewrites those days and sessions to the
+    /// display title; a session takes its day's repaired name (same programme + dayIndex, same kind)
+    /// so "upper" on the second upper day becomes "Upper B". Template structure is unchanged, so
+    /// `templateRevision` is left alone. Idempotent; saves only when something changed.
+    static func repairDayNames(context: ModelContext) {
+        var changed = 0
+        var dayNames: [String: String] = [:]   // "programmeID|dayIndex" → repaired day title
+        for programme in (try? context.fetch(FetchDescriptor<Programme>())) ?? [] {
+            let days = programme.allDays
+            let names = DayNaming.sanitized(days.map(\.name))
+            for (day, name) in zip(days, names) {
+                if day.name != name { day.name = name; changed += 1 }
+                dayNames["\(programme.uuid)|\(day.dayIndex)"] = name
+            }
+        }
+        for session in (try? context.fetch(FetchDescriptor<WorkoutSession>())) ?? []
+        where DayNaming.isRawKey(session.dayName) {
+            let dayName = dayNames["\(session.programmeID)|\(session.dayIndex)"]
+            session.dayName = dayName.flatMap { DayNaming.kindTitle($0) == DayNaming.kindTitle(session.dayName) ? $0 : nil }
+                ?? DayNaming.sanitized(session.dayName)
+            changed += 1
+        }
+        guard changed > 0 else { return }
+        try? context.save()
+        LifecycleLog.log("repaired \(changed) raw day names")
     }
 
     /// Delete orphaned in-progress sessions: ones for a (week, day) slot that is ALREADY resolved by
