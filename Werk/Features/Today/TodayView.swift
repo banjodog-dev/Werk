@@ -1330,7 +1330,7 @@ private struct ExerciseCard: View {
     let onSetUncompleted: (SetLog) -> Void
     var onSetStarted: (SetLog) -> Void = { _ in }
     var onSetInteracted: (SetLog) -> Void = { _ in }
-    /// Change this exercise's intensity technique (straight / drop set / rest-pause) — per-exercise,
+    /// Change this exercise's intensity technique (straight / drop set / rest-pause / AMRAP) — per-exercise,
     /// applied to the prescription and today's not-yet-worked rows.
     var onConvertTechnique: (SpecialSet) -> Void = { _ in }
     /// Remains true while at least one full working set is unperformed. Completed full sets survive
@@ -1495,13 +1495,15 @@ private struct ExerciseCard: View {
                 Label("Rest: \(prescription.restSeconds) s", systemImage: "timer")
             }
             // Per-exercise intensity technique on the final working set: straight sets, a drop set
-            // (strip the load, no rest), or rest-pause (same load, short 15s bursts). Changing it
-            // reshapes today's remaining sets and retunes their rests, and carries into future weeks.
+            // (strip the load, no rest), rest-pause (same load, short 15s bursts), or an AMRAP
+            // finisher (last set to as many reps as possible). Changing it reshapes today's remaining
+            // sets and retunes their rests, and carries into future weeks.
             Menu {
                 Picker("Technique", selection: techniqueBinding) {
                     Text(SpecialSet.none.display).tag(SpecialSet.none)
                     Text(SpecialSet.dropSet.display).tag(SpecialSet.dropSet)
                     Text(SpecialSet.restPause.display).tag(SpecialSet.restPause)
+                    Text(SpecialSet.amrapFinisher.display).tag(SpecialSet.amrapFinisher)
                 }
             } label: {
                 Label("Technique: \(displayedSpecialSet.display)", systemImage: "bolt")
@@ -1744,6 +1746,9 @@ private struct ExerciseCard: View {
     // Editing a working set fills the change down to the not-yet-completed sets below it and
     // re-derives the drop ladder — logic lives in WorkoutService so it's unit-tested.
     private func propagateLoad(from edited: SetLog) {
+        // Weight typed onto a pure-bodyweight lift turns it into an added-load lift (BW → +x).
+        WorkoutService.adoptAddedLoad(in: logs, from: edited, prescription: prescription,
+                                      fallbackIncrement: performedIncrement > 0 ? performedIncrement : units.smallIncrement)
         WorkoutService.cascadeLoad(in: logs, from: edited, increment: performedIncrement)
         restampIfCompleted(edited)
     }
@@ -1889,6 +1894,8 @@ private struct SetRow: View {
     // is the live seconds left. @State storage is shared, so the async loop mutates it safely.
     @State private var holding = false
     @State private var holdRemaining = 0
+    /// Set when "BW" is tapped, so the weight field appears (focused) to add load to a bodyweight set.
+    @State private var addingLoad = false
 
     private var conv: UnitConvert { UnitConvert(stored: units, display: displayUnits) }
 
@@ -1905,7 +1912,8 @@ private struct SetRow: View {
     @ViewBuilder private var weightEntry: some View {
         #if canImport(UIKit)
         SelectAllNumberField(value: loadField, fieldLabel: "\(log.exerciseName), \(label), weight in \(displayUnits.display)",
-                             onBeginEditing: onInteracted).frame(width: 52)
+                             onBeginEditing: onInteracted, focusOnAppear: addingLoad,
+                             onEndEditing: { addingLoad = false }).frame(width: 52)
         #else
         TextField("", value: loadField, format: .number)
             .keyboardType(.decimalPad).multilineTextAlignment(.trailing)
@@ -2043,10 +2051,11 @@ private struct SetRow: View {
             Spacer(minLength: 0)
 
             // WEIGHT — shown for loaded sets, and for a timed hold that can take added weight (so a
-            // weighted plank/carry has somewhere to enter the load); a pure-bodyweight hold shows BW.
+            // weighted plank/carry has somewhere to enter the load). A zero-load bodyweight set shows
+            // BW at rest; tapping it opens the same weight entry so dumbbells/a belt can be added.
             VStack(spacing: 1) {
                 HStack(spacing: 4) {
-                    if log.prescribedLoad > 0 || (log.session?.isRebuild == true && log.loadMode != .bodyweight) || (log.metric == .duration && log.loadMode != .bodyweight) {
+                    if addingLoad || !WorkoutService.showsBodyweightLabel(log) {
                         if let sign = loadSign {
                             Text(sign).font(.title3.weight(.medium)).foregroundStyle(Theme.secondaryText)
                         }
@@ -2054,7 +2063,13 @@ private struct SetRow: View {
                         Text(log.unitCount > 1 ? "ea" : displayUnits.display.lowercased())
                             .font(.caption).foregroundStyle(Theme.secondaryText)
                     } else {
-                        Text("BW").font(.subheadline).foregroundStyle(Theme.secondaryText)
+                        Button { addingLoad = true } label: {
+                            Text("BW").font(.subheadline).foregroundStyle(Theme.secondaryText)
+                                .frame(minWidth: 44, minHeight: 32).contentShape(Rectangle())
+                        }
+                        .buttonStyle(WerkPressStyle())
+                        .accessibilityLabel("\(log.exerciseName), \(label), bodyweight")
+                        .accessibilityHint("Double-tap to add weight")
                     }
                 }
 
@@ -2153,12 +2168,13 @@ private struct SetRow: View {
     }
 
     /// Prefix shown before the editable weight for weighted/assisted bodyweight movements
-    /// ("+" added on top of bodyweight, "−" assistance removed); nil for plain total loads.
+    /// ("+" added on top of bodyweight, "−" assistance removed); nil for plain total loads. A
+    /// `.bodyweight` row only shows the field when weight is being added (it becomes `.added`).
     private var loadSign: String? {
         switch log.loadMode {
-        case .added: return "+"
+        case .added, .bodyweight: return "+"
         case .assisted: return "−"
-        case .total, .bodyweight: return nil
+        case .total: return nil
         }
     }
 
@@ -2928,6 +2944,9 @@ struct SelectAllNumberField: UIViewRepresentable {
     var textColor: UIColor = UIColor(Theme.text)
     var fieldLabel: String = ""
     var onBeginEditing: () -> Void = {}
+    /// Take focus as soon as the field appears (it replaced a tapped "BW" label).
+    var focusOnAppear: Bool = false
+    var onEndEditing: () -> Void = {}
 
     func makeUIView(context: Context) -> UITextField {
         let field = UITextField()
@@ -2943,12 +2962,14 @@ struct SelectAllNumberField: UIViewRepresentable {
         field.setContentHuggingPriority(.required, for: .vertical)
         field.addTarget(context.coordinator, action: #selector(Coordinator.editingChanged(_:)), for: .editingChanged)
         field.text = context.coordinator.string(from: value)
+        if focusOnAppear { DispatchQueue.main.async { field.becomeFirstResponder() } }
         return field
     }
 
     func updateUIView(_ field: UITextField, context: Context) {
         context.coordinator.value = $value
         context.coordinator.onBeginEditing = onBeginEditing
+        context.coordinator.onEndEditing = onEndEditing
         field.textColor = textColor
         field.tintColor = UIColor(Theme.accent)
         field.accessibilityLabel = fieldLabel
@@ -2960,17 +2981,21 @@ struct SelectAllNumberField: UIViewRepresentable {
     }
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(value: $value, fractionDigits: decimal ? 2 : 0, onBeginEditing: onBeginEditing)
+        Coordinator(value: $value, fractionDigits: decimal ? 2 : 0, onBeginEditing: onBeginEditing,
+                    onEndEditing: onEndEditing)
     }
 
     final class Coordinator: NSObject, UITextFieldDelegate {
         var value: Binding<Double>
         var onBeginEditing: () -> Void
+        var onEndEditing: () -> Void
         private let formatter: NumberFormatter
 
-        init(value: Binding<Double>, fractionDigits: Int, onBeginEditing: @escaping () -> Void) {
+        init(value: Binding<Double>, fractionDigits: Int, onBeginEditing: @escaping () -> Void,
+             onEndEditing: @escaping () -> Void) {
             self.value = value
             self.onBeginEditing = onBeginEditing
+            self.onEndEditing = onEndEditing
             let f = NumberFormatter()
             f.numberStyle = .decimal
             f.usesGroupingSeparator = false
@@ -2987,6 +3012,8 @@ struct SelectAllNumberField: UIViewRepresentable {
             // Defer to the next runloop so selection sticks after the field finishes focusing.
             DispatchQueue.main.async { field.selectAll(nil) }
         }
+
+        func textFieldDidEndEditing(_ field: UITextField) { onEndEditing() }
 
         @objc func editingChanged(_ field: UITextField) {
             value.wrappedValue = formatter.number(from: field.text ?? "")?.doubleValue ?? 0

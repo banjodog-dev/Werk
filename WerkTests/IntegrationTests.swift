@@ -971,6 +971,123 @@ final class IntegrationTests: XCTestCase {
                        "the picker locks once the final full set has been performed")
     }
 
+    /// Turn a day's first slot into a zero-load straight-set lift in the given mode, as cold start
+    /// leaves a Bulgarian split squat (`.added`, below one increment) or a pull-up (`.bodyweight`).
+    private func makeZeroLoadSlot(_ mode: LoadMode, increment: Double, in programme: Programme) throws -> ExercisePrescription {
+        let px = try XCTUnwrap(programme.sortedDays.first?.sortedPrescriptions.first)
+        px.loadModeRaw = mode.rawValue
+        px.metricRaw = SetMetric.reps.rawValue
+        px.loadIncrement = increment
+        px.currentLoad = 0
+        px.blockStartLoad = 0
+        px.loadEstimated = false
+        px.specialSetRaw = SpecialSet.none.rawValue
+        px.sets = 3
+        px.baseSets = 3
+        return px
+    }
+
+    func testZeroLoadAddedSetShowsBWButTakesALoad() throws {
+        let context = try makeContext()
+        let programme = WorkoutService.insert(ProgrammeFactory.make(input: input), into: context)
+        let px = try makeZeroLoadSlot(.added, increment: 2, in: programme)
+        let session = try XCTUnwrap(WorkoutService.session(for: programme, week: 1, dayIndex: 0, context: context))
+        WorkoutService.start(session, context: context)
+        let logs = session.sortedLogs.filter { $0.order == px.order }
+        let rows = logs.filter { !$0.isWarmup }
+        XCTAssertEqual(rows.count, 3)
+        XCTAssertTrue(rows.allSatisfy { WorkoutService.showsBodyweightLabel($0) }, "BW at rest, not a raw 0")
+
+        rows[0].actualLoad = 10
+        WorkoutService.adoptAddedLoad(in: logs, from: rows[0], prescription: px,
+                                      fallbackIncrement: programme.units.smallIncrement)
+        WorkoutService.cascadeLoad(in: logs, from: rows[0], increment: px.loadIncrement)
+
+        XCTAssertTrue(rows.allSatisfy { $0.actualLoad == 10 && $0.loadMode == .added })
+        XCTAssertFalse(WorkoutService.showsBodyweightLabel(rows[0]), "a loaded row shows the weight field")
+        XCTAssertEqual(Format.load(rows[0].actualLoad, units: .kg, mode: rows[0].loadMode), "+10 kg")
+        XCTAssertEqual(px.loadIncrement, 2, "an .added slot keeps its own increment")
+
+        rows[0].actualLoad = 0
+        XCTAssertTrue(WorkoutService.showsBodyweightLabel(rows[0]), "clearing the load shows BW again")
+    }
+
+    func testAddingLoadToBodyweightSetSwitchesToAddedAndPersistsOnComplete() throws {
+        let context = try makeContext()
+        let programme = WorkoutService.insert(ProgrammeFactory.make(input: input), into: context)
+        let revision = programme.templateRevision
+        let px = try makeZeroLoadSlot(.bodyweight, increment: 0, in: programme)
+        let session = try XCTUnwrap(WorkoutService.session(for: programme, week: 1, dayIndex: 0, context: context))
+        WorkoutService.start(session, context: context)
+        let logs = session.sortedLogs.filter { $0.order == px.order }
+        let rows = logs.filter { !$0.isWarmup }
+        XCTAssertEqual(rows.count, 3)
+        XCTAssertTrue(rows.allSatisfy { $0.loadMode == .bodyweight && WorkoutService.showsBodyweightLabel($0) })
+
+        rows[0].actualLoad = 10
+        WorkoutService.adoptAddedLoad(in: logs, from: rows[0], prescription: px,
+                                      fallbackIncrement: programme.units.smallIncrement)
+        WorkoutService.cascadeLoad(in: logs, from: rows[0], increment: px.loadIncrement)
+
+        XCTAssertEqual(px.loadMode, .added)
+        XCTAssertEqual(px.loadIncrement, programme.units.smallIncrement, "a zero increment gets a usable step")
+        XCTAssertTrue(rows.allSatisfy { $0.loadMode == .added && $0.actualLoad == 10 },
+                      "the mid-session add carries to the later sets")
+        XCTAssertEqual(Format.load(rows[2].actualLoad, units: .kg, mode: rows[2].loadMode), "+10 kg")
+
+        for row in rows {
+            row.completed = true
+            row.actualReps = row.prescribedReps
+            row.rir = px.currentRIR
+        }
+        WorkoutService.complete(session, programme: programme, context: context)
+
+        XCTAssertEqual(px.loadMode, .added, "completion keeps the new mode")
+        XCTAssertGreaterThanOrEqual(px.currentLoad, 10, "completion keeps the added load")
+        XCTAssertEqual(programme.templateRevision, revision)
+        XCTAssertGreaterThan(rows[0].e1RM, 0)
+
+        let next = try XCTUnwrap(WorkoutService.session(for: programme, week: 2, dayIndex: 0, context: context))
+        let nextRows = next.sortedLogs.filter { $0.order == px.order && !$0.isWarmup }
+        XCTAssertFalse(nextRows.isEmpty)
+        XCTAssertTrue(nextRows.allSatisfy { $0.loadMode == .added && $0.prescribedLoad >= 10 },
+                      "next week prescribes the added load, not BW")
+        XCTAssertFalse(WorkoutService.showsBodyweightLabel(try XCTUnwrap(nextRows.first)))
+    }
+
+    func testAMRAPFinisherConversionTagsOnlyLastSetAtBodyweightAndCarriesForward() throws {
+        let context = try makeContext()
+        let programme = WorkoutService.insert(ProgrammeFactory.make(input: input), into: context)
+        XCTAssertFalse(programme.position(week: 2).isDeload)
+        let px = try makeZeroLoadSlot(.added, increment: 2, in: programme)
+        let session = try XCTUnwrap(WorkoutService.session(for: programme, week: 1, dayIndex: 0, context: context))
+        WorkoutService.start(session, context: context)
+        let before = session.sortedLogs.filter { $0.order == px.order && !$0.isWarmup }
+        XCTAssertEqual(before.count, 3)
+        XCTAssertTrue(WorkoutService.canConvertTechnique(order: px.order, in: session))
+
+        WorkoutService.convertTechnique(order: px.order, to: .amrapFinisher, in: session,
+                                        programme: programme, context: context)
+
+        XCTAssertEqual(px.specialSet, .amrapFinisher)
+        let after = session.sortedLogs.filter { $0.order == px.order && !$0.isWarmup }
+        XCTAssertEqual(after.map(\.id), before.map(\.id), "AMRAP adds no continuation rows")
+        XCTAssertEqual(after.map(\.specialSet), [.none, .none, .amrapFinisher])
+        XCTAssertTrue(after.allSatisfy(\.countsForProgression))
+        XCTAssertEqual(try XCTUnwrap(after.last).actualLoad, 0, "works on a zero-load set")
+
+        let later = try XCTUnwrap(WorkoutService.session(for: programme, week: 2, dayIndex: 0, context: context))
+        let laterRows = later.sortedLogs.filter { $0.order == px.order && !$0.isWarmup }
+        XCTAssertEqual(laterRows.last?.specialSet, .amrapFinisher, "future weeks keep the AMRAP last set")
+        XCTAssertTrue(laterRows.dropLast().allSatisfy { $0.specialSet == .none })
+
+        // And back to straight sets.
+        WorkoutService.convertTechnique(order: px.order, to: .none, in: session,
+                                        programme: programme, context: context)
+        XCTAssertEqual(px.specialSet, .none)
+        XCTAssertTrue(after.allSatisfy { $0.specialSet == .none })
+    }
+
     func testDeletePastSessionRemovesItAndRewindsSchedule() throws {
         let context = try makeContext()
         let programme = WorkoutService.insert(ProgrammeFactory.make(input: input), into: context)
