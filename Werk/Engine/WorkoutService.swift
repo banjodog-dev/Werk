@@ -1857,6 +1857,31 @@ enum WorkoutService {
         recomputeDropLoads(in: sets, increment: increment)
     }
 
+    /// Whether a set row shows the plain "BW" label at rest rather than the weight field. A zero-load
+    /// bodyweight / added-load row reads as "BW", but it stays tappable so the athlete can put weight
+    /// on it — the row swaps to the normal weight entry the moment it's tapped or holds a load.
+    static func showsBodyweightLabel(_ log: SetLog) -> Bool {
+        guard log.actualLoad <= 0, log.prescribedLoad <= 0 else { return false }
+        if log.loadMode == .bodyweight { return true }
+        return log.session?.isRebuild != true && log.metric != .duration
+    }
+
+    /// A pure-bodyweight movement the athlete has just loaded (a belt, a dumbbell). `.bodyweight`
+    /// always renders and progresses as "BW", so the edited row and the not-yet-performed rows switch
+    /// to `.added` ("+x kg"), and so does the prescription when these rows are its movement — so
+    /// `complete` carries the added load into history, e1RM and next week. Completed bodyweight rows
+    /// keep their mode (they really were bodyweight). Doesn't touch `templateRevision`.
+    static func adoptAddedLoad(in sets: [SetLog], from edited: SetLog,
+                               prescription p: ExercisePrescription?, fallbackIncrement: Double) {
+        guard edited.loadMode == .bodyweight, edited.actualLoad > 0 else { return }
+        for set in sets where set.loadMode == .bodyweight && (!set.completed || set === edited) {
+            set.loadModeRaw = LoadMode.added.rawValue
+        }
+        guard let p, p.exerciseID == edited.exerciseID, p.loadMode == .bodyweight else { return }
+        p.loadModeRaw = LoadMode.added.rawValue
+        if p.loadIncrement <= 0 { p.loadIncrement = fallbackIncrement }
+    }
+
     /// Reps counterpart of `cascadeLoad`. Cluster sub-sets (reduced drops, rest-pause bursts) keep
     /// their own to-failure rep target, so reps never cascade into (or out of) them.
     static func cascadeReps(in sets: [SetLog], from edited: SetLog) {
@@ -2112,7 +2137,7 @@ enum WorkoutService {
         try? context.save()
     }
 
-    // MARK: - Special-set technique (straight ↔ drop set ↔ rest-pause)
+    // MARK: - Special-set technique (straight ↔ drop set ↔ rest-pause ↔ AMRAP finisher)
 
     /// Change a slot's intensity technique on its final full working set. Completed full sets are
     /// preserved; only the still-unperformed tail is reshaped. This lets someone finish set two,
@@ -2136,7 +2161,7 @@ enum WorkoutService {
         guard !programme.isRebuild else { return }
         guard let p = prescription(forOrder: order, dayIndex: session.dayIndex, in: programme),
               p.specialSet != special,
-              special == .none || special == .dropSet || special == .restPause,
+              special == .none || special == .dropSet || special == .restPause || special == .amrapFinisher,
               canConvertTechnique(order: order, in: session) else { return }
         p.specialSetRaw = special.rawValue
 
@@ -2154,7 +2179,8 @@ enum WorkoutService {
         }
 
         let pos = programme.position(week: session.week)
-        if !pos.isDeload, special != .none, anchor.actualLoad > 0 {
+        // AMRAP only retags the last set (no continuation rows), so it works at bodyweight too.
+        if !pos.isDeload, special != .none, special == .amrapFinisher || anchor.actualLoad > 0 {
             // The anchor carries the technique structurally but remains a normal full set for
             // labelling and progression. Only rows cloned beneath it are continuation work.
             anchor.specialSetRaw = special.rawValue
