@@ -39,6 +39,8 @@ struct TodayView: View {
     @State private var showSkipConfirm = false
     @State private var showCancelConfirm = false
     @State private var generatingTravel = false
+    @State private var generatingBonus = false
+    @State private var showBonusSetup = false
     @State private var bonusError: String?
     @State private var completion: CompletionResult?
     @State private var showRecoveryWrap = false
@@ -107,10 +109,10 @@ struct TodayView: View {
     var body: some View {
         NavigationStack {
             Group {
-                if generatingTravel {
+                if generatingTravel || generatingBonus {
                     VStack(spacing: 14) {
                         ProgressView().tint(Theme.accent)
-                        Text("Designing your travel session…")
+                        Text(generatingBonus ? "Designing your bonus workout…" : "Designing your travel session…")
                             .font(.subheadline).foregroundStyle(Theme.secondaryText)
                     }
                     .werkReadableWidth()
@@ -132,7 +134,7 @@ struct TodayView: View {
                             guard idx != (selectedDayIndex ?? plan.recommendedDayIndex) else { return }
                             selectedDayIndex = idx
                             reloadToken += 1
-                        }, onBonus: { selectBonus() }, onComplete: {
+                        }, onBonus: { requestBonus() }, onComplete: {
                             if session.isTravel {
                                 showTravelCompletionChoice = true
                             } else if programme.isRebuild {
@@ -174,7 +176,7 @@ struct TodayView: View {
                             Button("Build next programme") { showNextProgramme = true }
                                 .buttonStyle(.borderedProminent).tint(Theme.accent)
                             if offersBonus {
-                                Button("Add bonus workout") { selectBonus() }
+                                Button("Add bonus workout") { requestBonus() }
                                     .buttonStyle(.bordered).tint(Theme.accent)
                             }
                         }
@@ -231,6 +233,9 @@ struct TodayView: View {
             }
         }
         .onAppear { LifecycleLog.log("TodayView appear") }
+        #if DEBUG
+        .onAppear { if DebugSeed.autoBonusSetup, offersBonus { showBonusSetup = true } }
+        #endif
         .onDisappear { LifecycleLog.log("TodayView disappear") }
         .alert("Bonus workout unavailable", isPresented: Binding(get: { bonusError != nil }, set: { if !$0 { bonusError = nil } })) {
             Button("OK", role: .cancel) { bonusError = nil }
@@ -306,6 +311,9 @@ struct TodayView: View {
         .sheet(item: $completion) {
             SessionSummaryView(summary: $0.summary, reflection: $0.reflection, programme: programme)
         }
+        .sheet(isPresented: $showBonusSetup) {
+            BonusSetupView(underTrained: WorkoutService.underTrainedMuscles(in: programme)) { generateBonus($0) }
+        }
         .sheet(isPresented: $showNextProgramme) {
             OnboardingQuestionnaire(mode: .create, prefill: ProgrammeCompletion.nextProgrammeInput(
                 profile: profiles.first, finished: programme))
@@ -337,9 +345,34 @@ struct TodayView: View {
         reloadToken += 1
     }
 
-    private func selectBonus() {
-        guard let bonus = WorkoutService.makeEssentialsBonus(programme: programme, input: trainingInput, context: context) else {
-            bonusError = "Finish or cancel your open workout first. Bonus Full Body also needs equipment for all six exercises."
+    /// A bonus already under way resumes as-is; otherwise ask what it should work first.
+    private func requestBonus() {
+        if let started = WorkoutService.startedBonus(for: programme, context: context) {
+            session = started
+            selectedDayIndex = nil
+        } else {
+            showBonusSetup = true
+        }
+    }
+
+    private func generateBonus(_ request: BonusRequest) {
+        guard !request.isEmpty else { selectBonus(request); return }
+        let input = trainingInput
+        generatingBonus = true
+        Task {
+            // AI designs the focus; nil (or an invalid design) falls back to the deterministic builder.
+            let aiPlan = await BonusDesigner().plan(request: request, input: input)
+            selectBonus(request, plan: aiPlan)
+            generatingBonus = false
+        }
+    }
+
+    private func selectBonus(_ request: BonusRequest, plan: [(exerciseID: String, role: ExerciseRole)]? = nil) {
+        guard let bonus = WorkoutService.makeEssentialsBonus(programme: programme, input: trainingInput, context: context,
+                                                             request: request, plan: plan) else {
+            bonusError = request.isEmpty
+                ? "Finish or cancel your open workout first. Bonus Full Body also needs equipment for all six exercises."
+                : "Finish or cancel your open workout first."
             return
         }
         session = bonus
@@ -1167,7 +1200,7 @@ private struct SessionScroll: View {
             if programme.isEssentials, programme.sortedDays.count == 3, !session.isBonus, session.startedAt == nil {
                 Button(action: onBonus) { Label("Add bonus workout", systemImage: "plus.circle") }
                     .font(.subheadline.weight(.medium)).tint(Theme.accent)
-                Text("Feeling like a fourth? Preview a shorter full-body session. Your three-day plan stays the same.")
+                Text("Feeling like a fourth? Pick what to work, or take a shorter full-body session. Your three-day plan stays the same.")
                     .font(.caption).foregroundStyle(Theme.secondaryText)
             }
         }
