@@ -1057,27 +1057,63 @@ enum WorkoutService {
 
     // MARK: - Travel / limited-gym session
 
+    private static func isUnderway(_ session: WorkoutSession) -> Bool {
+        session.startedAt != nil || session.sortedLogs.contains(where: \.completed)
+    }
+
+    /// An open bonus the athlete has already started — resumed as-is, never replaced.
+    static func startedBonus(for programme: Programme, context: ModelContext) -> WorkoutSession? {
+        let id = programme.uuid
+        return ((try? context.fetch(FetchDescriptor<WorkoutSession>(
+            predicate: #Predicate { $0.programmeID == id && $0.isBonus && !$0.isComplete && !$0.isSkipped }))) ?? [])
+            .first(where: isUnderway)
+    }
+
+    /// Muscles never trained as a primary mover on the scheduled days (A/B/C). The bonus sheet
+    /// flags these quietly as candidates for extra work.
+    static func underTrainedMuscles(in programme: Programme) -> Set<Muscle> {
+        let primaries = programme.sortedDays.flatMap(\.sortedPrescriptions).filter { !$0.oneOff }.map(\.primaryMuscle)
+        return Set(Muscle.allCases).subtracting(primaries)
+    }
+
     /// Optional work lives outside A/B/C. Creating or completing it cannot close a programme slot.
-    static func makeEssentialsBonus(programme: Programme, input: TrainingInput,
-                                    context: ModelContext) -> WorkoutSession? {
+    /// An empty `request` builds (or returns) the standard Bonus Full Body; a focused request
+    /// rebuilds the bonus day around it, replacing any unstarted open bonus. `plan` is an optional
+    /// AI design (see `BonusDesigner`), validated before use.
+    static func makeEssentialsBonus(programme: Programme, input: TrainingInput, context: ModelContext,
+                                    request: BonusRequest = BonusRequest(),
+                                    plan: [(exerciseID: String, role: ExerciseRole)]? = nil) -> WorkoutSession? {
         guard programme.isActive, programme.isEssentials, programme.sortedDays.count == 3 else { return nil }
         let id = programme.uuid
         let open = ((try? context.fetch(FetchDescriptor<WorkoutSession>(
             predicate: #Predicate { $0.programmeID == id && !$0.isComplete && !$0.isSkipped }))) ?? [])
-        guard !open.contains(where: { !$0.isBonus && ($0.startedAt != nil || $0.sortedLogs.contains(where: \.completed)) }) else { return nil }
-        if let existing = open.first(where: { $0.isBonus }) { return existing }
+        guard !open.contains(where: { !$0.isBonus && isUnderway($0) }) else { return nil }
+        if let started = open.first(where: { $0.isBonus && isUnderway($0) }) { return started }
+        if request.isEmpty, let existing = open.first(where: {
+            $0.isBonus && !$0.dayName.hasPrefix(EssentialsProgramme.focusedBonusPrefix)
+        }) { return existing }
+        for stale in open where stale.isBonus { context.delete(stale) }
 
         var input = input
         input.bodyweight = UnitConvert(stored: input.units, display: programme.units).toDisplay(input.bodyweight)
         input.units = programme.units; input.essentials = true
-        let blueprint = EssentialsProgramme.bonus(input: input)
-        guard blueprint.exercises.count == 6 else { return nil }
+        let focused = request.isEmpty ? nil : EssentialsProgramme.focusedBonus(request, input: input, plan: plan)
+        let blueprint = focused ?? EssentialsProgramme.bonus(input: input)
+        guard focused != nil || blueprint.exercises.count == 6 else { return nil }
         let day = programme.allDays.first(where: \.isBonus) ?? TrainingDay()
         if day.programme == nil {
             day.dayIndex = 3; day.isBonus = true; day.programme = programme
             context.insert(day)
         }
-        let existing = day.sortedPrescriptions.filter { !$0.oneOff }
+        // The standard bonus keeps its own swaps and learned loads; a new focus (or leaving one)
+        // starts the day afresh rather than inheriting leftover movements.
+        let previous = day.sortedPrescriptions
+        let reuse = focused == nil && !day.name.hasPrefix(EssentialsProgramme.focusedBonusPrefix)
+        if !reuse {
+            day.prescriptions = []
+            for p in previous { context.delete(p) }
+        }
+        let existing = reuse ? previous.filter { !$0.oneOff } : []
         let exercises = existing.isEmpty ? blueprint.exercises : existing.map {
             Self.blueprint(from: $0, sets: $0.baseSets, load: $0.currentLoad)
         }
