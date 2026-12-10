@@ -468,6 +468,128 @@ final class IntegrationTests: XCTestCase {
         XCTAssertTrue(working.allSatisfy { $0.exerciseID == alt.id }, "today's rows use the swapped exercise")
     }
 
+    // MARK: - Mid-session swap keeps logged sets (build 72 regression)
+
+    /// Start a slot and log its first working set at a load no seeding would produce, so any leak of
+    /// the replaced lift's numbers into the new lift is visible.
+    private func logFirstSet(of order: Int, in session: WorkoutSession,
+                             context: ModelContext) throws -> (row: SetLog, load: Double, remaining: Int) {
+        WorkoutService.start(session, context: context)
+        let row = try XCTUnwrap(session.workingSets(forOrder: order).first)
+        let load = row.actualLoad + 100
+        row.actualLoad = load
+        row.actualReps = 9
+        row.rir = 3
+        row.completed = true
+        return (row, load, WorkoutService.workingSetCount(forOrder: order, in: session) - 1)
+    }
+
+    /// Jordan's report: Seated Cable Row set 1 logged, then Future weeks → Chest Supported Dumbbell
+    /// Row. The template changed but today's card stayed on the cable row, because the propagation
+    /// skipped any slot holding completed work.
+    func testMidSessionFutureWeeksSwapMovesRemainingSetsAndKeepsLoggedOnes() throws {
+        let context = try makeContext()
+        let programme = WorkoutService.insert(ProgrammeFactory.make(input: input), into: context)
+        let (day, p, to) = try swapSlot(in: programme)
+        let originalID = p.exerciseID
+        let order = p.order
+        let session = try XCTUnwrap(WorkoutService.session(for: programme, week: 1, dayIndex: day.dayIndex, context: context))
+        let prebuiltWeek2 = try XCTUnwrap(WorkoutService.session(for: programme, week: 2, dayIndex: day.dayIndex, context: context))
+        let (done, loggedLoad, remaining) = try logFirstSet(of: order, in: session, context: context)
+        let loggedIndex = done.setIndex
+        XCTAssertGreaterThan(remaining, 0)
+
+        WorkoutService.swap(prescription: p, to: to, scope: .futureWeeks, input: input,
+                            session: session, programme: programme, context: context)
+
+        // Template follows the swap.
+        XCTAssertEqual(p.exerciseID, to.id)
+        XCTAssertEqual(p.exerciseName, to.name)
+
+        // The logged set is untouched and still the original lift, first in the slot. It keeps its
+        // index (a running rest timer is anchored to it); the new lift's rows follow it.
+        let slot = session.sortedLogs.filter { $0.order == order }
+        XCTAssertEqual(done.setIndex, loggedIndex)
+        XCTAssertEqual(Set(slot.map(\.setIndex)).count, slot.count, "no two rows share an index")
+        XCTAssertTrue(slot.filter { $0 !== done }.allSatisfy { $0.setIndex > loggedIndex })
+        let working = session.workingSets(forOrder: order)
+        XCTAssertTrue(working.first === done, "logged work is never discarded or reordered")
+        XCTAssertEqual(done.exerciseID, originalID)
+        XCTAssertTrue(done.completed)
+        XCTAssertEqual(done.actualLoad, loggedLoad, accuracy: 0.001)
+        XCTAssertEqual(done.actualReps, 9)
+
+        // Every unlogged row — working sets and any warm-ups — is now the new lift, immediately.
+        let rest = Array(working.dropFirst())
+        XCTAssertEqual(WorkoutService.primarySetCount(in: rest), remaining, "the remaining set count carries over")
+        XCTAssertTrue(rest.allSatisfy { $0.exerciseID == to.id && $0.exerciseName == to.name && !$0.completed })
+        XCTAssertTrue(slot.filter { !$0.completed }.allSatisfy { $0.exerciseID == to.id })
+        // Seeded for the new lift, not copied from the replaced lift's logged set.
+        let straight = rest.filter { $0.countsForProgression && $0.specialSet != .backoff }
+        XCTAssertFalse(straight.isEmpty)
+        XCTAssertTrue(straight.allSatisfy { abs($0.actualLoad - p.currentLoad) < 0.001 })
+        XCTAssertTrue(straight.allSatisfy { abs($0.actualLoad - loggedLoad) > 0.001 })
+
+        // Already-built later weeks follow the swap too.
+        XCTAssertEqual(workingIDs(prebuiltWeek2, order: order), [to.id])
+
+        // Finishing the workout credits each lift with its own sets and never progresses the new
+        // lift off the replaced lift's numbers.
+        let newRows = rest.filter(\.countsForProgression).count
+        for row in rest { row.actualReps = row.prescribedReps; row.rir = 2; row.completed = true }
+        let summary = try XCTUnwrap(WorkoutService.complete(session, programme: programme, context: context))
+        XCTAssertEqual(p.exerciseID, to.id, "completing the session must not undo the template swap")
+        XCTAssertLessThan(p.currentLoad, loggedLoad, "the replaced lift's load must not seed the new lift")
+        XCTAssertGreaterThanOrEqual(summary.setsCompleted, 1 + remaining)
+        let histories = WorkoutService.exerciseHistories(for: programme, dayIndex: day.dayIndex, context: context)
+        let original = try XCTUnwrap(histories[originalID])
+        XCTAssertEqual(original.lastSets.count, 1)
+        XCTAssertEqual(try XCTUnwrap(original.lastSets.first).load, loggedLoad, accuracy: 0.001)
+        XCTAssertEqual(histories[to.id]?.lastSets.count, newRows)
+
+        let week2 = try XCTUnwrap(WorkoutService.session(for: programme, week: 2, dayIndex: day.dayIndex, context: context))
+        XCTAssertEqual(workingIDs(week2, order: order), [to.id])
+    }
+
+    func testMidSessionThisSessionSwapKeepsLoggedSetsAndLeavesTemplate() throws {
+        let context = try makeContext()
+        let programme = WorkoutService.insert(ProgrammeFactory.make(input: input), into: context)
+        let (day, p, to) = try swapSlot(in: programme)
+        let originalID = p.exerciseID
+        let originalLoad = p.currentLoad
+        let originalRepTarget = p.currentRepTarget
+        let revision = programme.templateRevision
+        let order = p.order
+        let session = try XCTUnwrap(WorkoutService.session(for: programme, week: 1, dayIndex: day.dayIndex, context: context))
+        let prebuiltWeek2 = try XCTUnwrap(WorkoutService.session(for: programme, week: 2, dayIndex: day.dayIndex, context: context))
+        let (done, loggedLoad, remaining) = try logFirstSet(of: order, in: session, context: context)
+
+        WorkoutService.swap(prescription: p, to: to, scope: .thisSession, input: input,
+                            session: session, programme: programme, context: context)
+
+        // The programme is untouched, including sessions already built for later weeks.
+        XCTAssertEqual(p.exerciseID, originalID)
+        XCTAssertEqual(p.currentLoad, originalLoad, accuracy: 0.001)
+        XCTAssertEqual(programme.templateRevision, revision)
+        XCTAssertEqual(workingIDs(prebuiltWeek2, order: order), [originalID])
+
+        // Today: the logged set stays on the original lift, the rest move to the substitute.
+        let working = session.workingSets(forOrder: order)
+        XCTAssertTrue(working.first === done, "this-session swap must not wipe logged work")
+        XCTAssertEqual(done.exerciseID, originalID)
+        XCTAssertEqual(done.actualLoad, loggedLoad, accuracy: 0.001)
+        let rest = Array(working.dropFirst())
+        XCTAssertEqual(WorkoutService.primarySetCount(in: rest), remaining)
+        XCTAssertTrue(rest.allSatisfy { $0.exerciseID == to.id && !$0.completed })
+
+        // Completing neither progresses the original off a substitute's sets nor rewrites it.
+        for row in rest { row.actualReps = row.prescribedReps; row.rir = 2; row.completed = true }
+        WorkoutService.complete(session, programme: programme, context: context)
+        XCTAssertEqual(p.exerciseID, originalID)
+        XCTAssertEqual(p.currentLoad, originalLoad, accuracy: 0.001)
+        XCTAssertEqual(p.currentRepTarget, originalRepTarget)
+    }
+
     func testWarmupsCanBeDisabled() throws {
         let context = try makeContext()
         var noWarmups = input

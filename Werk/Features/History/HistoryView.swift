@@ -306,8 +306,10 @@ struct HistoryView: View {
             ForEach(byOrder.keys.sorted(), id: \.self) { order in
                 let logs = (byOrder[order] ?? []).sorted { $0.setIndex < $1.setIndex }
                 let note = session.exerciseNote(forOrder: order)
+                // A mid-session swap leaves two lifts in one slot: name both, in the order done.
+                let names: [String] = logs.map(\.exerciseName).reduce(into: []) { if $0.last != $1 { $0.append($1) } }
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(logs.first?.exerciseName ?? "")
+                    Text(names.joined(separator: " → "))
                         .font(.caption.weight(.medium)).foregroundStyle(Theme.text)
                     Text(logs.map(setText).joined(separator: "   "))
                         .font(.caption2.monospaced()).foregroundStyle(Theme.secondaryText)

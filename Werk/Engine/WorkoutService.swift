@@ -2078,8 +2078,10 @@ enum WorkoutService {
     enum SwapScope { case thisSession, futureWeeks }
 
     /// Replace the movement in a slot with a different one (same role).
-    /// `.futureWeeks` rewrites the prescription template so progression continues on the new lift;
-    /// `.thisSession` only rebuilds the current session's rows and leaves the programme untouched.
+    /// `.futureWeeks` rewrites the prescription template so progression continues on the new lift,
+    /// starting with today's remaining sets; `.thisSession` only changes the current session's rows
+    /// and leaves the programme untouched. Either way, sets already logged today stay on the lift
+    /// they were performed on — only the unlogged work moves to the new movement.
     static func swap(prescription p: ExercisePrescription, to def: ExerciseDef, scope: SwapScope,
                      input: TrainingInput, session: WorkoutSession?,
                      programme: Programme, context: ModelContext) {
@@ -2154,20 +2156,21 @@ enum WorkoutService {
             }
             // Rebuild the swapped slot in EVERY already-materialised open session for this day, from
             // week 1 up (not just the swap's week onward): an earlier open slot, e.g. a skipped week
-            // that nextUp can still offer, would otherwise resurface the old lift. The per-slot guard
-            // in propagate keeps completed work. Today renders session ROWS, so a pre-built session
-            // left on the old movement looks exactly like the swap not sticking. The day index comes
-            // from the session first: `p.day` can be nil/detached, which silently skipped this before.
+            // that nextUp can still offer, would otherwise resurface the old lift. A slot that already
+            // holds logged work (the session being trained) keeps those rows on the old lift and only
+            // its unlogged tail moves. Today renders session ROWS, so a pre-built session left on the
+            // old movement looks exactly like the swap not sticking. The day index comes from the
+            // session first: `p.day` can be nil/detached, which silently skipped this before.
             let dayIndex = session?.dayIndex ?? p.day?.dayIndex
                 ?? programme.allDays.first { $0.prescriptions?.contains { $0 === p } == true }?.dayIndex ?? -1
             propagateSwapToFutureSessions(order: p.order, spec: spec(from: p),
-                                          fromWeek: 1, dayIndex: dayIndex,
+                                          fromWeek: 1, dayIndex: dayIndex, preservingLoggedWork: true,
                                           programme: programme, context: context)
         case .thisSession:
             if let session {
-                rebuildLogs(spec(from: bp, order: p.order, load: resumedLoad,
-                                 repTarget: resumedRepTarget),
-                            in: session, programme: programme, context: context)
+                rebuildUnloggedLogs(spec(from: bp, order: p.order, load: resumedLoad,
+                                         repTarget: resumedRepTarget),
+                                    in: session, programme: programme, context: context)
             }
         }
         try? context.save()
@@ -2278,7 +2281,10 @@ enum WorkoutService {
                                       programme: Programme) -> Double {
         let p = prescription(forOrder: order, dayIndex: session.dayIndex, in: programme)
         let inc: Double
-        if let row = session.workingSets(forOrder: order).first, row.exerciseID != p?.exerciseID,
+        // The unlogged rows are the ones being edited; after a mid-session swap the slot's first
+        // rows are the replaced lift's logged sets.
+        let working = session.workingSets(forOrder: order)
+        if let row = working.first(where: { !$0.completed }) ?? working.last, row.exerciseID != p?.exerciseID,
            let def = ExerciseCatalog.shared.exercise(id: row.exerciseID) {
             inc = ProgrammeFactory.loadIncrement(def: def, units: programme.units)
         } else {
@@ -2297,6 +2303,12 @@ enum WorkoutService {
     /// displays, and the same definition `setSetCount` targets.
     static func workingSetCount(forOrder order: Int, in session: WorkoutSession) -> Int {
         primaryWorkingSets(forOrder: order, in: session).count
+    }
+
+    /// The same "sets" count over an arbitrary run of one slot's rows — one card's share of a slot
+    /// after a mid-session swap split it between two lifts.
+    static func primarySetCount(in rows: [SetLog]) -> Int {
+        rows.filter { !$0.isWarmup && !isContinuation($0) }.count
     }
 
     /// The fewest sets a slot can be reduced to: already-logged work is never discarded, so the
@@ -2506,12 +2518,13 @@ enum WorkoutService {
     /// Rebuild one slot in every already-materialised, unresolved session for a day from `fromWeek`
     /// onward — used after a future-weeks swap so no pre-built session (including the CURRENT one being
     /// trained) resurfaces the old movement. Tightly scoped (same programme + day, not
-    /// complete/skipped, week >= fromWeek). The safety gate is per-SLOT, not per-session: a slot is
-    /// only rebuilt when it holds no completed work, so a started session's finished sets are never
-    /// discarded while an exercise you haven't reached yet still picks up the swap today.
+    /// complete/skipped, week >= fromWeek). The safety gate is per-SLOT, not per-session: a slot with
+    /// no completed work is rebuilt in full, while a slot that already holds completed work is either
+    /// left alone or — with `preservingLoggedWork`, which an exercise swap uses — keeps its logged
+    /// rows and has only its unlogged tail moved to the new lift. Finished sets are never discarded.
     private static func propagateSwapToFutureSessions(order: Int, spec: SetSpec, fromWeek: Int,
-                                                      dayIndex: Int, programme: Programme,
-                                                      context: ModelContext) {
+                                                      dayIndex: Int, preservingLoggedWork: Bool = false,
+                                                      programme: Programme, context: ModelContext) {
         guard dayIndex >= 0 else { return }
         let id = programme.uuid
         let sessions = (try? context.fetch(FetchDescriptor<WorkoutSession>(
@@ -2519,10 +2532,50 @@ enum WorkoutService {
                 && !$0.isComplete && !$0.isSkipped }))) ?? []
         for s in sessions {
             let slot = (s.setLogs ?? []).filter { $0.order == order }
-            guard !slot.contains(where: { $0.completed }) else { continue }
+            if slot.contains(where: { $0.completed }) {
+                if preservingLoggedWork {
+                    rebuildUnloggedLogs(spec, in: s, programme: programme, context: context)
+                }
+                continue
+            }
             rebuildLogs(spec, in: s, programme: programme, context: context)
         }
         try? context.save()
+    }
+
+    /// Move one slot's unlogged rows onto `s`, keeping every completed row as the record of the lift
+    /// it was performed on — the "keep completed sets, reshape the unperformed tail" rule that
+    /// `convertTechnique` follows, applied to a mid-session swap. Finish set one of a cable row,
+    /// swap, and set one stays a cable row while sets two and three (plus the new lift's own
+    /// warm-ups) are built for the new lift at its own seeded load. A slot with nothing logged is
+    /// rebuilt in full.
+    private static func rebuildUnloggedLogs(_ s: SetSpec, in session: WorkoutSession,
+                                            programme: Programme, context: ModelContext) {
+        let slot = session.sortedLogs.filter { $0.order == s.order }
+        let logged = slot.filter(\.completed)
+        guard !logged.isEmpty else {
+            rebuildLogs(s, in: session, programme: programme, context: context)
+            return
+        }
+        if session.isRebuild && logged.contains(where: { !$0.isWarmup }) { return }
+        // As many sets as were still to do — so a set-count change made earlier today survives.
+        let remaining = slot.filter { !$0.isWarmup && !$0.completed && !isContinuation($0) }.count
+        for row in slot where !row.completed { context.delete(row) }
+        var fresh: [SetLog] = []
+        if remaining > 0 {
+            let pos = programme.position(week: session.week)
+            var spec = s
+            spec.currentRIR = Periodization.targetRIR(at: pos)   // rows follow the week, as in rebuildLogs
+            spec.sets = remaining
+            fresh = makeSets(spec, isDeload: pos.isDeload, includeWarmups: programme.includeWarmups,
+                             bodyweight: currentBodyweight(context: context), session: session, context: context)
+        }
+        // The new lift's rows follow the logged ones. Logged rows keep their indices: a running rest
+        // timer is anchored to the set just finished by its index, and swapping mid-rest must not
+        // cancel it. (Numbered here rather than with `renumberSetIndices`, which reads the
+        // relationship and may still see the deleted rows.)
+        let base = (logged.map(\.setIndex).max() ?? -1) + 1
+        for (i, row) in fresh.enumerated() { row.setIndex = base + i }
     }
 
     /// Remove and regenerate the set logs for one slot (by order) in a session.
@@ -3190,29 +3243,38 @@ enum WorkoutService {
             // All working sets count toward the recap; only progression-bearing sets (i.e. not the
             // reduced drop-set sub-sets) drive the load decision and calibration.
             totalSets += working.count
-            let done = working.filter(\.completed)
-            setsCompleted += done.count
+            let slotDone = working.filter(\.completed)
+            setsCompleted += slotDone.count
             // Volume is load × reps; a timed hold's "reps" are seconds, so load × seconds isn't
             // comparable tonnage — exclude holds from the volume total rather than inflating it.
-            totalVolume += done.filter { $0.metric == .reps }
+            totalVolume += slotDone.filter { $0.metric == .reps }
                 .reduce(0) { $0 + $1.effectiveLoad * Double($1.actualReps) }
 
             // A this-session swap leaves the SUBSTITUTE's logs on this slot while the prescription
             // still describes the original movement. The original wasn't trained today, so it must
             // NOT progress off a different exercise's numbers (that would prescribe, say, a machine's
             // load on a barbell). Rebuild names the performed substitute without a next target.
-            if let loggedID = working.first?.exerciseID, loggedID != p.exerciseID {
+            // The slot's LAST rows are what it ended up as: a mid-session swap keeps the replaced
+            // lift's logged sets ahead of the new lift's rows, so the first row can be either.
+            if let loggedID = working.last?.exerciseID, loggedID != p.exerciseID {
                 if programme.isRebuild,
-                   let best = done.max(by: { ($0.effectiveLoad, $0.actualReps) < ($1.effectiveLoad, $1.actualReps) }) {
+                   let best = slotDone.max(by: { ($0.effectiveLoad, $0.actualReps) < ($1.effectiveLoad, $1.actualReps) }) {
                     lifts.append(.init(name: best.exerciseName, loadMode: best.loadMode, metric: best.metric,
                                        bestLoad: best.actualLoad, bestReps: best.actualReps,
                                        nextLoad: 0, nextRepTarget: 0, progressed: false,
-                                       isPR: done.contains(where: \.isPR),
-                                       isLoadMilestone: done.contains(where: \.isLoadMilestone),
+                                       isPR: slotDone.contains(where: \.isPR),
+                                       isLoadMilestone: slotDone.contains(where: \.isLoadMilestone),
                                        isSessionOnly: true))
                 }
                 continue
             }
+
+            // Past the guard the slot ends on this prescription's lift. After a mid-session
+            // future-weeks swap it can still open with the replaced lift's logged sets; those belong
+            // to that lift's history and must not calibrate or progress the new one.
+            let mixed = working.contains { $0.exerciseID != p.exerciseID }
+            let own = mixed ? working.filter { $0.exerciseID == p.exerciseID } : working
+            let done = own.filter(\.completed)
 
             // Did this lift work a different number of sets than it was set up for? Deliberately
             // placed BELOW the swap guard: on a swapped slot the rows describe a substitute, so
@@ -3224,8 +3286,9 @@ enum WorkoutService {
             //    otherwise the count being compared is a reduced one and "keep it" banks a cut;
             //  - every row that was set up got ticked, so this was a deliberate re-specification
             //    rather than running out of time. That also keeps the copy honest: "you did N"
-            //    must never count rows the completion dialog just told the athlete weren't logged.
-            if !programme.isRebuild, advancesProgramme, !completedWeek.isDeload, p.sets == p.baseSets {
+            //    must never count rows the completion dialog just told the athlete weren't logged;
+            //  - not split by a mid-session swap, whose set count spans two lifts.
+            if !programme.isRebuild, advancesProgramme, !completedWeek.isDeload, p.sets == p.baseSets, !mixed {
                 let rows = primaryWorkingSets(forOrder: p.order, in: session)
                 let performed = rows.filter(\.completed).count
                 if performed > 0, performed == rows.count, performed != p.baseSets,
@@ -3237,7 +3300,7 @@ enum WorkoutService {
                 }
             }
 
-            let progressionSets = working.filter {
+            let progressionSets = own.filter {
                 $0.countsForProgression && !$0.excludesProgrammeProgression
             }
             // The recap describes work actually done even when a temporary hotel/equipment
@@ -3257,7 +3320,7 @@ enum WorkoutService {
 
             // A fully temporary slot earns volume/history credit but leaves the normal load, reps,
             // estimated-load calibration and next-week target untouched.
-            if progressionSets.isEmpty, working.contains(where: \.excludesProgrammeProgression) {
+            if progressionSets.isEmpty, own.contains(where: \.excludesProgrammeProgression) {
                 lifts.append(liftSummary(p, best: best, oldLoad: p.currentLoad,
                                          oldRep: p.currentRepTarget,
                                          isPR: done.contains(where: \.isPR),
