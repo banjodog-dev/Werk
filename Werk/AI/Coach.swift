@@ -99,7 +99,12 @@ enum CoachContext {
                     ? "\(Format.load($0.actualLoad, units: units, mode: $0.loadMode)) \(Format.hold($0.actualReps)) @\(Format.rir($0.rir))"
                     : "\(Format.load($0.actualLoad, units: units, mode: $0.loadMode))×\($0.actualReps) @\(Format.rir($0.rir))"
             }.joined(separator: "; ") + ")"
-            var line = "  [slot \(order)] \(first.exerciseName) — \(done.count) of \(working.count) working sets done\(detail)"
+            // Name the slot by the lift its remaining sets belong to; a mid-session swap keeps the
+            // replaced lift's logged sets at the front of the slot.
+            let current = working.last ?? first
+            let swapped = current.exerciseName != first.exerciseName
+                ? " (swapped mid-session from \(first.exerciseName); its logged sets stay on that lift)" : ""
+            var line = "  [slot \(order)] \(current.exerciseName)\(swapped) — \(done.count) of \(working.count) working sets done\(detail)"
             if !session.isBonus, working.contains(where: \.excludesProgrammeProgression) {
                 line += " · TEMPORARY EQUIPMENT ADJUSTMENT (logged, but does not change the normal programme)"
             }
@@ -408,9 +413,11 @@ enum CoachActionDispatch {
         }
     }
 
+    /// The lift a slot's remaining sets belong to (a mid-session swap leaves the replaced lift's
+    /// logged sets ahead of them).
     @MainActor
     private static func liveName(_ order: Int, _ session: WorkoutSession) -> String? {
-        session.sortedLogs.first { $0.order == order && !$0.isWarmup }?.exerciseName
+        session.sortedLogs.last { $0.order == order && !$0.isWarmup }?.exerciseName
             ?? session.sortedLogs.first { $0.order == order }?.exerciseName
     }
 }
@@ -586,7 +593,7 @@ final class WorkoutCoach: ObservableObject {
     func dismiss(_ action: ProposedAction) { actionStates[action.id] = .dismissed }
 
     private func liveName(_ order: Int) -> String? {
-        session?.sortedLogs.first { $0.order == order && !$0.isWarmup }?.exerciseName
+        session?.sortedLogs.last { $0.order == order && !$0.isWarmup }?.exerciseName
             ?? session?.sortedLogs.first { $0.order == order }?.exerciseName
     }
 

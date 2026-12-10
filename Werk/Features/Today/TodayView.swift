@@ -77,7 +77,8 @@ struct TodayView: View {
         let menu = CoachContext.swapMenu(input: trainingInput, exclude: exclude)
         var names: [Int: String] = [:]
         for order in Set(session.sortedLogs.map(\.order)) {
-            names[order] = session.sortedLogs.first { $0.order == order && !$0.isWarmup }?.exerciseName
+            // The slot's last lift: a mid-session swap leaves the replaced lift's sets first.
+            names[order] = session.sortedLogs.last { $0.order == order && !$0.isWarmup }?.exerciseName
         }
         let dayIndex = session.dayIndex
         // The week `complete()` has just staged into every prescription's `sets` — the same
@@ -868,46 +869,23 @@ private struct SessionScroll: View {
 
                 ForEach(orders, id: \.self) { order in
                     if let p = prescriptionsByOrder[order] {
-                        // History is keyed by the exercise actually being performed — after a
-                        // this-session swap the logs' exerciseID differs from the prescription's.
                         let logs = session.sortedLogs.filter { $0.order == order }
+                        // The slot's session note lives on its canonical (first working) row.
                         let noteLog = logs.first(where: { !$0.isWarmup })
-                        let exerciseID = noteLog?.exerciseID ?? p.exerciseID
-                        ExerciseCard(prescription: p,
-                                     logs: logs,
-                                     sessionNote: Binding(get: { noteLog?.note ?? "" },
-                                                          set: { noteLog?.note = $0 }),
-                                     history: history[exerciseID],
-                                     units: programme.units,
-                                     displayUnits: displayUnits,
-                                     isActive: session.startedAt != nil,
-                                     onSwap: { swapTarget = p },
-                                     onSetCompleted: { log in completedSet(log, restSeconds: p.restSeconds) },
-                                     onSetUncompleted: { log in
-                                         rememberInteraction(log)
-                                         if timer.exerciseOrder == log.order && timer.sourceSetIndex == log.setIndex {
-                                             timer.skip()
-                                         }
-                                         continuationCue = nil
-                                     },
-                                     onSetStarted: { log in
-                                         rememberInteraction(log)
-                                         timer.skip(); continuationCue = nil
-                                         updateWorkoutActivity()
-                                     },
-                                     onSetInteracted: { log in rememberInteraction(log) },
-                                     onConvertTechnique: { tech in
-                                         WorkoutService.convertTechnique(order: order, to: tech, in: session,
-                                                                         programme: programme, context: context)
-                                     },
-                                     canConvertTechnique: !pos.isDeload
-                                         && WorkoutService.canConvertTechnique(order: order, in: session),
-                                     onSetCountChange: { count in
-                                         _ = WorkoutService.setSetCount(order: order, to: count, in: session,
-                                                                        programme: programme, context: context)
-                                     },
-                                     workingSetCount: WorkoutService.workingSetCount(forOrder: order, in: session),
-                                     minimumSetCount: WorkoutService.minimumSetCount(forOrder: order, in: session))
+                        // A mid-session swap keeps the replaced lift's logged sets ahead of the new
+                        // lift's rows: each lift gets its own card, and only the last one is live.
+                        let parts = Self.liftRuns(logs)
+                        VStack(alignment: .leading, spacing: 22) {
+                            ForEach(Array(parts.enumerated()), id: \.offset) { index, part in
+                                if index < parts.count - 1 {
+                                    exerciseCard(p, order: order, logs: part,
+                                                 replacedBy: parts[index + 1].first?.exerciseName ?? p.exerciseName)
+                                } else {
+                                    exerciseCard(p, order: order, logs: part, noteLog: noteLog,
+                                                 loggedEarlier: WorkoutService.primarySetCount(in: parts.dropLast().flatMap { $0 }))
+                                }
+                            }
+                        }
                         .disabled(session.isPaused)
                         .id(order)   // scroll anchor for tap-the-rest-bar-to-return
                     }
@@ -1038,7 +1016,18 @@ private struct SessionScroll: View {
             if programme.isRebuild {
                 RebuildSubstitutionView(prescription: target, session: session, programme: programme, input: trainingInput)
             } else {
-                ExerciseSwapView(prescription: target, equipment: equipment, input: trainingInput) { def, scope in
+                // The sheet replaces the lift the slot's remaining sets are on, which is the card it
+                // was opened from — not necessarily the programme's (a session-only swap leaves the
+                // template on the original).
+                let current = session.sortedLogs.last { $0.order == target.order && !$0.isWarmup }
+                let currentID = current?.exerciseID ?? target.exerciseID
+                ExerciseSwapView(prescription: target,
+                                 currentName: current?.exerciseName ?? target.exerciseName,
+                                 currentExerciseID: currentID,
+                                 hasLoggedSets: session.sortedLogs.contains {
+                                     $0.order == target.order && $0.completed && $0.exerciseID == currentID
+                                 },
+                                 equipment: equipment, input: trainingInput) { def, scope in
                     WorkoutService.swap(prescription: target, to: def, scope: scope, input: trainingInput,
                                         session: session, programme: programme, context: context)
                 }
@@ -1065,6 +1054,67 @@ private struct SessionScroll: View {
                                               profile: profiles.first, input: trainingInput, context: context)
             }
         }
+    }
+
+    /// Split one slot's rows into consecutive runs of the same lift. Normally that is a single run;
+    /// a mid-session swap leaves the replaced lift's logged sets as an earlier run.
+    private static func liftRuns(_ logs: [SetLog]) -> [[SetLog]] {
+        var runs: [[SetLog]] = []
+        for log in logs {
+            if let last = runs.last?.last, last.exerciseID == log.exerciseID {
+                runs[runs.count - 1].append(log)
+            } else {
+                runs.append([log])
+            }
+        }
+        return runs
+    }
+
+    /// One card for a run of a slot's rows. History is keyed by the exercise actually performed —
+    /// after a swap the logs' exerciseID can differ from the prescription's. `replacedBy` marks a
+    /// replaced lift's logged sets (a read-only record of what was done); `loggedEarlier` is how many
+    /// of the slot's sets sit on such cards above, so the live card's set-count control only covers
+    /// its own sets.
+    private func exerciseCard(_ p: ExercisePrescription, order: Int, logs: [SetLog],
+                              replacedBy: String? = nil, noteLog: SetLog? = nil,
+                              loggedEarlier: Int = 0) -> some View {
+        let exerciseID = logs.first(where: { !$0.isWarmup })?.exerciseID ?? logs.first?.exerciseID ?? p.exerciseID
+        return ExerciseCard(prescription: p,
+                            logs: logs,
+                            sessionNote: Binding(get: { noteLog?.note ?? "" },
+                                                 set: { noteLog?.note = $0 }),
+                            history: history[exerciseID],
+                            units: programme.units,
+                            displayUnits: displayUnits,
+                            isActive: session.startedAt != nil,
+                            replacedBy: replacedBy,
+                            onSwap: { swapTarget = p },
+                            onSetCompleted: { log in completedSet(log, restSeconds: p.restSeconds) },
+                            onSetUncompleted: { log in
+                                rememberInteraction(log)
+                                if timer.exerciseOrder == log.order && timer.sourceSetIndex == log.setIndex {
+                                    timer.skip()
+                                }
+                                continuationCue = nil
+                            },
+                            onSetStarted: { log in
+                                rememberInteraction(log)
+                                timer.skip(); continuationCue = nil
+                                updateWorkoutActivity()
+                            },
+                            onSetInteracted: { log in rememberInteraction(log) },
+                            onConvertTechnique: { tech in
+                                WorkoutService.convertTechnique(order: order, to: tech, in: session,
+                                                                programme: programme, context: context)
+                            },
+                            canConvertTechnique: !pos.isDeload
+                                && WorkoutService.canConvertTechnique(order: order, in: session),
+                            onSetCountChange: { count in
+                                _ = WorkoutService.setSetCount(order: order, to: count + loggedEarlier, in: session,
+                                                               programme: programme, context: context)
+                            },
+                            workingSetCount: WorkoutService.workingSetCount(forOrder: order, in: session) - loggedEarlier,
+                            minimumSetCount: max(1, WorkoutService.minimumSetCount(forOrder: order, in: session) - loggedEarlier))
     }
 
     /// Shared cue slot: inline above the companion content in book pose, inset otherwise.
@@ -1358,6 +1408,10 @@ private struct ExerciseCard: View {
     let units: Units
     let displayUnits: Units
     let isActive: Bool
+    /// Set on the card holding a replaced lift's logged sets after a mid-session swap: the name of
+    /// the lift the remaining sets moved to. Such a card is a record of what was done, so it offers
+    /// no slot-wide controls (swap, sets, rest, technique) — those belong to the live card below.
+    var replacedBy: String? = nil
     let onSwap: () -> Void
     let onSetCompleted: (SetLog) -> Void
     let onSetUncompleted: (SetLog) -> Void
@@ -1424,6 +1478,13 @@ private struct ExerciseCard: View {
     /// The prescription summary line under the exercise name — sets × reps (or a hold-time range for
     /// a timed exercise), the technique, and the rest length.
     private var schemeLine: String {
+        // A replaced lift's card describes what was logged on it; the prescription (rep range,
+        // rest) may already describe the lift that replaced it.
+        if let replacedBy {
+            let n = WorkoutService.primarySetCount(in: logs)
+            let logged = n > 0 ? "\(n) \(n == 1 ? "set" : "sets") logged" : "Warm-up logged"
+            return "\(logged) · swapped to \(replacedBy)"
+        }
         let rest = "\(prescription.restSeconds)s rest"
         // Set-count edits alter today's rows, not the reusable template; reflect those rows here so
         // the header immediately confirms what the coach/card control actually changed.
@@ -1500,50 +1561,54 @@ private struct ExerciseCard: View {
             Button { showHistory = true } label: {
                 Label("Exercise history", systemImage: "chart.xyaxis.line")
             }
-            Button(action: onSwap) {
-                Label("Swap exercise", systemImage: "arrow.left.arrow.right")
-            }.disabled(isRebuild && logs.contains(where: \.completed))
-            // One "Notes" entry holding BOTH the persistent setup reminder and the this-session
-            // "how did it go" note — one clearly-titled sheet instead of two near-identical menu
-            // items that users kept confusing.
-            Button { showNotes = true } label: {
-                Label("Notes", systemImage: "note.text")
-            }
-            // Add or drop sets on the day. Applies to TODAY only (the template keeps its own set
-            // count) — an extra set because you feel good shouldn't silently re-prescribe the lift.
-            // Works for a typed-in custom exercise exactly like any other, since it operates on the
-            // session's rows rather than on catalog data.
-            Menu {
-                Picker("Sets", selection: setCountBinding) {
-                    ForEach(setCountChoices, id: \.self) { Text("\($0) \($0 == 1 ? "set" : "sets")").tag($0) }
+            // Everything below changes the slot (its live lift, notes, set count, rest, technique).
+            // A replaced lift's card is a finished record, so it keeps only the informational items.
+            if replacedBy == nil {
+                Button(action: onSwap) {
+                    Label("Swap exercise", systemImage: "arrow.left.arrow.right")
+                }.disabled(isRebuild && logs.contains(where: \.completed))
+                // One "Notes" entry holding BOTH the persistent setup reminder and the this-session
+                // "how did it go" note — one clearly-titled sheet instead of two near-identical menu
+                // items that users kept confusing.
+                Button { showNotes = true } label: {
+                    Label("Notes", systemImage: "note.text")
                 }
-            } label: {
-                Label("Sets: \(workingSetCount)", systemImage: "square.stack.3d.up")
-            }
-            Menu {
-                Picker("Rest between sets", selection: restBinding) {
-                    ForEach(restChoices, id: \.self) { Text("\($0) s").tag($0) }
+                // Add or drop sets on the day. Applies to TODAY only (the template keeps its own set
+                // count) — an extra set because you feel good shouldn't silently re-prescribe the lift.
+                // Works for a typed-in custom exercise exactly like any other, since it operates on the
+                // session's rows rather than on catalog data.
+                Menu {
+                    Picker("Sets", selection: setCountBinding) {
+                        ForEach(setCountChoices, id: \.self) { Text("\($0) \($0 == 1 ? "set" : "sets")").tag($0) }
+                    }
+                } label: {
+                    Label("Sets: \(workingSetCount)", systemImage: "square.stack.3d.up")
                 }
-            } label: {
-                Label("Rest: \(prescription.restSeconds) s", systemImage: "timer")
-            }
-            // Per-exercise intensity technique on the final working set: straight sets, a drop set
-            // (strip the load, no rest), rest-pause (same load, short 15s bursts), or an AMRAP
-            // finisher (last set to as many reps as possible). Changing it reshapes today's remaining
-            // sets and retunes their rests, and carries into future weeks.
-            Menu {
-                Picker("Technique", selection: techniqueBinding) {
-                    Text(SpecialSet.none.display).tag(SpecialSet.none)
-                    Text(SpecialSet.dropSet.display).tag(SpecialSet.dropSet)
-                    Text(SpecialSet.restPause.display).tag(SpecialSet.restPause)
-                    Text(SpecialSet.amrapFinisher.display).tag(SpecialSet.amrapFinisher)
+                Menu {
+                    Picker("Rest between sets", selection: restBinding) {
+                        ForEach(restChoices, id: \.self) { Text("\($0) s").tag($0) }
+                    }
+                } label: {
+                    Label("Rest: \(prescription.restSeconds) s", systemImage: "timer")
                 }
-            } label: {
-                Label("Technique: \(displayedSpecialSet.display)", systemImage: "bolt")
+                // Per-exercise intensity technique on the final working set: straight sets, a drop set
+                // (strip the load, no rest), rest-pause (same load, short 15s bursts), or an AMRAP
+                // finisher (last set to as many reps as possible). Changing it reshapes today's remaining
+                // sets and retunes their rests, and carries into future weeks.
+                Menu {
+                    Picker("Technique", selection: techniqueBinding) {
+                        Text(SpecialSet.none.display).tag(SpecialSet.none)
+                        Text(SpecialSet.dropSet.display).tag(SpecialSet.dropSet)
+                        Text(SpecialSet.restPause.display).tag(SpecialSet.restPause)
+                        Text(SpecialSet.amrapFinisher.display).tag(SpecialSet.amrapFinisher)
+                    }
+                } label: {
+                    Label("Technique: \(displayedSpecialSet.display)", systemImage: "bolt")
+                }
+                // Available while at least one full set remains. Completed sets are preserved and only
+                // the unfinished tail is reshaped, so deciding on rest-pause after set two is safe.
+                .disabled(!canConvertTechnique || isRebuild)
             }
-            // Available while at least one full set remains. Completed sets are preserved and only
-            // the unfinished tail is reshaped, so deciding on rest-pause after set two is safe.
-            .disabled(!canConvertTechnique || isRebuild)
         } label: {
             // Centre-aligned (not baseline): a caption-sized icon on a 24pt serif baseline sat
             // visually low — centring puts the chevron at the title's optical middle.
@@ -1751,6 +1816,7 @@ private struct ExerciseCard: View {
                         SetRow(log: log, units: units, displayUnits: displayUnits,
                                loadIncrement: performedIncrement, isActive: isActive && log.session?.isPaused != true
                                    && (!isStopped || log.completed || log.sharpPain || (log.painScore ?? 0) >= 4),
+                               warmupNumber: logs[..<index].filter(\.isWarmup).count + 1,
                                onCompletedWorkingSet: {
                                    restampPRs()   // before the row's haptic fires — PR replaces it
                                    onSetCompleted(log)
@@ -1910,6 +1976,9 @@ private struct SetRow: View {
     let displayUnits: Units
     let loadIncrement: Double
     let isActive: Bool
+    /// This warm-up's position among its card's warm-ups. A swapped-in lift's warm-ups follow the
+    /// replaced lift's logged sets in the slot, so `setIndex` alone would number them from W2.
+    var warmupNumber: Int? = nil
     let onCompletedWorkingSet: () -> Void
     let onUncompleted: () -> Void
     var onStarted: () -> Void = {}
@@ -2212,7 +2281,7 @@ private struct SetRow: View {
     }
 
     private var label: String {
-        if log.isWarmup { return "W\(log.setIndex + 1)" }
+        if log.isWarmup { return "W\(warmupNumber ?? log.setIndex + 1)" }
         switch log.specialSet {
         case .topSetBackoff: return "Top"
         case .backoff: return "Back"

@@ -1,11 +1,18 @@
 import SwiftUI
 
 /// Lists equipment-matched alternatives that train the same primary muscle, for swapping a
-/// prescribed movement — or lets you type a movement that isn't listed, which Claude classifies
-/// and the engine fits a scheme to. The scope control decides whether the swap is just for today
+/// prescribed movement — or lets you type a movement that isn't listed, which is classified and
+/// the engine fits a scheme to. The scope control decides whether the swap is just for today
 /// or for the rest of the programme.
 struct ExerciseSwapView: View {
     let prescription: ExercisePrescription
+    /// The lift the card's remaining sets are on — what this sheet replaces. After a session-only
+    /// swap that differs from `prescription`, which still names the programme's original lift.
+    let currentName: String
+    let currentExerciseID: String
+    /// Whether sets of the current lift are already logged today. They stay on it; only the
+    /// remaining sets switch.
+    let hasLoggedSets: Bool
     let equipment: Set<Equipment>
     let input: TrainingInput
     let onSelect: (ExerciseDef, WorkoutService.SwapScope) -> Void
@@ -22,7 +29,7 @@ struct ExerciseSwapView: View {
     private var candidates: [ExerciseDef] {
         ExerciseCatalog.shared
             .candidates(for: prescription.primaryMuscle, equipment: equipment)
-            .filter { $0.id != prescription.exerciseID }
+            .filter { $0.id != prescription.exerciseID && $0.id != currentExerciseID }
             .sorted { $0.name < $1.name }
     }
 
@@ -37,13 +44,19 @@ struct ExerciseSwapView: View {
                     .pickerStyle(.segmented)
                     Text(scope == .thisSession
                          ? "Swaps just today's workout. Your programme keeps the original exercise."
-                         : "Replaces it in the programme — progression continues on the new lift.")
+                         : "Replaces it from today and in your programme — progression continues on the new lift.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
 
-                Section("Currently") {
-                    Label(prescription.exerciseName, systemImage: "checkmark.circle.fill")
+                Section {
+                    Label(currentName, systemImage: "checkmark.circle.fill")
                         .foregroundStyle(.secondary)
+                } header: {
+                    Text("Currently")
+                } footer: {
+                    if hasLoggedSets {
+                        Text("Sets you've already logged stay on \(currentName). Only the remaining sets switch.")
+                    }
                 }
 
                 Section("Type your own") {
@@ -57,7 +70,7 @@ struct ExerciseSwapView: View {
                         }
                     }
                     .disabled(customName.trimmingCharacters(in: .whitespaces).isEmpty || isClassifying)
-                    Text("Claude will classify it and fit a rep/load scheme to your programme.")
+                    Text("We'll classify it and fit a rep/load scheme to your programme.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
 

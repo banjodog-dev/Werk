@@ -24,7 +24,9 @@ struct EditSessionView: View {
         let byOrder = Dictionary(grouping: working, by: \.order)
         return byOrder.keys.sorted().map { order in
             let sets = (byOrder[order] ?? []).sorted { $0.setIndex < $1.setIndex }
-            return (order, sets.first?.exerciseName ?? "Exercise", sets)
+            // A mid-session swap leaves two lifts in one slot: name both, in the order done.
+            let names: [String] = sets.map(\.exerciseName).reduce(into: []) { if $0.last != $1 { $0.append($1) } }
+            return (order, names.isEmpty ? "Exercise" : names.joined(separator: " → "), sets)
         }
     }
 
