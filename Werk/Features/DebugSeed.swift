@@ -15,8 +15,10 @@ enum DebugSeed {
     static var autoAdd: Bool { ProcessInfo.processInfo.arguments.contains("--add") }
     /// `--bonus-setup` (with `--seed --essentials`): open the bonus focus sheet on Today.
     static var autoBonusSetup: Bool { ProcessInfo.processInfo.arguments.contains("--bonus-setup") }
+    /// `--expand-days`: open Today's workout choice menu (week list, travel and bonus rows).
+    static var autoExpandDays: Bool { ProcessInfo.processInfo.arguments.contains("--expand-days") }
     static var isScreenshotMode: Bool {
-        autoRest || autoSwap || autoRunning || autoAdd || autoBonusSetup
+        autoRest || autoSwap || autoRunning || autoAdd || autoBonusSetup || autoExpandDays
             || ProcessInfo.processInfo.arguments.contains("--shot")
     }
 
@@ -98,7 +100,7 @@ enum DebugSeed {
         }
 
         // `--complete`: resolve every remaining slot so Today shows "Programme complete"
-        // (`--essentials --seed --complete` also offers the bonus workout).
+        // (it also offers the bonus workout).
         if ProcessInfo.processInfo.arguments.contains("--complete") {
             let firstOpenWeek = WorkoutService.nextUp(for: programme, context: context).week
             if firstOpenWeek <= programme.totalWeeks {

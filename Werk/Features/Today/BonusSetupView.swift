@@ -51,7 +51,7 @@ struct BonusSetupView: View {
                     }
                     Text(request.isEmpty
                          ? "Nothing picked? You'll get the usual shorter full-body session."
-                         : "A short session for what you picked. Your three-day plan stays the same.")
+                         : "A short session for what you picked. Your programme stays the same.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
             }
