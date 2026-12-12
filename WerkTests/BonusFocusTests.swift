@@ -149,4 +149,82 @@ final class BonusFocusTests: XCTestCase {
         _ = WorkoutService.makeEssentialsBonus(programme: p, input: input, context: c, request: calvesAndGlutes)
         XCTAssertTrue(WorkoutService.underTrainedMuscles(in: p).contains(.calves))
     }
+
+    // MARK: - Bonus any time, on any non-Rebuild programme
+
+    private func variants() -> [(label: String, input: TrainingInput)] {
+        var essentialsFour = input; essentialsFour.daysPerWeek = 4
+        var standardThree = input; standardThree.essentials = false
+        var standardFour = standardThree; standardFour.daysPerWeek = 4
+        return [("Essentials 4-day", essentialsFour), ("standard 3-day", standardThree), ("standard 4-day", standardFour)]
+    }
+
+    func testBonusOnOtherProgrammesNeverTakesOrShiftsAScheduledDay() throws {
+        for (label, x) in variants() {
+            let c = try context()
+            WorkoutService.upsertTrainingProfile(x, context: c)
+            let p = WorkoutService.insert(ProgrammeFactory.make(input: x), into: c)
+            let scheduled = p.sortedDays.map(\.dayIndex)
+            let names = p.sortedDays.map(\.name)
+            let nextBefore = WorkoutService.nextUp(for: p, context: c)
+            let planBefore = try XCTUnwrap(WorkoutService.weekPlan(for: p, context: c))
+
+            let bonus = try XCTUnwrap(WorkoutService.makeEssentialsBonus(programme: p, input: x, context: c), label)
+            let day = try bonusDay(p)
+            XCTAssertEqual(day.dayIndex, scheduled.max()! + 1, label)
+            XCTAssertFalse(scheduled.contains(bonus.dayIndex), "\(label): bonus shares no scheduled index")
+            XCTAssertEqual(bonus.dayIndex, day.dayIndex, label)
+            XCTAssertEqual(p.sortedDays.map(\.dayIndex), scheduled, label)
+            XCTAssertEqual(p.sortedDays.map(\.name), names, "\(label): bonus is not a programme day")
+            let plan = try XCTUnwrap(WorkoutService.weekPlan(for: p, context: c))
+            XCTAssertEqual(plan.days.map(\.dayIndex), planBefore.days.map(\.dayIndex), label)
+            XCTAssertEqual(plan.recommendedDayIndex, planBefore.recommendedDayIndex, label)
+
+            // The last scheduled day (index 3 on a four-day plan) still resolves to itself.
+            let last = try XCTUnwrap(WorkoutService.session(for: p, week: plan.week, dayIndex: scheduled.max()!, context: c))
+            XCTAssertFalse(last.isBonus, label)
+            XCTAssertEqual(last.dayName, names.last, label)
+
+            let loads = p.sortedDays.flatMap(\.sortedPrescriptions).map { [$0.currentLoad, Double($0.currentRepTarget), $0.currentRIR] }
+            WorkoutService.start(bonus, context: c)
+            bonus.workingSets(forOrder: 0).first?.completed = true
+            XCTAssertNotNil(WorkoutService.complete(bonus, programme: p, context: c), label)
+            XCTAssertFalse(bonus.countsTowardProgrammeWeek, label)
+            let next = WorkoutService.nextUp(for: p, context: c)
+            XCTAssertEqual(next.week, nextBefore.week, label)
+            XCTAssertEqual(next.dayIndex, nextBefore.dayIndex, label)
+            XCTAssertEqual(p.sortedDays.flatMap(\.sortedPrescriptions).map { [$0.currentLoad, Double($0.currentRepTarget), $0.currentRIR] },
+                           loads, "\(label): bonus never progresses the plan")
+        }
+    }
+
+    func testOpenBonusIsNotSkippedWithTheWeekAndProgrammeStillCompletes() throws {
+        var x = input; x.daysPerWeek = 4; x.essentials = false
+        let c = try context()
+        WorkoutService.upsertTrainingProfile(x, context: c)
+        let p = WorkoutService.insert(ProgrammeFactory.make(input: x), into: c)
+        let bonus = try XCTUnwrap(WorkoutService.makeEssentialsBonus(programme: p, input: x, context: c))
+        XCTAssertEqual(WorkoutService.skipRemainingWeek(programme: p, week: 1, context: c), p.sortedDays.count)
+        XCTAssertFalse(bonus.isSkipped, "Closing a week leaves the optional bonus alone")
+        XCTAssertEqual(WorkoutService.nextUp(for: p, context: c).week, 2)
+        for week in 2...p.totalWeeks { WorkoutService.skipRemainingWeek(programme: p, week: week, context: c) }
+        XCTAssertNil(WorkoutService.weekPlan(for: p, context: c), "Every scheduled slot resolved ⇒ complete")
+        XCTAssertTrue(ProgrammeCompletion.offersBonus(p))
+        XCTAssertTrue(WorkoutService.makeEssentialsBonus(programme: p, input: x, context: c) === bonus)
+    }
+
+    func testFourDayBonusReplacesUnstartedAndResumesStarted() throws {
+        var x = input; x.daysPerWeek = 4; x.essentials = false
+        let c = try context()
+        WorkoutService.upsertTrainingProfile(x, context: c)
+        let p = WorkoutService.insert(ProgrammeFactory.make(input: x), into: c)
+        let generic = try XCTUnwrap(WorkoutService.makeEssentialsBonus(programme: p, input: x, context: c))
+        let focused = try XCTUnwrap(WorkoutService.makeEssentialsBonus(programme: p, input: x, context: c, request: calvesAndGlutes))
+        XCTAssertFalse(focused === generic, "An unstarted bonus is replaced")
+        XCTAssertEqual(try openBonuses(p, c).count, 1)
+        WorkoutService.start(focused, context: c)
+        XCTAssertTrue(WorkoutService.startedBonus(for: p, context: c) === focused)
+        XCTAssertTrue(WorkoutService.makeEssentialsBonus(programme: p, input: x, context: c) === focused, "A started bonus resumes")
+        XCTAssertEqual(p.allDays.filter(\.isBonus).count, 1)
+    }
 }

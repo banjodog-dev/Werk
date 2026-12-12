@@ -353,7 +353,7 @@ final class EssentialsBaselineTests: XCTestCase {
         XCTAssertTrue(bonus.workingSets(forOrder: 1).allSatisfy { $0.prescribedRIR == 3 && !$0.countsForProgression && $0.excludesProgrammeProgression })
     }
 
-    func testBonusDoesNotOverwriteStartedWorkoutAndOnlyThreeDayEssentialsOffersIt() throws {
+    func testBonusDoesNotOverwriteStartedWorkoutAndRebuildNeverOffersIt() throws {
         let c = try context(), p = plan(c)
         let session = try XCTUnwrap(WorkoutService.session(for: p, week: 1, dayIndex: 0, context: c))
         WorkoutService.start(session, context: c)
@@ -361,12 +361,10 @@ final class EssentialsBaselineTests: XCTestCase {
         XCTAssertNil(WorkoutService.makeEssentialsBonus(programme: p, input: input, context: c))
         XCTAssertTrue(session.workingSets(forOrder: 0).first?.completed == true)
         WorkoutService.cancel(session, context: c)
-        var four = input; four.daysPerWeek = 4
-        let fourDay = WorkoutService.insert(ProgrammeFactory.make(input: four), into: c)
-        XCTAssertNil(WorkoutService.makeEssentialsBonus(programme: fourDay, input: four, context: c))
-        var standard = input; standard.essentials = false
-        let other = WorkoutService.insert(ProgrammeFactory.make(input: standard), into: c)
-        XCTAssertNil(WorkoutService.makeEssentialsBonus(programme: other, input: standard, context: c))
+        let rebuild = WorkoutService.insert(ProgrammeFactory.make(input: input), into: c)
+        rebuild.trainingModeRaw = "rebuild"
+        XCTAssertNil(WorkoutService.makeEssentialsBonus(programme: rebuild, input: input, context: c))
+        XCTAssertFalse(ProgrammeCompletion.offersBonus(rebuild))
     }
 
     func testBonusRemainsOptionalAfterFinalScheduledWorkout() throws {

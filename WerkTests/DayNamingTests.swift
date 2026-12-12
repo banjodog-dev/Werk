@@ -89,11 +89,15 @@ final class DayNamingTests: XCTestCase {
         XCTAssertFalse(context.hasChanges, "idempotent")
     }
 
-    func testCompletionOffersBonusOnlyForThreeDayEssentials() throws {
+    func testCompletionOffersBonusForEveryProgrammeButRebuild() throws {
         let context = try makeContext()
         let essentials = WorkoutService.insert(ProgrammeFactory.make(input: input(days: 3, essentials: true)), into: context)
         XCTAssertTrue(ProgrammeCompletion.offersBonus(essentials))
+        let essentialsFour = WorkoutService.insert(ProgrammeFactory.make(input: input(days: 4, essentials: true)), into: context)
+        XCTAssertTrue(ProgrammeCompletion.offersBonus(essentialsFour))
         let standard = WorkoutService.insert(ProgrammeFactory.make(input: input(days: 3)), into: context)
+        XCTAssertTrue(ProgrammeCompletion.offersBonus(standard))
+        standard.trainingModeRaw = "rebuild"
         XCTAssertFalse(ProgrammeCompletion.offersBonus(standard))
     }
 

@@ -9,9 +9,9 @@ import UIKit
 /// What Today offers once every programme slot is resolved.
 @MainActor
 enum ProgrammeCompletion {
-    /// Essentials' three-day plan keeps its optional bonus workout.
+    /// Any programme but Rebuild offers an optional bonus workout (see `makeEssentialsBonus`).
     static func offersBonus(_ programme: Programme) -> Bool {
-        programme.isEssentials && programme.sortedDays.count == 3
+        !programme.isRebuild && !programme.sortedDays.isEmpty
     }
 
     /// Questionnaire answers for the next programme: the saved profile, else the finished
@@ -256,7 +256,7 @@ struct TodayView: View {
             Button("Keep going", role: .cancel) {}
         } message: {
             Text(session?.isBonus == true
-                 ? "Discards this optional workout. Your three-day programme stays exactly where it is."
+                 ? "Discards this optional workout. Your programme stays exactly where it is."
                  : session?.isTravel == true
                  ? "Discards this travel session and drops you back to your programmed workout. Nothing is logged or progressed."
                  : "Discards the sets you've logged and resets the timer. This workout stays next in line and starts fresh — nothing is skipped or progressed.")
@@ -851,7 +851,7 @@ private struct SessionScroll: View {
                     .padding(.top, 8)
 
                 if session.isBonus {
-                    Label("Optional extra · about 30–40 minutes. Keep around three reps in reserve. Saved to History without changing your A/B/C sequence or programme loads.", systemImage: "plus.circle")
+                    Label("Optional extra · about 30–40 minutes. Keep around three reps in reserve. Saved to History without changing your programme order or loads.", systemImage: "plus.circle")
                         .font(.caption).foregroundStyle(Theme.rir).padding(.horizontal, 4)
                 } else if session.isTravel {
                     Label("Travel session — it won't change your loads. When you finish, choose whether it counts for this programme week or stays maintenance-only.",
@@ -1011,6 +1011,7 @@ private struct SessionScroll: View {
             if DebugSeed.autoRunning, session.startedAt == nil { session.startedAt = Date().addingTimeInterval(-754) }
             if DebugSeed.autoAdd { showAddExercise = true }
         }
+        .onAppear { if DebugSeed.autoExpandDays, session.startedAt == nil { daysExpanded = true } }
         #endif
         .sheet(item: $swapTarget) { target in
             if programme.isRebuild {
@@ -1227,8 +1228,16 @@ private struct SessionScroll: View {
                             if index > 0 { Rectangle().fill(Theme.cardStroke).frame(height: 1) }
                             dayChoiceRow(day)
                         }
-                        Rectangle().fill(Theme.cardStroke).frame(height: 1)
-                        if !programme.isRebuild && !session.isBonus { travelChoiceRow }
+                        if !programme.isRebuild {
+                            if !session.isBonus {
+                                Rectangle().fill(Theme.cardStroke).frame(height: 1)
+                                travelChoiceRow
+                            }
+                            if !plan.days.isEmpty || !session.isBonus {
+                                Rectangle().fill(Theme.cardStroke).frame(height: 1)
+                            }
+                            bonusChoiceRow
+                        }
                     }
                     .padding(.top, 4)
                 }
@@ -1247,12 +1256,6 @@ private struct SessionScroll: View {
                             onPause: { WorkoutService.pause(session, context: context) },
                             onResume: { WorkoutService.resume(session, context: context) })
                 .disabled(!RebuildService.canStart(session) && session.startedAt == nil)
-            if programme.isEssentials, programme.sortedDays.count == 3, !session.isBonus, session.startedAt == nil {
-                Button(action: onBonus) { Label("Add bonus workout", systemImage: "plus.circle") }
-                    .font(.subheadline.weight(.medium)).tint(Theme.accent)
-                Text("Feeling like a fourth? Pick what to work, or take a shorter full-body session. Your three-day plan stays the same.")
-                    .font(.caption).foregroundStyle(Theme.secondaryText)
-            }
         }
         .padding(16)
         .werkCard()
@@ -1303,6 +1306,30 @@ private struct SessionScroll: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Travel / limited gym").font(.subheadline.weight(.medium)).foregroundStyle(Theme.text)
                     Text("Maintenance session — won't change your loads")
+                        .font(.caption2).foregroundStyle(Theme.secondaryText)
+                }
+                Spacer()
+            }
+            .contentShape(Rectangle())
+            .padding(.vertical, 8)
+        }
+        .buttonStyle(WerkPressStyle())
+    }
+
+    /// An optional bonus at the foot of the week list, any time in the programme. Resumes a started
+    /// bonus; otherwise asks what to work. Never takes or shifts a programmed day.
+    private var bonusChoiceRow: some View {
+        Button {
+            withAnimation(.easeInOut(duration: 0.2)) { daysExpanded = false }
+            onBonus()
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: session.isBonus ? "plus.circle.fill" : "plus.circle")
+                    .font(.body).foregroundStyle(Theme.accent)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(session.isBonus ? "New bonus workout" : "Add bonus workout")
+                        .font(.subheadline.weight(.medium)).foregroundStyle(Theme.text)
+                    Text("Pick what to work — won't change your programme")
                         .font(.caption2).foregroundStyle(Theme.secondaryText)
                 }
                 Spacer()

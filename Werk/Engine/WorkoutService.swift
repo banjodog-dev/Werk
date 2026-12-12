@@ -1069,21 +1069,28 @@ enum WorkoutService {
             .first(where: isUnderway)
     }
 
-    /// Muscles never trained as a primary mover on the scheduled days (A/B/C). The bonus sheet
+    /// Muscles never trained as a primary mover on the scheduled days. The bonus sheet
     /// flags these quietly as candidates for extra work.
     static func underTrainedMuscles(in programme: Programme) -> Set<Muscle> {
         let primaries = programme.sortedDays.flatMap(\.sortedPrescriptions).filter { !$0.oneOff }.map(\.primaryMuscle)
         return Set(Muscle.allCases).subtracting(primaries)
     }
 
-    /// Optional work lives outside A/B/C. Creating or completing it cannot close a programme slot.
+    /// Where the bonus day lives: one past the highest scheduled day, so it can never share a
+    /// `dayIndex` (and so a session lookup or slot) with a programmed day. Three-day plans keep 3.
+    static func bonusDayIndex(for programme: Programme) -> Int {
+        (programme.sortedDays.map(\.dayIndex).max() ?? -1) + 1
+    }
+
+    /// Optional work lives outside the scheduled days. Creating or completing it cannot close a
+    /// programme slot. Offered on any non-Rebuild programme (Essentials or standard, any length).
     /// An empty `request` builds (or returns) the standard Bonus Full Body; a focused request
     /// rebuilds the bonus day around it, replacing any unstarted open bonus. `plan` is an optional
     /// AI design (see `BonusDesigner`), validated before use.
     static func makeEssentialsBonus(programme: Programme, input: TrainingInput, context: ModelContext,
                                     request: BonusRequest = BonusRequest(),
                                     plan: [(exerciseID: String, role: ExerciseRole)]? = nil) -> WorkoutSession? {
-        guard programme.isActive, programme.isEssentials, programme.sortedDays.count == 3 else { return nil }
+        guard programme.isActive, !programme.isRebuild, !programme.sortedDays.isEmpty else { return nil }
         let id = programme.uuid
         let open = ((try? context.fetch(FetchDescriptor<WorkoutSession>(
             predicate: #Predicate { $0.programmeID == id && !$0.isComplete && !$0.isSkipped }))) ?? [])
@@ -1102,8 +1109,10 @@ enum WorkoutService {
         guard focused != nil || blueprint.exercises.count == 6 else { return nil }
         let day = programme.allDays.first(where: \.isBonus) ?? TrainingDay()
         if day.programme == nil {
-            day.dayIndex = 3; day.isBonus = true; day.programme = programme
+            day.dayIndex = bonusDayIndex(for: programme); day.isBonus = true; day.programme = programme
             context.insert(day)
+        } else if programme.sortedDays.contains(where: { $0.dayIndex == day.dayIndex }) {
+            day.dayIndex = bonusDayIndex(for: programme)   // never share a scheduled day's index
         }
         // The standard bonus keeps its own swaps and learned loads; a new focus (or leaving one)
         // starts the day afresh rather than inheriting leftover movements.
