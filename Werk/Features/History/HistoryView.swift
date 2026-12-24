@@ -39,8 +39,16 @@ struct HistoryView: View {
     }
 
     var body: some View {
-        WerkScreen(title: "Log", chromeProgramme: programme, coachID: "log.coach",
+        WerkScreen(title: "", chromeProgramme: programme, coachID: "log.coach",
                    titleMode: .inline) {
+            Text("Log")
+                .font(Theme.headerFont(size: 32))
+                .tracking(-0.2)
+                .foregroundStyle(Theme.ink)
+                .accessibilityAddTraits(.isHeader)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .werkFullWidth()
+
             Picker("View", selection: $tab) {
                 ForEach(Tab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
             }
