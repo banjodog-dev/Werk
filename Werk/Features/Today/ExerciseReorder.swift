@@ -167,6 +167,9 @@ struct ExerciseHandle: View {
             .accessibilityAction { toggle() }
             .accessibilityAction(named: "Move up") { reorder.move(order: order, by: -1, in: session) }
             .accessibilityAction(named: "Move down") { reorder.move(order: order, by: 1, in: session) }
+            // Fit the 44pt target into 28pt of layout using the header gap and card padding.
+            .padding(.leading, -2)
+            .padding(.trailing, -14)
     }
 }
 

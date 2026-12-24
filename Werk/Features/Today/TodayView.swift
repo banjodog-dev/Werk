@@ -1777,8 +1777,8 @@ private struct ExerciseCard: View {
                     .lineLimit(nil)
                     .multilineTextAlignment(.leading)
                     .fixedSize(horizontal: false, vertical: true)
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 10, weight: .semibold)).foregroundStyle(Theme.secondaryText)
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 11, weight: .semibold)).foregroundStyle(Theme.secondaryText)
             }
             .frame(maxWidth: expanded ? .infinity : nil, alignment: .leading)
             .contentShape(Rectangle())
@@ -1924,7 +1924,7 @@ private struct ExerciseCard: View {
 
     private var exerciseHeader: some View {
         VStack(alignment: .leading, spacing: hasHandle ? 4 : 6) {
-            HStack(spacing: 4) {
+            HStack(spacing: hasHandle ? 2 : 4) {
                 VStack(alignment: .leading, spacing: 5) {
                     cardMenu
                     if !expanded { compactSummary }
