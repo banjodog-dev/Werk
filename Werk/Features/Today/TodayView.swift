@@ -1167,7 +1167,7 @@ private struct SessionScroll: View {
         } else if timer.isActive {
             if !outerRestRail || restPresented {
                 RestTimerBar(timer: timer, contentsVisible: !outerRestRail || restContentsVisible,
-                             onCollapse: outerRestRail ? collapseRestCard : nil) {
+                             onCollapse: outerRestRail ? { collapseRestCard() } : nil) {
                     // Tap the bar to jump the list back to the exercise you're resting for. An
                     // ANIMATED scrollTo is ignored while the list is still decelerating from a flick;
                     // an un-animated one interrupts the momentum and lands immediately. Fire it now to
