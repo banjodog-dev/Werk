@@ -12,8 +12,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "6.0"
-    MARKETING_VERSION: "1.2.2"
-    CURRENT_PROJECT_VERSION: 72   # build number — bump before each TestFlight upload
+    MARKETING_VERSION: "2.0"
+    CURRENT_PROJECT_VERSION: 78   # build number — bump before each TestFlight upload
     GENERATE_INFOPLIST_FILE: YES
     DEVELOPMENT_TEAM: BFVFN4P4M2   # "Ryan Hartigan" team — set here so it survives regeneration
     CODE_SIGN_STYLE: Automatic
@@ -47,6 +47,7 @@ targets:
       path: Werk/Info.plist
       properties:
         UIBackgroundModes: [audio]   # rest chime: playback session keeps the app alive while locked
+        UIAppFonts: [Fraunces72pt-SemiBold.ttf]   # Bento display-serif headers (Fraunces, OFL; see Werk/Fonts/Fraunces-OFL.txt)
         CFBundleURLTypes:
           - CFBundleURLName: com.banjodog.werk.workout
             CFBundleURLSchemes: [werk]
@@ -61,7 +62,6 @@ targets:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         INFOPLIST_KEY_NSSupportsLiveActivities: YES   # lock-screen / Dynamic Island rest timer
         INFOPLIST_KEY_UIBackgroundModes: audio   # rest chime rides a playback session so it sounds while locked/silenced
-        INFOPLIST_KEY_UIUserInterfaceStyle: Dark
         INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight   # landscape enables Duo outer-display tent mode; the inner display ignores this key
         INFOPLIST_KEY_LSApplicationCategoryType: "public.app-category.healthcare-fitness"
         INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: NO   # only standard HTTPS — skips the per-build export-compliance prompt

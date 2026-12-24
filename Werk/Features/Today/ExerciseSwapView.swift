@@ -26,77 +26,62 @@ struct ExerciseSwapView: View {
 
     private let recommender = ExerciseRecommender()
 
+    @Environment(\.displayScale) private var displayScale
+    @AppStorage(displayUnitsDefaultsKey) private var displayOverrideRaw = DisplayUnitsPreference.follow.rawValue
+
     private var candidates: [ExerciseDef] {
-        ExerciseCatalog.shared
-            .candidates(for: prescription.primaryMuscle, equipment: equipment)
+        let catalog = ExerciseCatalog.shared
+        let current = catalog.exercise(id: currentExerciseID) ?? catalog.exercise(id: prescription.exerciseID)
+        let scheduled = Set(prescription.day?.sortedPrescriptions.map(\.exerciseID) ?? [])
+        // Prefer a new movement with the same pattern and set metric. Keep every eligible choice.
+        func rank(_ def: ExerciseDef) -> (Int, Int, Int, String) {
+            (scheduled.contains(def.id) ? 1 : 0, def.metric == prescription.metric ? 0 : 1,
+             def.pattern == current?.pattern ? 0 : 1, def.name)
+        }
+        return catalog.candidates(for: prescription.primaryMuscle, equipment: equipment)
             .filter { $0.id != prescription.exerciseID && $0.id != currentExerciseID }
-            .sorted { $0.name < $1.name }
+            .sorted { rank($0) < rank($1) }
     }
 
     var body: some View {
         NavigationStack {
-            List {
-                Section("Apply to") {
-                    Picker("Scope", selection: $scope) {
-                        Text("This session").tag(WorkoutService.SwapScope.thisSession)
-                        Text("Future weeks").tag(WorkoutService.SwapScope.futureWeeks)
-                    }
-                    .pickerStyle(.segmented)
-                    Text(scope == .thisSession
-                         ? "Swaps just today's workout. Your programme keeps the original exercise."
-                         : "Replaces it from today and in your programme — progression continues on the new lift.")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-
-                Section {
-                    Label(currentName, systemImage: "checkmark.circle.fill")
-                        .foregroundStyle(.secondary)
-                } header: {
-                    Text("Currently")
-                } footer: {
-                    if hasLoggedSets {
-                        Text("Sets you've already logged stay on \(currentName). Only the remaining sets switch.")
-                    }
-                }
-
-                Section("Type your own") {
-                    TextField("e.g. Spoto press", text: $customName)
-                    Button {
-                        useCustom()
-                    } label: {
-                        HStack(spacing: 8) {
-                            if isClassifying { ProgressView() }
-                            Text("Use this exercise")
+            ScrollView {
+                VStack(alignment: .leading, spacing: 24) {
+                    Text(currentName).font(.title2.bold()).tracking(-0.8)
+                        .accessibilityAddTraits(.isHeader)
+                    VStack(alignment: .leading, spacing: 8) {
+                        Picker("Scope", selection: $scope) {
+                            Text("Today only").tag(WorkoutService.SwapScope.thisSession)
+                            Text("Rest of programme").tag(WorkoutService.SwapScope.futureWeeks)
                         }
+                        .pickerStyle(.segmented).controlSize(.large)
+                        Text(scope == .thisSession
+                             ? "Your programme keeps the original exercise."
+                             : "Progression continues on the new lift from today.")
+                            .font(.footnote).foregroundStyle(Theme.secondaryText)
                     }
-                    .disabled(customName.trimmingCharacters(in: .whitespaces).isEmpty || isClassifying)
-                    Text("We'll classify it and fit a rep/load scheme to your programme.")
-                        .font(.caption).foregroundStyle(.secondary)
+                    if hasLoggedSets { splitNotice }
+                    alternatives
                 }
-
-                Section("Alternatives for \(prescription.primaryMuscle.display)") {
-                    if candidates.isEmpty {
-                        Text("No other \(prescription.primaryMuscle.display.lowercased()) movements for your equipment.")
-                            .foregroundStyle(.secondary)
-                    }
-                    ForEach(candidates) { def in
-                        Button {
-                            onSelect(def, scope)
-                            dismiss()
-                        } label: {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(def.name).foregroundStyle(.primary)
-                                Text(def.equipment.map(\.display).joined(separator: ", "))
-                                    .font(.caption).foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                }
+                .lineSpacing(6)
+                .padding(20)
+                .werkReadableWidth()
             }
+            .scrollDismissesKeyboard(.interactively)
+            .safeAreaInset(edge: .bottom) { customExercise }
+            .foregroundStyle(Theme.text)
             .navigationTitle("Swap exercise")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) {
+                    Button { dismiss() } label: {
+                        Text("Cancel").font(.subheadline.weight(.medium))
+                            .padding(.horizontal, 14).frame(minHeight: 38)
+                            .werkGlassPill(interactive: true)
+                    }
+                    .buttonStyle(.plain)
+                }
+                .sharedBackgroundVisibility(.hidden)
             }
             .sheet(item: $pendingDraft) { draft in
                 MusclePickerSheet(exerciseName: draft.name) { muscle in
@@ -105,11 +90,126 @@ struct ExerciseSwapView: View {
                 }
             }
         }
+        .tint(Theme.ink)
+        .presentationBackground { Theme.background.opacity(0.9).background(.thinMaterial) }
+        .presentationDragIndicator(.visible)
+        .presentationDetents([.height(640), .large])
+    }
+
+    private var splitNotice: some View {
+        VStack(spacing: 0) {
+            Theme.hairline.frame(height: 1 / displayScale)
+            HStack(spacing: 13) {
+                VStack(spacing: 3) {
+                    HStack(spacing: 3) {
+                        RoundedRectangle(cornerRadius: 2)
+                        RoundedRectangle(cornerRadius: 2)
+                    }
+                    HStack(spacing: 3) {
+                        RoundedRectangle(cornerRadius: 2).strokeBorder()
+                        RoundedRectangle(cornerRadius: 2).strokeBorder()
+                    }
+                }
+                .frame(width: 29, height: 29).accessibilityHidden(true)
+                Text("Only the remaining sets change. Your logged sets stay on \(currentName).")
+                    .font(.subheadline)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 16)
+            Theme.hairline.frame(height: 1 / displayScale)
+        }
+    }
+
+    private var alternatives: some View {
+        let choices = candidates
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .firstTextBaseline) {
+                AtelierSectionHeader(title: "\(prescription.primaryMuscle.display)")
+                Spacer()
+                Text("Starting load").font(.footnote).foregroundStyle(Theme.secondaryText)
+            }
+            .padding(.bottom, 16)
+            Theme.hairline.frame(height: 1 / displayScale)
+            if choices.isEmpty {
+                Text("No other \(prescription.primaryMuscle.display.lowercased()) movements for your equipment.")
+                    .font(.subheadline).foregroundStyle(Theme.secondaryText).padding(.vertical, 12)
+            }
+            ForEach(choices) { def in
+                alternative(def, recommended: def.id == choices.first?.id)
+                Theme.hairline.frame(height: 1 / displayScale)
+            }
+            if !choices.isEmpty {
+                Text("Your training history may adjust these estimates.")
+                    .font(.footnote).foregroundStyle(Theme.secondaryText).padding(.vertical, 16)
+            }
+        }
+    }
+
+    private func alternative(_ def: ExerciseDef, recommended: Bool) -> some View {
+        Button {
+            onSelect(def, scope)
+            dismiss()
+        } label: {
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 9) {
+                        Text(def.name).font(.body.weight(.semibold)).tracking(-0.3)
+                        if recommended {
+                            Circle().fill(Theme.vermilion).frame(width: 7, height: 7)
+                                .accessibilityLabel("Recommended")
+                        }
+                    }
+                    HStack(alignment: .firstTextBaseline) {
+                        Text(def.equipment.map(\.display).joined(separator: ", "))
+                            .foregroundStyle(Theme.secondaryText)
+                        Spacer(minLength: 4)
+                        Text(startingLoad(def)).fontWeight(.semibold).monospacedDigit()
+                    }
+                    .font(.footnote)
+                }
+                Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(Theme.secondaryText)
+            }
+            .multilineTextAlignment(.leading)
+            .padding(.vertical, 16)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(isClassifying)
+    }
+
+    private func startingLoad(_ def: ExerciseDef) -> String {
+        let plan = ProgrammeFactory.makePrescription(def: def, role: prescription.role, input: input)
+        let display = resolvedDisplayUnits(input.units, override: displayOverrideRaw)
+        let load = Format.load(plan.initialLoad, units: input.units, display: display,
+                               increment: plan.loadIncrement, mode: plan.loadMode)
+        return plan.unitCount > 1 && plan.initialLoad > 0 ? "\(load) each" : load
+    }
+
+    private var customExercise: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "plus").accessibilityHidden(true)
+            TextField("Type your own, e.g. Spoto press", text: $customName)
+                .textFieldStyle(.plain).submitLabel(.go).onSubmit { useCustom() }
+                .disabled(isClassifying)
+            if isClassifying {
+                ProgressView()
+            } else if !customName.isEmpty {
+                Button("Use this exercise", systemImage: "arrow.right.circle.fill") { useCustom() }
+                    .labelStyle(.iconOnly).font(.title2)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .disabled(customName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+        .padding(.leading, 12).padding(.trailing, 6).frame(minHeight: 50)
+        .overlay(RoundedRectangle(cornerRadius: 10)
+            .strokeBorder(Theme.hairline, lineWidth: 1 / displayScale))
+        .padding(.horizontal, 20).padding(.vertical, 16)
+        .werkReadableWidth()
+        .background(Theme.background)
     }
 
     private func useCustom() {
         let name = customName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty else { return }
+        guard !isClassifying, !name.isEmpty else { return }
         isClassifying = true
         Task {
             let result = await recommender.classifyCustom(name: name, input: input)

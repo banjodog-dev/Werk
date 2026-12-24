@@ -35,16 +35,35 @@ enum WorkoutFlow {
     }
 
     static func nextSet(in session: WorkoutSession) -> SetLog? {
-        guard !session.isComplete, !session.isSkipped else { return nil }
+        let logs = Dictionary(grouping: session.sortedLogs, by: \.order)
+        return upcoming(in: session, sequence: session.displayOrder(for: Array(logs.keys)), logs: logs).current
+    }
+
+    /// Keep the focused set first, then follow the displayed slots, wrapping once. The "Next"
+    /// badge and the working cue must agree even when the focused lift has just been finished.
+    static func upcoming(in session: WorkoutSession, sequence: [Int], logs: [Int: [SetLog]])
+        -> (current: SetLog?, nextOrder: Int?) {
+        guard !session.isComplete, !session.isSkipped else { return (nil, nil) }
         let stopped = session.isRebuild ? Set(session.recovery.stoppedOrders) : []
-        let remaining = session.sortedLogs.filter { !$0.isWarmup && !$0.completed && !stopped.contains($0.order) }
-        guard let focus = session.focusedExerciseOrder else { return remaining.first }
-        // Stay with the lift actually being performed. When finished, move forward from that lift,
-        // wrapping back to any earlier unfinished work. Alternating lifts changes focus on each set.
-        return remaining.first { $0.order == focus && $0.setIndex >= (session.focusedSetIndex ?? 0) }
-            ?? remaining.first { $0.order == focus }
-            ?? remaining.first { $0.order > focus }
-            ?? remaining.first
+        // A removed focus still marks where to resume. Restore it just for this walk so
+        // the next surviving slot wins before wrapping to earlier work.
+        var walk = sequence
+        if let focus = session.focusedExerciseOrder, !walk.contains(focus) {
+            walk = session.displayOrder(for: sequence + [focus])
+        }
+        let start = session.focusedExerciseOrder.flatMap { walk.firstIndex(of: $0) } ?? 0
+        var current: SetLog?
+        for order in walk[start...] + walk[..<start] where !stopped.contains(order) {
+            let remaining = (logs[order] ?? []).filter { !$0.isWarmup && !$0.completed }
+            guard let first = remaining.first else { continue }
+            if current != nil { return (current, order) }
+            if order == session.focusedExerciseOrder, let index = session.focusedSetIndex {
+                current = remaining.first { $0.setIndex >= index } ?? first
+            } else {
+                current = first
+            }
+        }
+        return (current, nil)
     }
 
     static func cue(in session: WorkoutSession, programme: Programme, displayUnits: Units) -> Cue {
@@ -66,7 +85,10 @@ enum WorkoutFlow {
         let load = Format.load(next.actualLoad, units: programme.units, display: displayUnits,
                                increment: increment, mode: next.loadMode)
         let reps = next.actualReps > 0 ? next.actualReps : next.prescribedReps
-        let amount = next.metric == .duration ? "\(load) · \(Format.hold(reps))" : "\(load) × \(reps)"
+        let amount: String
+        if next.needsDropReps { amount = load }
+        else if next.metric == .duration { amount = "\(load) · \(Format.hold(reps))" }
+        else { amount = "\(load) × \(reps)" }
         let convention = next.loadMode == .total && next.unitCount > 1 ? " per hand" : ""
         return Cue(exercise: next.exerciseName, order: next.order, setLabel: label,
                    preview: "\(next.exerciseName) · \(amount)\(convention)")

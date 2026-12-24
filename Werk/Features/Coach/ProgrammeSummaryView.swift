@@ -21,7 +21,7 @@ struct ProgrammeSummaryView: View {
                             .font(.subheadline.weight(.bold)).foregroundStyle(Theme.background)
                             .frame(width: 30, height: 30)
                             .background(Theme.accentFill, in: RoundedRectangle(cornerRadius: 8))
-                        Text(programme.designSource == .ai ? "Designed by Claude" : "How this was built")
+                        Text(programme.designSource == .ai ? "Designed with AI" : "How this was built")
                             .font(.title3.weight(.semibold)).foregroundStyle(Theme.text)
                         Spacer()
                     }

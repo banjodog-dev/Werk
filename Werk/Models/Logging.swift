@@ -24,6 +24,8 @@ final class WorkoutSession {
     /// Completed breaks, retained for the active clock and Apple Health pause/resume events.
     /// Default-valued storage keeps existing SwiftData/CloudKit sessions compatible.
     var pauseIntervalsJSON: String = ""
+    /// Display sequence for this workout only. Log and prescription orders remain stable slot IDs.
+    var exerciseOrderJSON: String = ""
     /// Last lift the user actually worked on; persists out-of-order navigation across relaunches.
     var focusedExerciseOrder: Int? = nil
     var focusedSetIndex: Int? = nil
@@ -67,6 +69,35 @@ final class WorkoutSession {
     init() {}
 
     var isPaused: Bool { pausedAt != nil && !isComplete && !isSkipped }
+
+    var canReorderExercises: Bool {
+        startedAt != nil && !isPaused && !isComplete && !isSkipped
+    }
+
+    var exerciseSequence: [Int] { displayOrder(for: (setLogs ?? []).map(\.order)) }
+
+    /// Ignore removed or duplicate slots and append any new exercises in programme order.
+    func displayOrder(for slots: [Int]) -> [Int] {
+        var remaining = Set(slots)
+        guard !exerciseOrderJSON.isEmpty,
+              let stored = try? JSONDecoder().decode([Int].self, from: Data(exerciseOrderJSON.utf8))
+        else { return remaining.sorted() }
+        let known = stored.filter { remaining.remove($0) != nil }
+        return known + remaining.sorted()
+    }
+
+    /// Both indices are zero-based positions in the displayed list, including the final destination.
+    @discardableResult
+    func moveExercise(from source: Int, to destination: Int) -> Bool {
+        guard canReorderExercises, source != destination else { return false }
+        var sequence = exerciseSequence
+        guard sequence.indices.contains(source), sequence.indices.contains(destination) else { return false }
+        let slot = sequence.remove(at: source)
+        sequence.insert(slot, at: destination)
+        guard let data = try? JSONEncoder().encode(sequence) else { return false }
+        exerciseOrderJSON = String(decoding: data, as: UTF8.self)
+        return true
+    }
 
     var pauseIntervals: [DateInterval] {
         get { (try? JSONDecoder().decode([DateInterval].self, from: Data(pauseIntervalsJSON.utf8))) ?? [] }
@@ -211,6 +242,37 @@ final class SetLog {
     var specialSet: SpecialSet { SpecialSet(rawValue: specialSetRaw) ?? .none }
     var loadMode: LoadMode { LoadMode(rawValue: loadModeRaw) ?? .total }
     var metric: SetMetric { SetMetric(rawValue: metricRaw) ?? .reps }
+
+    var isDropContinuation: Bool { specialSet == .dropSet && !countsForProgression }
+
+    /// Only reduced drops have no prescribed count. Zero represents an empty input in storage.
+    var needsDropReps: Bool { isDropContinuation && actualReps <= 0 }
+
+    /// Clearing a completed drop while retyping must never publish a zero-rep result.
+    var enteredReps: Int? {
+        get { needsDropReps ? nil : actualReps }
+        set {
+            let reps = newValue ?? 0
+            if isDropContinuation && completed && reps <= 0 { return }
+            actualReps = reps
+        }
+    }
+
+    @discardableResult
+    func toggleCompletion() -> Bool {
+        guard completed || !needsDropReps else { return false }
+        completed.toggle()
+        if !completed {
+            isPR = false
+            isLoadMilestone = false
+        }
+        return true
+    }
+
+    func continuesDropCluster(after previous: SetLog) -> Bool {
+        isDropContinuation && !isWarmup && !previous.isWarmup && previous.specialSet == .dropSet
+            && previous.order == order && previous.exerciseID == exerciseID
+    }
 
     /// Snapshotted primary muscle, or nil when this row predates the snapshot (or carries an
     /// unrecognised value). Nil is meaningful — callers fall back to the catalog/prescription.

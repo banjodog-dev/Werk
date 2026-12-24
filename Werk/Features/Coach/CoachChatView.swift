@@ -14,7 +14,8 @@ struct CoachChatView: View {
     @FocusState private var inputFocused: Bool
 
     init(programme: Programme, profile: TrainingProfile?, session: WorkoutSession?,
-         input: TrainingInput, apply: @escaping @MainActor (ProposedAction) -> String) {
+         input: TrainingInput, initialDraft: String = "", apply: @escaping @MainActor (ProposedAction) -> String) {
+        _draft = State(initialValue: initialDraft)
         _coach = StateObject(wrappedValue: WorkoutCoach(programme: programme, profile: profile,
                                                         session: session, input: input, apply: apply))
     }
@@ -158,9 +159,9 @@ struct ProposedActionCard: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 Image(systemName: action.iconName).foregroundStyle(Theme.accent)
-                Text(action.title).font(.subheadline.weight(.semibold)).foregroundStyle(Theme.text)
+                Text(CoachCopy.display(action.title)).font(.subheadline.weight(.semibold)).foregroundStyle(Theme.text)
             }
-            Text(action.detail).font(.caption).foregroundStyle(Theme.secondaryText)
+            Text(CoachCopy.display(action.detail)).font(.caption).foregroundStyle(Theme.secondaryText)
             switch state {
             case .pending:
                 HStack(spacing: 10) {

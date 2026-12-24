@@ -4,18 +4,14 @@ import UniformTypeIdentifiers
 import UIKit
 
 struct SettingsView: View {
+    @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.modelContext) private var context
     @Environment(\.openURL) private var openURL
     @Query(filter: #Predicate<Programme> { $0.isActive }) private var activePrograms: [Programme]
-    @Query private var profiles: [TrainingProfile]
 
     @State private var apiKey = ""
     @State private var keySaved = KeychainStore.hasAPIKey
-    @State private var showDeleteConfirm = false
-    @State private var showRegenConfirm = false
-    @State private var isRegenerating = false
-    @State private var regenNote: String?
     @State private var healthConnected = HealthKitManager.shared.canShareWorkouts
     @AppStorage(HealthKitManager.savesWorkoutsKey) private var healthSavesWorkouts = true
     @AppStorage(CoachChatPreference.showKey) private var showCoachChat = true
@@ -26,9 +22,6 @@ struct SettingsView: View {
     @State private var pendingRestore: Data?
     @State private var showRestoreConfirm = false
     @State private var backupNote: String?
-    @State private var showEditProgramme = false
-    @State private var showDesignPreview = false
-    @State private var showBaselineReset = false
 
     var body: some View {
         WerkScreen(title: "Settings") {
@@ -38,25 +31,14 @@ struct SettingsView: View {
             restAlertsSection
             if activePrograms.first?.isRebuild == true { RebuildReminderSettings() }
             backupSection
-            if let programme = activePrograms.first { programmeSection(programme) }
+            if let programme = activePrograms.first { ProgrammeManagementSection(programme: programme) }
             aboutSection
+        } trailing: {
+            ToolbarItem(id: "settings.done", placement: .confirmationAction) {
+                Button("Done") { dismiss() }.bold()
+            }
         }
-        .confirmationDialog("Archive the current programme and start over?",
-                            isPresented: $showDeleteConfirm, titleVisibility: .visible) {
-            Button("Archive & restart", role: .destructive) { archiveActive() }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("Keeps your completed workout history and the old programme's load metadata, then opens the questionnaire for a new design.")
-        }
-        .confirmationDialog(activePrograms.first?.isEssentials == true ? "Refresh Essentials?" : "Regenerate programme with AI?",
-                            isPresented: $showRegenConfirm, titleVisibility: .visible) {
-            Button("Regenerate", role: .destructive) { regenerate() }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text(activePrograms.first?.isEssentials == true
-                 ? "Starts a fresh Essentials programme from your saved profile, with accessory variety where requested. Archives the current programme and keeps your workout history."
-                 : "Builds a fresh split from your saved profile, archives the current programme, and keeps your workout history. The result shows whether Claude or the built-in template was used.")
-        }
+        .preferredColorScheme(Theme.colorScheme)
         .fileExporter(isPresented: $showExporter, document: exportDocument,
                       contentType: .json, defaultFilename: "werk-backup") { result in
             switch result {
@@ -91,7 +73,7 @@ struct SettingsView: View {
     }
 
     private var themesSection: some View {
-        CardSection(title: "Themes") {
+        CardSection(title: "Appearance") {
             ForEach(AppTheme.allCases) { option in
                 Button {
                     withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.25)) {
@@ -99,16 +81,7 @@ struct SettingsView: View {
                     }
                 } label: {
                     HStack(spacing: 12) {
-                        HStack(spacing: 3) {
-                            Circle().fill(option.text)
-                            Circle().fill(option == .prism
-                                ? AnyShapeStyle(LinearGradient(colors: [option.accent, .cyan], startPoint: .topLeading, endPoint: .bottomTrailing))
-                                : AnyShapeStyle(option.accent))
-                        }
-                        .frame(width: 40, height: 17)
-                        .padding(9)
-                        .background(option.background, in: RoundedRectangle(cornerRadius: 9))
-                        .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Theme.cardStroke))
+                        ThemeSwatch(palette: option.palette)
                         Text(option.name).foregroundStyle(Theme.text)
                         Spacer()
                         Image(systemName: Theme.selected == option ? "checkmark.circle.fill" : "circle")
@@ -168,7 +141,7 @@ struct SettingsView: View {
             }
             Toggle("Show coach chat", isOn: $showCoachChat)
                 .tint(Theme.accent)
-            Text("Turn off to hide the coach chat button during workouts.")
+            Text("Turn off to hide the Coach button on all three tabs.")
                 .font(.footnote).foregroundStyle(Theme.secondaryText)
         }
     }
@@ -177,7 +150,6 @@ struct SettingsView: View {
     /// no-config states.
     private var keyEntryField: some View {
         VStack(alignment: .leading, spacing: 8) {
-            // White, not black — same dark-field/black-text invisibility as the add-exercise field.
             SecureField("sk-ant-…", text: $apiKey)
                 .textFieldStyle(.roundedBorder).foregroundStyle(Theme.text).tint(Theme.accent)
             Button("Save key") {
@@ -245,23 +217,43 @@ struct SettingsView: View {
         }
     }
 
-    private func programmeSection(_ programme: Programme) -> some View {
+    private var aboutSection: some View {
+        CardSection(title: "About") {
+            InfoRow(label: "App", value: "Werk")
+            Text("AI designs your split; a deterministic engine auto-progresses load and reps each week on a build/deload wave.")
+                .font(.footnote).foregroundStyle(Theme.secondaryText)
+            ShareLink("Share diagnostics log", item: LifecycleLog.fileURL)
+                .font(.footnote)
+            Button("Clear log") { LifecycleLog.clear() }
+                .font(.footnote)
+        }
+    }
+}
+
+/// Shared by Log settings and the Block management sheet, including the same confirmations.
+struct ProgrammeManagementSection: View {
+    let programme: Programme
+    @Environment(\.modelContext) private var context
+    @Query(filter: #Predicate<Programme> { $0.isActive }) private var activePrograms: [Programme]
+    @Query private var profiles: [TrainingProfile]
+
+    @State private var showDeleteConfirm = false
+    @State private var showRegenConfirm = false
+    @State private var showEditProgramme = false
+    @State private var showDesignPreview = false
+    @State private var showBaselineReset = false
+
+    var body: some View {
         CardSection(title: "Active programme") {
-            InfoRow(label: "Title", value: programme.title)
+            InfoRow(label: "Title", value: CoachCopy.display(programme.title))
             InfoRow(label: "Started", value: programme.startDate.formatted(date: .abbreviated, time: .omitted))
-            InfoRow(label: "Designed by", value: programme.designSource.label)
+            let source = programme.designSource
+            InfoRow(label: "Designed by", value: source == .ai ? source.badge : source.label)
             if !programme.designNote.isEmpty {
-                Text(programme.designNote).font(.footnote).foregroundStyle(Theme.secondaryText)
+                Text(CoachCopy.display(programme.designNote)).font(.footnote).foregroundStyle(Theme.secondaryText)
             }
-            if isRegenerating {
-                HStack { ProgressView(); Text(programme.isEssentials ? "Preparing Essentials…" : "Designing with AI…") }
-            } else {
-                Button(programme.isEssentials ? "Refresh Essentials" : "Regenerate with AI") { showRegenConfirm = true }
-                    .disabled(profiles.first == nil)
-            }
-            if let regenNote {
-                Text(regenNote).font(.footnote).foregroundStyle(Theme.accent)
-            }
+            Button(programme.isEssentials ? "Refresh Essentials" : "Regenerate with AI") { showRegenConfirm = true }
+                .disabled(profiles.first == nil)
             Button("Reset baseline & PRs") { showBaselineReset = true }
             Text("Review personalised starting loads and start fresh on records. Your workout history stays saved.")
                 .font(.caption).foregroundStyle(Theme.secondaryText)
@@ -274,21 +266,17 @@ struct SettingsView: View {
                 .font(.caption2).foregroundStyle(Theme.secondaryText)
             Button("Start a new programme", role: .destructive) { showDeleteConfirm = true }
         }
+        .confirmationDialog("Archive the current programme and start over?",
+                            isPresented: $showDeleteConfirm, titleVisibility: .visible) {
+            Button("Archive & restart", role: .destructive) { archiveActive() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Keeps your completed workout history and the old programme's load metadata, then opens the questionnaire for a new design.")
+        }
+        .modifier(ProgrammeRegeneration(programme: programme, showRegenConfirm: $showRegenConfirm))
         .sheet(isPresented: $showBaselineReset) { BaselineResetView(programme: programme) }
         .sheet(isPresented: $showEditProgramme) { EditProgrammeView(programme: programme) }
         .sheet(isPresented: $showDesignPreview) { OnboardingQuestionnaire(mode: .preview) }
-    }
-
-    private var aboutSection: some View {
-        CardSection(title: "About") {
-            InfoRow(label: "App", value: "Werk")
-            Text("AI designs your split; a deterministic engine auto-progresses load and reps each week on a build/deload wave.")
-                .font(.footnote).foregroundStyle(Theme.secondaryText)
-            ShareLink("Share diagnostics log", item: LifecycleLog.fileURL)
-                .font(.footnote)
-            Button("Clear log") { LifecycleLog.clear() }
-                .font(.footnote)
-        }
     }
 
     private func archiveActive() {
@@ -296,9 +284,45 @@ struct SettingsView: View {
         for programme in activePrograms { programme.isActive = false }
         try? context.save()
     }
+}
+
+/// Share the destructive confirmation and replacement path between Block and Settings.
+struct ProgrammeRegeneration: ViewModifier {
+    let programme: Programme
+    @Binding var showRegenConfirm: Bool
+    @Environment(\.modelContext) private var context
+    @Query(filter: #Predicate<Programme> { $0.isActive }) private var activePrograms: [Programme]
+    @Query private var profiles: [TrainingProfile]
+    @State private var isRegenerating = false
+    @State private var regenNote: String?
+
+    func body(content: Content) -> some View {
+        content
+            .disabled(isRegenerating)
+            .overlay {
+                if isRegenerating {
+                    ProgressView(programme.isEssentials ? "Preparing Essentials…" : "Designing with AI…")
+                        .padding(20).werkCard()
+                }
+            }
+            .confirmationDialog(programme.isEssentials ? "Refresh Essentials?" : "Regenerate programme with AI?",
+                                isPresented: $showRegenConfirm, titleVisibility: .visible) {
+                Button("Regenerate", role: .destructive) { regenerate() }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text(programme.isEssentials
+                     ? "Starts a fresh Essentials programme from your saved profile, with accessory variety where requested. Archives the current programme and keeps your workout history."
+                     : "Builds a fresh split from your saved profile, archives the current programme, and keeps your workout history. The result shows whether AI or the built-in template was used.")
+            }
+            .alert("Programme", isPresented: Binding(get: { regenNote != nil }, set: { if !$0 { regenNote = nil } })) {
+                Button("OK") { regenNote = nil }
+            } message: {
+                Text(regenNote ?? "")
+            }
+    }
 
     /// Re-run the designer from the saved profile and replace the active programme, recording
-    /// whether Claude or the built-in template produced it — a verifiable, on-demand check.
+    /// whether AI or the built-in template produced it.
     private func regenerate() {
         guard var input = profiles.first?.input else {
             regenNote = "No saved profile to regenerate from."
@@ -320,8 +344,8 @@ struct SettingsView: View {
                 programme.applyDesign(source)
                 try? context.save()
                 switch source {
-                case .ai: regenNote = "Regenerated — designed by Claude."
-                case .fallback(let reason): regenNote = reason
+                case .ai: regenNote = "Regenerated with AI."
+                case .fallback(let reason): regenNote = CoachCopy.display(reason)
                 }
                 isRegenerating = false
             }

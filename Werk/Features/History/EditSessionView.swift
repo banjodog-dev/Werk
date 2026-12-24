@@ -79,7 +79,9 @@ struct EditSessionView: View {
             Text(ex.name)
                 .font(.subheadline.weight(.semibold)).foregroundStyle(Theme.text)
             ForEach(Array(ex.sets.enumerated()), id: \.element.persistentModelID) { index, log in
-                if index > 0 { Rectangle().fill(Theme.cardStroke).frame(height: 1) }
+                if index > 0 && !log.continuesDropCluster(after: ex.sets[index - 1]) {
+                    Rectangle().fill(Theme.cardStroke).frame(height: 1)
+                }
                 EditSetRow(log: log,
                            units: programme.units,
                            displayUnits: displayUnits,
@@ -103,13 +105,15 @@ struct EditSessionView: View {
 }
 
 /// One editable set inside `EditSessionView`: a completion toggle, an inline weight + reps entry
-/// (the same select-all-on-focus fields as the live logger), an RIR picker, and a delete control.
+/// (the same select-all-on-focus fields as the live logger), a Rebuild-only RIR picker, and a delete control.
 private struct EditSetRow: View {
     @Bindable var log: SetLog
     let units: Units
     let displayUnits: Units
     let loadIncrement: Double
     let onDelete: () -> Void
+
+    @State private var repsFocusRequest = 0
 
     private var conv: UnitConvert { UnitConvert(stored: units, display: displayUnits) }
 
@@ -155,12 +159,13 @@ private struct EditSetRow: View {
     @ViewBuilder private var repsEntry: some View {
         #if canImport(UIKit)
         SelectAllNumberField(value: Binding(get: { Double(log.actualReps) },
-                                            set: { log.actualReps = Int($0.rounded()) }),
-                             decimal: false, alignment: .left,
+                                            set: { log.enteredReps = Int($0.rounded()) }),
+                             decimal: false, blankWhenZero: log.isDropContinuation,
+                             focusRequest: repsFocusRequest, alignment: .left,
                              textColor: UIColor(Theme.accent),
                              fieldLabel: "\(log.exerciseName), \(log.metric == .duration ? "duration in seconds" : "repetitions")").frame(width: 30)
         #else
-        TextField("", value: $log.actualReps, format: .number)
+        TextField("", value: $log.enteredReps, format: .number)
             .keyboardType(.numberPad).multilineTextAlignment(.leading)
             .font(.title3.weight(.medium)).foregroundStyle(Theme.accent).frame(width: 30)
         #endif
@@ -171,12 +176,13 @@ private struct EditSetRow: View {
             Button { toggle() } label: {
                 Image(systemName: log.completed ? "checkmark.circle.fill" : "circle")
                     .font(.title3)
-                    .foregroundStyle(log.completed ? AnyShapeStyle(Theme.accent) : AnyShapeStyle(Theme.secondaryText))
+                    .foregroundStyle(log.completed ? Theme.sage : Theme.secondaryText)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("\(log.exerciseName), set \(log.setIndex + 1)")
+            .accessibilityLabel("\(log.exerciseName), \(label) \(log.setIndex + 1)")
             .accessibilityValue(log.completed ? "Completed" : "Not completed")
-            .accessibilityHint("Double-tap to change set completion")
+            .accessibilityHint(log.needsDropReps ? "Enter reps before completing this drop" :
+                log.completed ? "Mark as incomplete" : "Mark as complete")
 
             Text(label)
                 .font(.subheadline).foregroundStyle(Theme.text)
@@ -205,18 +211,19 @@ private struct EditSetRow: View {
                 repsEntry
             }
 
-            // RIR
-            Menu {
-                Picker("RIR", selection: $log.rir) {
-                    ForEach([0.0, 1, 2, 3, 4, 5], id: \.self) { Text("RIR \(Int($0))").tag($0) }
+            if log.session?.isRebuild == true && log.session?.isTravel != true {
+                Menu {
+                    Picker("RIR", selection: $log.rir) {
+                        ForEach([0.0, 1, 2, 3, 4, 5], id: \.self) { Text("RIR \(Int($0))").tag($0) }
+                    }
+                } label: {
+                    HStack(spacing: 2) {
+                        Text("\(Int(log.rir))").font(.subheadline.weight(.medium))
+                        Image(systemName: "chevron.up.chevron.down").font(.caption2)
+                    }
+                    .foregroundStyle(Theme.rir)
+                    .frame(width: 34)
                 }
-            } label: {
-                HStack(spacing: 2) {
-                    Text("\(Int(log.rir))").font(.subheadline.weight(.medium))
-                    Image(systemName: "chevron.up.chevron.down").font(.caption2)
-                }
-                .foregroundStyle(Theme.rir)
-                .frame(width: 34)
             }
 
             Button(role: .destructive, action: onDelete) {
@@ -230,14 +237,14 @@ private struct EditSetRow: View {
     }
 
     private func toggle() {
+        if log.needsDropReps && !log.completed {
+            repsFocusRequest += 1
+            return
+        }
         #if canImport(UIKit)
         // Ticking means the numbers are done — drop the (UIKit-backed) keypad so it commits + clears.
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         #endif
-        log.completed.toggle()
-        if !log.completed {
-            log.isPR = false
-            log.isLoadMilestone = false
-        }   // a set that's no longer done can't hold a record badge
+        log.toggleCompletion()
     }
 }

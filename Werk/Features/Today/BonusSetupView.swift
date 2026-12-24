@@ -1,92 +1,149 @@
 import SwiftUI
 
-/// Choose what an optional bonus workout should work before it's generated. Nothing picked and no
-/// note ⇒ the standard shorter full-body bonus (see `WorkoutService.makeEssentialsBonus`).
+/// Leaving both inputs empty requests the standard shorter full-body session.
 struct BonusSetupView: View {
-    /// Muscles the scheduled days never train as a primary mover — flagged quietly.
     let underTrained: Set<Muscle>
     let onGenerate: (BonusRequest) -> Void
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.displayScale) private var displayScale
     @State private var request = BonusRequest()
 
     var body: some View {
         NavigationStack {
-            Form {
-                Section {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 100), spacing: 8)], spacing: 8) {
-                        ForEach(Muscle.allCases) { muscle in
-                            MuscleChip(label: muscle.display, selected: request.muscles.contains(muscle),
-                                       flagged: underTrained.contains(muscle)) {
-                                if request.muscles.contains(muscle) { request.muscles.remove(muscle) }
-                                else { request.muscles.insert(muscle) }
-                            }
-                        }
-                    }
-                    .padding(.vertical, 4)
-                } header: {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 24) {
                     Text("What do you want to work?")
-                } footer: {
-                    if !underTrained.isEmpty {
-                        HStack(spacing: 6) {
-                            Image(systemName: "circle.fill").font(.system(size: 6)).foregroundStyle(Theme.accent)
-                            Text("Low in your programme — never a main focus on your training days.")
+                        .font(.title2.bold()).tracking(-0.8)
+                        .accessibilityAddTraits(.isHeader)
+                    MuscleChipLayout {
+                        ForEach(Muscle.allCases) { muscle in
+                            chip(muscle)
                         }
                     }
-                }
-
-                Section {
-                    TextField("e.g. calf raises and some glute work", text: $request.prompt, axis: .vertical)
-                        .lineLimit(2...4)
-                } header: {
-                    Text("Anything else? (optional)")
-                }
-
-                Section {
-                    Button {
-                        onGenerate(request)
-                        dismiss()
-                    } label: {
-                        Text("Generate").bold().frame(maxWidth: .infinity)
+                    if !underTrained.isEmpty {
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            dot
+                            Text("No exercises in your programme focus on these muscles.")
+                                .font(.footnote).foregroundStyle(Theme.secondaryText)
+                        }
                     }
-                    Text(request.isEmpty
-                         ? "Nothing picked? You'll get the usual shorter full-body session."
-                         : "A short session for what you picked. Your programme stays the same.")
-                        .font(.footnote).foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("Anything else?").font(.headline)
+                        TextField("e.g. calf raises and some glute work", text: $request.prompt, axis: .vertical)
+                            .accessibilityLabel("Anything else? (optional)")
+                            .textFieldStyle(.plain).lineLimit(1...4)
+                            .padding(.horizontal, 13).padding(.vertical, 12)
+                            .frame(minHeight: 50)
+                            .overlay(RoundedRectangle(cornerRadius: 10)
+                                .strokeBorder(Theme.hairline, lineWidth: 1 / displayScale))
+                        Text("Leave the choices blank for a short full-body workout.")
+                            .font(.footnote).foregroundStyle(Theme.secondaryText)
+                    }
                 }
+                .lineSpacing(6)
+                .padding(20)
+                .werkReadableWidth()
             }
+            .scrollDismissesKeyboard(.interactively)
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                Button {
+                    onGenerate(request)
+                    dismiss()
+                } label: {
+                    HStack {
+                        Text("Generate bonus session").font(.headline)
+                        Spacer()
+                        Image(systemName: "arrow.right").font(.title3.weight(.semibold))
+                    }
+                    .padding(.horizontal, 18).padding(.vertical, 10)
+                    .frame(maxWidth: .infinity, minHeight: 54)
+                    .foregroundStyle(Theme.inkForeground)
+                    .background(Theme.ink, in: RoundedRectangle(cornerRadius: 8))
+                }
+                .buttonStyle(WerkPressStyle())
+                .padding(.horizontal, 20).padding(.vertical, 10)
+                .werkReadableWidth()
+                .background(Theme.background)
+            }
+            .foregroundStyle(Theme.text)
             .navigationTitle("Bonus workout")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) {
+                    Button { dismiss() } label: {
+                        Text("Cancel").font(.subheadline.weight(.medium))
+                            .padding(.horizontal, 14).frame(minHeight: 38)
+                            .werkGlassPill(interactive: true)
+                    }
+                    .buttonStyle(.plain)
+                }
+                .sharedBackgroundVisibility(.hidden)
             }
         }
+        .tint(Theme.ink)
+        .presentationBackground { Theme.background.opacity(0.9).background(.thinMaterial) }
+        .presentationDragIndicator(.visible)
+        .presentationDetents([.height(650), .large])
+    }
+
+    private var dot: some View {
+        Image(systemName: "circle.fill").font(.system(size: 6))
+            .foregroundStyle(Theme.vermilion)
+            .accessibilityHidden(true)
+    }
+
+    private func chip(_ muscle: Muscle) -> some View {
+        let selected = request.muscles.contains(muscle)
+        let flagged = underTrained.contains(muscle)
+        return Button {
+            if selected { request.muscles.remove(muscle) }
+            else { request.muscles.insert(muscle) }
+        } label: {
+            HStack(spacing: 8) {
+                if flagged { dot }
+                Text(muscle.display).font(.subheadline.weight(.semibold))
+            }
+            .padding(.horizontal, 15).padding(.vertical, 11)
+            .frame(minHeight: 44)
+            .foregroundStyle(selected ? Theme.inkForeground : Theme.text)
+            .background(selected ? Theme.ink : Theme.background, in: Capsule())
+            .overlay(Capsule().strokeBorder(selected ? .clear : Theme.hairline, lineWidth: 1 / displayScale))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(WerkPressStyle())
+        .accessibilityValue(flagged ? "Low in your programme" : "")
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 
-/// Capsule toggle matching onboarding's pills: accent fill when selected.
-private struct MuscleChip: View {
-    let label: String
-    let selected: Bool
-    let flagged: Bool
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 5) {
-                if flagged {
-                    Image(systemName: "circle.fill").font(.system(size: 6))
-                        .foregroundStyle(selected ? AnyShapeStyle(Theme.background) : AnyShapeStyle(Theme.accent))
-                        .accessibilityLabel("Low in your programme")
-                }
-                Text(label).font(.subheadline.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.8)
+/// Wrap at the measured label widths so long muscle names and larger type get the room they need.
+private struct MuscleChipLayout: Layout {
+    private func frames(width: CGFloat?, subviews: Subviews) -> [CGRect] {
+        let limit = width ?? .infinity
+        var x: CGFloat = 0, y: CGFloat = 0, bottom: CGFloat = 0
+        return subviews.map { chip in
+            let size = chip.sizeThatFits(ProposedViewSize(width: width, height: nil))
+            if x > 0 && x + size.width > limit {
+                x = 0
+                y = bottom + 12
             }
-            .foregroundStyle(selected ? AnyShapeStyle(Theme.background) : AnyShapeStyle(Theme.text))
-            .frame(maxWidth: .infinity).padding(.vertical, 10)
-            .background(selected ? AnyShapeStyle(Theme.accent) : AnyShapeStyle(Theme.card), in: Capsule())
-            .overlay(Capsule().strokeBorder(selected ? Color.clear : Theme.cardStroke))
+            let frame = CGRect(x: x, y: y, width: size.width, height: size.height)
+            x = frame.maxX + 10
+            bottom = max(bottom, frame.maxY)
+            return frame
         }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let rows = frames(width: proposal.width, subviews: subviews)
+        return CGSize(width: rows.map(\.maxX).max() ?? 0, height: rows.map(\.maxY).max() ?? 0)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        for (chip, frame) in zip(subviews, frames(width: bounds.width, subviews: subviews)) {
+            chip.place(at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY),
+                       anchor: .topLeading, proposal: ProposedViewSize(frame.size))
+        }
     }
 }
