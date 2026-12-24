@@ -146,6 +146,34 @@ final class ProgrammeInsightsTests: XCTestCase {
         XCTAssertTrue(metrics(hours: 192).muscles.isEmpty)
     }
 
+    func testLowerSessionLeavesPartialRecoveryInTheReadinessArc() throws {
+        let programme = makeProgramme()
+        let workout = session(programme: programme, week: 1, dayIndex: 0)
+        workout.setLogs = [Muscle.calves, .glutes].flatMap { muscle in
+            (0..<4).map { index in
+                let log = SetLog()
+                log.primaryMuscleRaw = muscle.rawValue
+                log.setIndex = index
+                log.actualReps = 10
+                log.rir = 1
+                log.completed = true
+                return log
+            }
+        }
+        let initial = LogMetrics(programme: programme, sessions: [workout], experience: .intermediate, now: now)
+        let nextDay = LogMetrics(programme: programme, sessions: [workout], experience: .intermediate,
+                                 now: now.addingTimeInterval(24 * 3600))
+        XCTAssertEqual(initial.muscles.map(\.muscle), [.calves, .glutes])
+        for muscle in initial.muscles {
+            XCTAssertGreaterThan(muscle.fraction, 0.2)
+            let later = try XCTUnwrap(nextDay.muscles.first { $0.muscle == muscle.muscle })
+            XCTAssertGreaterThan(later.fraction, muscle.fraction)
+            XCTAssertLessThan(later.fraction, 1)
+        }
+        XCTAssertGreaterThan(nextDay.readiness.recovery, initial.readiness.recovery)
+        XCTAssertNotEqual(nextDay.readiness.status, "High load")
+    }
+
     func testTrainingScoreRespondsToAllThreeInputsAndCapsExcessVolume() {
         func summary(_ adherence: Double, _ sets: Int, _ recovery: Double) -> TrainingReadiness {
             TrainingReadiness(adherence: adherence, hardSets: sets, target: 60,
@@ -189,13 +217,32 @@ final class ProgrammeInsightsTests: XCTestCase {
         DebugSeed.backdateDemo(workouts, programme: programme, now: now)
         XCTAssertEqual(programme.startDate, workouts[0].date)
         let metrics = LogMetrics(programme: programme, sessions: workouts, experience: .intermediate, now: now)
-        XCTAssertGreaterThanOrEqual(metrics.weeks.count { $0.count > 0 }, 4)
-        XCTAssertEqual(metrics.weeks.map(\.count).reduce(0, +), 6)
+        XCTAssertEqual(metrics.weeks.map(\.count), [0, 0, 0, 2, 2, 2])
         let points = try XCTUnwrap(metrics.trend?.points)
         XCTAssertGreaterThan(try XCTUnwrap(points.last?.date), try XCTUnwrap(points.first?.date))
         for workout in workouts {
             XCTAssertEqual(workout.startedAt, workout.date)
             XCTAssertEqual(try XCTUnwrap(workout.endedAt).timeIntervalSince(workout.date), 2700)
+        }
+    }
+
+    func testDemoWeekTwoStaysInsideCurrentWeekOnEveryWeekday() throws {
+        let programme = makeProgramme(dayCount: 4)
+        let workouts = (0..<6).map { index in
+            session(programme: programme, week: index / 4 + 1, dayIndex: index % 4)
+        }
+        let calendar = Calendar(identifier: .gregorian)
+        let monday = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 12, day: 21)))
+        for day in 0..<7 {
+            let clock = try XCTUnwrap(calendar.date(byAdding: .hour, value: day * 24 + 12, to: monday))
+            DebugSeed.backdateDemo(workouts, programme: programme, now: clock)
+            for workout in workouts where workout.week == 1 {
+                XCTAssertLessThan(workout.date, monday)
+            }
+            for workout in workouts where workout.week == 2 {
+                XCTAssertGreaterThanOrEqual(workout.date, monday)
+                XCTAssertLessThanOrEqual(workout.date, clock)
+            }
         }
     }
     #endif

@@ -74,7 +74,7 @@ enum DebugSeed {
 
         // Log a handful of sessions so Progress has a trend to draw.
         var demoSessions: [WorkoutSession] = []
-        for _ in demoDaysAgo {
+        for _ in 0..<(daysBeforeMonday.count + daysBeforeNow.count) {
             let next = WorkoutService.nextUp(for: programme, context: context)
             guard next.week <= programme.totalWeeks,
                   let session = WorkoutService.session(for: programme, week: next.week, dayIndex: next.dayIndex, context: context)
@@ -116,13 +116,25 @@ enum DebugSeed {
         }
     }
 
-    private static let demoDaysAgo = [24, 20, 16, 12, 7, 2]
+    private static let daysBeforeMonday = [13, 10, 7, 4]
+    private static let daysBeforeNow = [2, 1]
 
     // Shift the timeline after progression so no intermediate session appears
     // to follow a long break. As in WorkoutService.start, date is the start.
     static func backdateDemo(_ sessions: [WorkoutSession], programme: Programme, now: Date = .now) {
-        for (session, days) in zip(sessions, demoDaysAgo) {
-            guard let start = Calendar.current.date(byAdding: .day, value: -days, to: now) else { continue }
+        var calendar = Calendar.current
+        calendar.firstWeekday = 2
+        calendar.minimumDaysInFirstWeek = 4
+        guard let startOfCurrentWeek = calendar.dateInterval(of: .weekOfYear, for: now)?.start else { return }
+
+        // Spread Week 1 over the previous two weeks. Week 2 must never cross Monday.
+        let weekOne = daysBeforeMonday.compactMap {
+            calendar.date(byAdding: .day, value: -$0, to: startOfCurrentWeek)
+        }
+        let weekTwo = daysBeforeNow.map {
+            max(startOfCurrentWeek, calendar.date(byAdding: .day, value: -$0, to: now) ?? now)
+        }
+        for (session, start) in zip(sessions, weekOne + weekTwo) {
             session.date = start
             session.startedAt = start
             session.endedAt = start.addingTimeInterval(Double(session.durationSeconds))

@@ -584,6 +584,7 @@ private struct SessionScroll: View {
     let programme: Programme
     let plan: WorkoutService.WeekPlan
     let containerSize: CGSize
+    private let horizontalPadding: CGFloat = 20
     let selectedDayIndex: Int
     let onSelectDay: (Int) -> Void
     let onBonus: () -> Void
@@ -849,7 +850,7 @@ private struct SessionScroll: View {
     @ViewBuilder private var companionPane: some View {
         if previewInCompanion {
             ScrollView {
-                exerciseList.padding(.horizontal, 20).padding(.top, 16).padding(.bottom, 40)
+                exerciseList.padding(.horizontal, horizontalPadding).padding(.top, 16).padding(.bottom, 40)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         } else {
@@ -899,7 +900,7 @@ private struct SessionScroll: View {
                     .padding(.top, 4)
                 }
             }
-            .padding(.horizontal, 20)
+            .padding(.horizontal, horizontalPadding)
             .padding(.top, Theme.isBento ? 6 : 16)
             .padding(.bottom, Theme.isBento ? 12 : 40)
             .werkReadableWidth()
@@ -1231,7 +1232,8 @@ private struct SessionScroll: View {
     }
 
     private var bottomActions: some View {
-        Group {
+        let fadeHeight: CGFloat = 16
+        return Group {
             if session.startedAt == nil {
                 startButton
             } else {
@@ -1266,14 +1268,18 @@ private struct SessionScroll: View {
                 .lineLimit(1).minimumScaleFactor(0.75)
             }
         }
-        .padding(.horizontal, 20)
-        .padding(.trailing, outerRestRail ? 44 : 0)
-        .padding(.top, 12).padding(.bottom, 8)
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, horizontalPadding)
+        .padding(.top, fadeHeight).padding(.bottom, 8)
         .background {
-            LinearGradient(colors: [.clear, Theme.background.opacity(0.85), Theme.background],
-                           startPoint: .top, endPoint: .bottom)
-                .padding(.top, -18).ignoresSafeArea(edges: .bottom)
-                .allowsHitTesting(false)
+            // Finish the fade above the pills so even the gaps between them are opaque.
+            VStack(spacing: 0) {
+                LinearGradient(colors: [Theme.background.opacity(0), Theme.background.opacity(0.92), Theme.background],
+                               startPoint: .top, endPoint: .bottom)
+                    .frame(height: fadeHeight)
+                Theme.background.ignoresSafeArea(edges: .bottom)
+            }
+            .allowsHitTesting(false)
         }
     }
 

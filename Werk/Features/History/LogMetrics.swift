@@ -88,10 +88,11 @@ struct LogMetrics: Sendable {
             .reduce(0) { $0 + $1.sets }
 
         let volume = WeeklyMuscleVolume(sessions: workouts, programme: programme, now: now)
-        // Remaining headroom against the same decay-adjusted ceiling used on the muscle map.
+        // Credits already decay with time. At the muscle map's ceiling recovery is 60%,
+        // then approaches 20% smoothly as more work accumulates.
         var recovery: [Recovery] = volume.credits.map { muscle, credit in
             let ceiling = MuscleFatigue.bands(for: muscle, experience: experience).mrv
-            return Recovery(muscle: muscle, fraction: max(0, 1 - credit / ceiling))
+            return Recovery(muscle: muscle, fraction: 0.2 + 0.8 / (1 + credit / ceiling))
         }
         recovery.sort {
             $0.fraction == $1.fraction ? $0.muscle.rawValue < $1.muscle.rawValue : $0.fraction < $1.fraction
