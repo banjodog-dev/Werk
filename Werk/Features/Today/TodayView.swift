@@ -1700,8 +1700,8 @@ private struct ExerciseCard: View {
 
     private var titleFont: Font {
         if !expanded { return .subheadline.bold() }
-        if isActive && isCurrentLift { return Theme.headerFont(size: 22) }
-        if isActive { return Theme.displayFont(size: 22) }
+        if isActive && isCurrentLift { return Theme.headerFont(size: 20) }
+        if isActive { return Theme.displayFont(size: 20) }
         return Theme.displayFont(size: 17)
     }
 
