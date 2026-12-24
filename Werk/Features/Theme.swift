@@ -2,11 +2,12 @@ import SwiftUI
 
 import Observation
 
-enum AppTheme: String, CaseIterable, Identifiable {
-    case classic, slate, spice, prism
+enum AppTheme: String, CaseIterable, Identifiable, Sendable {
+    case atelier, classic, slate, spice, prism
     var id: String { rawValue }
     var name: String {
         switch self {
+        case .atelier: "Atelier"
         case .classic: "Classic"
         case .slate: "Slate"
         case .spice: "Spice"
@@ -16,6 +17,7 @@ enum AppTheme: String, CaseIterable, Identifiable {
     var colorScheme: ColorScheme { self == .classic ? .dark : .light }
     var accent: Color {
         switch self {
+        case .atelier: Color(red: 0.839, green: 0.271, blue: 0.153)
         case .classic: Color(red: 0.44, green: 0.86, blue: 0.51)
         case .slate: Color(red: 0.19, green: 0.35, blue: 0.51)
         case .spice: Color(red: 0.76, green: 0.22, blue: 0.10)
@@ -24,6 +26,7 @@ enum AppTheme: String, CaseIterable, Identifiable {
     }
     var background: Color {
         switch self {
+        case .atelier: Color(red: 0.961, green: 0.949, blue: 0.922)
         case .classic: Color(red: 0.035, green: 0.045, blue: 0.05)
         case .slate: Color(red: 0.97, green: 0.965, blue: 0.95)
         case .spice: Color(red: 0.99, green: 0.975, blue: 0.97)
@@ -32,6 +35,7 @@ enum AppTheme: String, CaseIterable, Identifiable {
     }
     var text: Color {
         switch self {
+        case .atelier: Color(red: 0.078, green: 0.078, blue: 0.075)
         case .classic: .white
         case .slate: Color(red: 0.16, green: 0.18, blue: 0.20)
         case .spice: Color(red: 0.29, green: 0.10, blue: 0.17)
@@ -40,6 +44,7 @@ enum AppTheme: String, CaseIterable, Identifiable {
     }
     var secondaryText: Color {
         switch self {
+        case .atelier: Color(red: 0.392, green: 0.380, blue: 0.353)
         case .classic: .white.opacity(0.55)
         case .slate: Color(red: 0.43, green: 0.45, blue: 0.46)
         case .spice: Color(red: 0.46, green: 0.37, blue: 0.39)
@@ -52,14 +57,20 @@ enum AppTheme: String, CaseIterable, Identifiable {
 @MainActor @Observable
 final class ThemePreferences {
     static let shared = ThemePreferences()
-    static let storageKey = "appearance.theme"
+    static let storageKey = "appearance.theme.v2"
     @ObservationIgnored private let defaults: UserDefaults
     var selection: AppTheme {
         didSet { defaults.set(selection.rawValue, forKey: Self.storageKey) }
     }
-    init(defaults: UserDefaults = .standard) {
+    // Start the app on Atelier even if a previous build saved a different theme.
+    convenience init() {
+        self.init(defaults: .standard, fallback: .atelier)
+    }
+
+    // Custom preference stores retain their original fallback unless explicitly overridden.
+    init(defaults: UserDefaults, fallback: AppTheme = .classic) {
         self.defaults = defaults
-        selection = AppTheme(rawValue: defaults.string(forKey: Self.storageKey) ?? "") ?? .classic
+        selection = AppTheme(rawValue: defaults.string(forKey: Self.storageKey) ?? "") ?? fallback
     }
 }
 
@@ -67,16 +78,39 @@ final class ThemePreferences {
 @MainActor
 enum Theme {
     static var selected: AppTheme { ThemePreferences.shared.selection }
+    static var isAtelier: Bool { selected == .atelier }
     static var colorScheme: ColorScheme { selected.colorScheme }
     static var accent: Color { selected.accent }
-    static var record: Color { selected == .classic ? .cyan : Color(red: 0.55, green: 0.36, blue: 0.16) }
+    static var record: Color {
+        switch selected {
+        case .atelier: vermilion
+        case .classic: .cyan
+        default: Color(red: 0.55, green: 0.36, blue: 0.16)
+        }
+    }
     static var background: Color { selected.background }
-    static var card: Color { selected == .classic ? Color(red: 0.078, green: 0.088, blue: 0.093) : .white }
+    static var card: Color {
+        switch selected {
+        case .atelier: Color(red: 0.984, green: 0.976, blue: 0.961)
+        case .classic: Color(red: 0.078, green: 0.088, blue: 0.093)
+        default: .white
+        }
+    }
     static var cardSolid: Color { card }
     static var text: Color { selected.text }
-    static var cardStroke: Color { text.opacity(0.08) }
+    static var cardStroke: Color { isAtelier ? hairline : text.opacity(0.08) }
     static var rir: Color { accent }
     static var secondaryText: Color { selected.secondaryText }
+    static var hairline: Color {
+        isAtelier ? Color(red: 0.788, green: 0.773, blue: 0.729) : text.opacity(0.12)
+    }
+    static var ink: Color { text }
+    static var inkForeground: Color { isAtelier || selected == .classic ? background : .white }
+    static var paperElevated: Color { card }
+    static var vermilion: Color { accent }
+
+    static var primaryFill: AnyShapeStyle { isAtelier ? AnyShapeStyle(ink) : accentFill }
+    static var primaryForeground: Color { isAtelier ? inkForeground : background }
 
     static var accentFill: AnyShapeStyle {
         selected == .prism
@@ -128,11 +162,10 @@ struct Keyline: View {
     }
 }
 
-/// Stationary pools of colour show through Prism's translucent cards.
+/// Flat paper extends under the native bars. Only Prism adds pools of colour.
 struct ThemeCanvas: View {
     var body: some View {
-        ZStack {
-            Theme.background
+        Theme.background.overlay {
             if Theme.selected == .prism {
                 GeometryReader { proxy in
                     RadialGradient(colors: [Color(red: 0.77, green: 0.68, blue: 0.98).opacity(0.65), .clear],
@@ -151,12 +184,13 @@ struct ThemeCanvas: View {
 }
 
 private struct WerkSurface: ViewModifier {
-    let cornerRadius: CGFloat
+    let cornerRadius: CGFloat?
     let outlined: Bool
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.displayScale) private var displayScale
 
     func body(content: Content) -> some View {
-        let shape = RoundedRectangle(cornerRadius: cornerRadius)
+        let shape = RoundedRectangle(cornerRadius: cornerRadius ?? (Theme.isAtelier ? 14 : 16))
         if Theme.selected == .prism && !reduceTransparency {
             content
                 // The canvas is already a soft gradient. A translucent fill keeps its colour
@@ -170,18 +204,28 @@ private struct WerkSurface: ViewModifier {
                     LinearGradient(colors: [.white.opacity(0.95), .white.opacity(0.25), Color.white.opacity(0.7)],
                                    startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 1))
         } else {
-            content.background(Theme.card, in: shape)
-                .overlay(shape.strokeBorder(outlined ? Theme.cardStroke : .clear, lineWidth: 1))
+            content.background(Theme.paperElevated, in: shape)
+                .overlay(shape.strokeBorder(outlined ? Theme.cardStroke : .clear,
+                                            lineWidth: Theme.isAtelier ? 1 / displayScale : 1))
         }
     }
 }
 
 extension View {
-    func werkCard(cornerRadius: CGFloat = 16) -> some View {
+    func werkCard(cornerRadius: CGFloat? = nil) -> some View {
         modifier(WerkSurface(cornerRadius: cornerRadius, outlined: true))
     }
     func werkSurface(cornerRadius: CGFloat = 14) -> some View {
         modifier(WerkSurface(cornerRadius: cornerRadius, outlined: false))
+    }
+
+    func werkGlassSurface(cornerRadius: CGFloat, interactive: Bool = false) -> some View {
+        glassEffect(interactive ? .regular.interactive() : .regular,
+                    in: RoundedRectangle(cornerRadius: cornerRadius))
+    }
+
+    func werkGlassPill(interactive: Bool = false) -> some View {
+        glassEffect(interactive ? .regular.interactive() : .regular, in: Capsule())
     }
 }
 

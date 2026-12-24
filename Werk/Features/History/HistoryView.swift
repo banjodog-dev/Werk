@@ -6,6 +6,7 @@ import Charts
 struct HistoryView: View {
     let programme: Programme
     @Environment(\.modelContext) private var context
+    @Environment(\.displayScale) private var displayScale
     @AppStorage(displayUnitsDefaultsKey) private var displayOverrideRaw = DisplayUnitsPreference.follow.rawValue
     @Query private var sessions: [WorkoutSession]
     @Query private var profiles: [TrainingProfile]
@@ -15,10 +16,10 @@ struct HistoryView: View {
     @State private var sessionToEdit: WorkoutSession?
     @State private var expanded: Set<PersistentIdentifier> = []
     @State private var expandedLifts: Set<String> = []
-    @State private var tab: Tab = .lifts
+    @State private var tab: Tab = .workouts
     @State private var bodyInsight: BodyInsight = .recovery
 
-    private enum Tab: String, CaseIterable { case lifts = "Lifts", workouts = "Workouts" }
+    private enum Tab: String, CaseIterable { case workouts = "Workouts", lifts = "Lifts" }
     private enum BodyInsight: String, CaseIterable {
         case recovery = "Recovery"
         case strength = "Strength"
@@ -33,47 +34,26 @@ struct HistoryView: View {
         )
     }
 
-    private func completedSets(_ session: WorkoutSession) -> Int {
-        session.sortedLogs.filter { !$0.isWarmup && $0.completed }.count
-    }
-
-    /// Best e1RM per exercise per session date, grouped by exercise name.
-    private var trends: [(exercise: String, points: [(date: Date, e1rm: Double)])] {
-        var byExercise: [String: [(Date, Double)]] = [:]
-        for session in sessions {
-            var bestThisSession: [String: Double] = [:]
-            for log in session.sortedLogs where !log.isWarmup && log.completed {
-                let e = log.e1RM
-                if e > (bestThisSession[log.exerciseName] ?? 0) { bestThisSession[log.exerciseName] = e }
-            }
-            for (name, e) in bestThisSession { byExercise[name, default: []].append((session.date, e)) }
-        }
-        return byExercise
-            .map { (exercise: $0.key, points: $0.value.map { (date: $0.0, e1rm: $0.1) }) }
-            .filter { $0.points.count >= 1 }
-            // Most-tracked first, then alphabetical — a stable order so expanding a row never reshuffles.
-            .sorted { l, r in l.points.count != r.points.count ? l.points.count > r.points.count : l.exercise < r.exercise }
-    }
-
     var body: some View {
-        WerkScreen(title: "Progress") {
-            if sessions.isEmpty {
-                CardSection {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Label("No history yet", systemImage: "chart.line.uptrend.xyaxis")
-                            .font(.headline).foregroundStyle(Theme.text)
-                        Text("Complete a session and your estimated-1RM trend will appear here.")
-                            .font(.subheadline).foregroundStyle(Theme.secondaryText)
-                    }
-                }
-                .werkFullWidth()
-            } else {
+        WerkScreen(title: "Log", chromeProgramme: programme) {
+            VStack(spacing: 16) {
+                Theme.ink.frame(height: 2)
                 Picker("View", selection: $tab) {
                     ForEach(Tab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }
-                .pickerStyle(.segmented)
-                .werkFullWidth()
+                .pickerStyle(.segmented).controlSize(.large)
+            }
+            .werkReadableWidth().werkFullWidth()
 
+            if sessions.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    Label("No history yet", systemImage: "chart.line.uptrend.xyaxis")
+                        .font(.headline).foregroundStyle(Theme.text)
+                    Text("Complete a session and your estimated-1RM trend will appear here.")
+                        .font(.subheadline).foregroundStyle(Theme.secondaryText)
+                }
+                .werkFullWidth()
+            } else {
                 switch tab {
                 case .lifts:    liftsTab
                 case .workouts: workoutsTab
@@ -100,30 +80,36 @@ struct HistoryView: View {
     // MARK: - Lifts tab
 
     @ViewBuilder private var liftsTab: some View {
-        bodyInsightSelector.werkFullWidth()
-
-        switch bodyInsight {
-        case .recovery:
-            MuscleHeatCard(sessions: sessions, programme: programme,
-                           experience: profiles.first?.experience ?? .intermediate)
-        case .strength:
-            StrengthBalanceCard(sessions: sessions, programme: programme, profile: profiles.first)
-        }
+        let trends = LiftTrend.series(in: sessions)
         if trends.isEmpty {
             Text("Log a few sets and your strength trends will appear here.")
                 .font(.subheadline).foregroundStyle(Theme.secondaryText)
         } else {
-            CardSection {
-                ForEach(Array(trends.enumerated()), id: \.element.exercise) { index, trend in
-                    if index > 0 { Rectangle().fill(Theme.cardStroke).frame(height: 1) }
+            LiftOverview(trends: trends, units: programme.units, displayUnits: displayUnits)
+        }
+
+        VStack(alignment: .leading, spacing: 12) {
+            bodyInsightSelector
+            switch bodyInsight {
+            case .recovery:
+                MuscleHeatCard(sessions: sessions, programme: programme,
+                               experience: profiles.first?.experience ?? .intermediate)
+            case .strength:
+                StrengthBalanceCard(sessions: sessions, programme: programme, profile: profiles.first)
+            }
+        }
+        if !trends.isEmpty {
+            VStack(alignment: .leading, spacing: 0) {
+                AtelierSectionHeader(title: "All lifts").padding(.bottom, 10)
+                ForEach(trends) { trend in
+                    Theme.hairline.frame(height: 1 / displayScale)
                     liftRow(trend)
                 }
             }
+            .monospacedDigit()
         }
     }
 
-    /// Secondary analysis lens. Deliberately uses tactile cards rather than another segmented
-    /// control: Lifts/Workouts is page navigation; this chooses how the body data is interpreted.
     private var bodyInsightSelector: some View {
         HStack(spacing: 10) {
             bodyInsightButton(.recovery, icon: "waveform.path.ecg", detail: "7-day fatigue")
@@ -139,48 +125,29 @@ struct HistoryView: View {
         return Button {
             withAnimation(.easeInOut(duration: 0.18)) { bodyInsight = insight }
         } label: {
-            HStack(spacing: 9) {
+            HStack(spacing: 8) {
                 Image(systemName: icon)
-                    .font(.body.weight(.semibold))
-                    .foregroundStyle(selected ? AnyShapeStyle(Theme.accent)
-                                              : AnyShapeStyle(Theme.secondaryText))
-                    .frame(width: 27, height: 27)
-                    .background(Theme.text.opacity(selected ? 0.08 : 0.04), in: Circle())
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(insight.rawValue)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(selected ? AnyShapeStyle(Theme.text)
-                                                  : AnyShapeStyle(Theme.secondaryText))
-                    Text(detail)
-                        .font(.caption2)
-                        .foregroundStyle(Theme.secondaryText)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
-                }
-                Spacer(minLength: 0)
-                if selected {
-                    Image(systemName: "checkmark.circle.fill")
-                        .font(.caption).foregroundStyle(Theme.accent)
+                    Text(insight.rawValue).font(.subheadline.weight(.semibold))
+                    Text(detail).font(.caption2).foregroundStyle(Theme.secondaryText)
                 }
             }
-            .padding(.horizontal, 11).padding(.vertical, 10)
-            .frame(maxWidth: .infinity, minHeight: 58, alignment: .leading)
-            .background(selected ? Theme.accent.opacity(0.10) : Theme.card,
-                        in: RoundedRectangle(cornerRadius: 13))
-            .overlay {
-                RoundedRectangle(cornerRadius: 13)
-                    .strokeBorder(selected ? Theme.accent.opacity(0.65) : Theme.cardStroke,
-                                  lineWidth: selected ? 1.25 : 1)
+            .foregroundStyle(selected ? Theme.ink : Theme.secondaryText)
+            .frame(maxWidth: .infinity, minHeight: 52)
+            .overlay(alignment: .bottom) {
+                Rectangle().fill(selected ? Theme.ink : Theme.hairline)
+                    .frame(height: selected ? 2 : 1 / displayScale)
             }
-            .contentShape(RoundedRectangle(cornerRadius: 13))
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel("\(insight.rawValue), \(detail)")
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
-    private func liftRow(_ trend: (exercise: String, points: [(date: Date, e1rm: Double)])) -> some View {
+    private func liftRow(_ trend: LiftTrend) -> some View {
         let isOpen = expandedLifts.contains(trend.exercise)
+        let conversion = UnitConvert(stored: programme.units, display: displayUnits)
         let latest = trend.points.last?.e1rm ?? 0
         let first = trend.points.first?.e1rm ?? 0
         let delta = latest - first
@@ -194,16 +161,16 @@ struct HistoryView: View {
                         .font(.caption2).foregroundStyle(Theme.secondaryText)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(trend.exercise).font(.subheadline.weight(.medium)).foregroundStyle(Theme.text)
-                        Text("est. 1RM \(Format.load(latest, units: programme.units, display: displayUnits))")
+                        Text("est. 1RM \(Format.load(conversion.toDisplay(latest), units: displayUnits))")
                             .font(.caption).foregroundStyle(Theme.secondaryText)
                     }
                     Spacer()
                     if trend.points.count > 1 && abs(delta) >= 0.5 {
                         let up = delta > 0
-                        Label("\(up ? "+" : "−")\(Format.load(abs(delta), units: programme.units, display: displayUnits))",
+                        Label("\(up ? "+" : "−")\(Format.load(conversion.toDisplay(abs(delta)), units: displayUnits))",
                               systemImage: up ? "arrow.up.right" : "arrow.down.right")
                             .font(.caption.weight(.medium))
-                            .foregroundStyle(up ? AnyShapeStyle(Theme.accent) : AnyShapeStyle(.orange))
+                            .foregroundStyle(up ? Theme.ink : Theme.secondaryText)
                             .labelStyle(.titleAndIcon)
                     }
                 }
@@ -212,69 +179,106 @@ struct HistoryView: View {
             .buttonStyle(.plain)
 
             if isOpen {
-                Chart(trend.points, id: \.date) { point in
-                    LineMark(x: .value("Date", point.date), y: .value("e1RM", point.e1rm))
-                        .foregroundStyle(Theme.accent)
-                    PointMark(x: .value("Date", point.date), y: .value("e1RM", point.e1rm))
-                        .foregroundStyle(Theme.accent)
-                }
-                .frame(height: 150)
-                .chartYAxisLabel("est. 1RM (\(displayUnits.display.lowercased()))")
-                .padding(.top, 12)
+                LiftTrendChart(points: trend.points, conversion: conversion)
+                    .padding(.top, 12)
             }
         }
-        .padding(.vertical, 6)
+        .padding(.vertical, 10)
     }
 
     // MARK: - Workouts tab
 
-    @ViewBuilder private var workoutsTab: some View {
-        CardSection(title: "Sessions completed") {
-            InfoRow(label: "Total", value: "\(sessions.filter { $0.recoveryActivity.isEmpty }.count)")
-            if sessions.contains(where: { !$0.recoveryActivity.isEmpty }) {
-                InfoRow(label: "Recovery entries", value: "\(sessions.filter { !$0.recoveryActivity.isEmpty }.count)")
-            }
-            if let last = sessions.last {
-                InfoRow(label: "Latest", value: "Week \(last.week) · \(last.dayName)")
-            }
-        }
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Workout log").textCase(.uppercase).font(.caption).tracking(1.5)
-                .foregroundStyle(Theme.secondaryText)
-            VStack(spacing: 10) {
-                ForEach(sessions.reversed(), id: \.persistentModelID) { session in
-                    // Tap a row to expand it; Delete lives inside the expanded row next to Edit, so a
-                    // workout can only be removed deliberately (open it, tap Delete, confirm) — no
-                    // finicky swipe that could delete by accident or fight the page scroll.
-                    sessionRow(session).werkCard()
-                }
-            }
+    private struct Entry {
+        let session: WorkoutSession
+        let sets: Int
+        let records: [SetLog]
+
+        init(_ session: WorkoutSession) {
+            self.session = session
+            let working = (session.setLogs ?? []).filter { !$0.isWarmup && $0.completed }
+            sets = working.count
+            records = working.filter(\.isPR).sorted { ($0.order, $0.setIndex) < ($1.order, $1.setIndex) }
         }
     }
 
-    private func sessionRow(_ session: WorkoutSession) -> some View {
+    private var workoutsTab: some View {
+        let entries = sessions.reversed().map(Entry.init)
+        let workouts = entries.filter { $0.session.recoveryActivity.isEmpty }
+        let recoveryCount = entries.count - workouts.count
+        let blocks = Set(workouts.map { $0.session.blockNumber }).count
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 0) {
+                metric(workouts.count, "Sessions")
+                Theme.hairline.frame(width: 1 / displayScale)
+                metric(blocks, blocks == 1 ? "Block" : "Blocks")
+                Theme.hairline.frame(width: 1 / displayScale)
+                metric(workouts.reduce(0) { $0 + $1.sets }, "Sets")
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.bottom, 18)
+            if recoveryCount > 0 {
+                InfoRow(label: "Recovery entries", value: "\(recoveryCount)").padding(.bottom, 12)
+            }
+            Theme.ink.frame(height: 2)
+            ForEach(entries, id: \.session.persistentModelID) { entry in
+                sessionRow(entry)
+                Theme.hairline.frame(height: 1 / displayScale)
+            }
+        }
+        .foregroundStyle(Theme.ink).monospacedDigit()
+        .werkReadableWidth().werkFullWidth()
+    }
+
+    private func metric(_ count: Int, _ title: LocalizedStringKey) -> some View {
+        VStack(spacing: 4) {
+            Text("\(count)").font(.title.bold()).tracking(-1)
+                .lineLimit(1).minimumScaleFactor(0.7)
+            AtelierSectionHeader(title: title)
+        }
+        .frame(maxWidth: .infinity)
+        .accessibilityElement(children: .combine)
+    }
+
+    private func sessionRow(_ entry: Entry) -> some View {
+        let session = entry.session
         let id = session.persistentModelID
         let isOpen = expanded.contains(id)
         return VStack(alignment: .leading, spacing: 0) {
             Button {
                 if isOpen { expanded.remove(id) } else { expanded.insert(id) }
             } label: {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Image(systemName: isOpen ? "chevron.down" : "chevron.right")
-                        .font(.caption2).foregroundStyle(Theme.secondaryText)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Week \(session.week) · \(session.dayName)")
-                            .font(.subheadline.weight(.medium)).foregroundStyle(Theme.text)
-                        Text(session.recoveryActivity.isEmpty
-                             ? "\(session.date.formatted(date: .abbreviated, time: .omitted)) · \(completedSets(session)) set\(completedSets(session) == 1 ? "" : "s")"
-                             : "\(session.date.formatted(date: .abbreviated, time: .omitted)) · \(session.durationSeconds / 60) minutes recovery")
-                            .font(.caption).foregroundStyle(Theme.secondaryText)
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text(session.date, format: .dateTime.weekday(.abbreviated).day().month(.abbreviated).year())
+                        Spacer()
+                        Text("Week \(session.week)").foregroundStyle(Theme.secondaryText)
                     }
-                    Spacer(minLength: 0)
+                    .font(.caption.monospaced().weight(.semibold)).tracking(0.6).textCase(.uppercase)
+                    HStack {
+                        Text(session.dayName).font(.title2.bold()).tracking(-0.8)
+                        Spacer()
+                        Image(systemName: isOpen ? "chevron.down" : "chevron.right")
+                            .font(.footnote.bold()).foregroundStyle(Theme.secondaryText)
+                    }
+                    Text(sessionSummary(entry)).font(.subheadline).foregroundStyle(Theme.secondaryText)
+                    ForEach(entry.records, id: \.persistentModelID) { log in
+                        let load = Format.load(log.actualLoad, units: programme.units,
+                                               display: displayUnits, mode: log.loadMode)
+                        HStack(spacing: 8) {
+                            RecordTag()
+                            Text(log.exerciseName)
+                            Spacer(minLength: 0)
+                            Text("\(load) × \(log.actualReps)")
+                                .fontWeight(.semibold)
+                        }
+                        .font(.subheadline).padding(.top, 6)
+                    }
                 }
-                .contentShape(Rectangle())
+                .multilineTextAlignment(.leading)
+                .padding(.vertical, 16).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityValue(isOpen ? "Expanded" : "Collapsed")
 
             if isOpen {
                 sessionDetail(session)
@@ -292,10 +296,17 @@ struct HistoryView: View {
                     }
                     .buttonStyle(.plain)
                 }
-                .padding(.leading, 20).padding(.top, 2).padding(.bottom, 6)
+                .padding(.vertical, 12)
             }
         }
-        .padding(16)
+    }
+
+    private func sessionSummary(_ entry: Entry) -> String {
+        let seconds = entry.session.durationSeconds
+        let duration = seconds < 60 ? "\(seconds)s" : "\(seconds / 60)m"
+        if !entry.session.recoveryActivity.isEmpty { return "\(duration) recovery" }
+        let count = entry.sets == 1 ? "1 set" : "\(entry.sets) sets"
+        return seconds > 0 ? "\(count) · \(duration)" : count
     }
 
     /// Per-exercise set log for an expanded session.
@@ -338,7 +349,7 @@ struct HistoryView: View {
                 .padding(.top, 4)
             }
         }
-        .padding(.leading, 20).padding(.top, 4).padding(.bottom, 8)
+        .padding(.top, 4).padding(.bottom, 8)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
@@ -353,6 +364,129 @@ struct HistoryView: View {
         let feedback = log.session?.isRebuild == true
             ? " · RIR \(log.recoveryRIRConfirmed ? String(Int(log.rir)) : "—") · pain \(log.painScore.map(String.init) ?? "—")\(log.sharpPain ? " sharp" : "")" : ""
         return "\(mark)\(w)×\(log.actualReps)\(feedback)"
+    }
+}
+
+// MARK: - Shared Block and Log progression views
+
+struct RecordTag: View {
+    var body: some View {
+        Label("PR", systemImage: "arrow.up.right")
+            .labelStyle(.titleAndIcon)
+            .font(.caption2.bold()).fixedSize()
+            .padding(.horizontal, 6).padding(.vertical, 3)
+            .foregroundStyle(Theme.selected == .classic ? Theme.background : Color.white)
+            .background(Theme.vermilion, in: RoundedRectangle(cornerRadius: 4))
+            .accessibilityLabel("Personal record")
+    }
+}
+
+struct LiftOverview: View {
+    let trends: [LiftTrend]
+    let units: Units
+    let displayUnits: Units
+    @State private var selection: String?
+    @State private var weeks = 0
+
+    var body: some View {
+        if let trend = trends.first(where: { $0.exercise == selection }) ?? trends.first {
+            let conversion = UnitConvert(stored: units, display: displayUnits)
+            let points = filteredPoints(trend)
+            VStack(alignment: .leading, spacing: 6) {
+                Theme.ink.frame(height: 2)
+                HStack {
+                    Menu {
+                        ForEach(trends) { item in
+                            Button(item.exercise) { selection = item.exercise }
+                        }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Text(trend.exercise).font(.headline).tracking(-0.4)
+                            Image(systemName: "chevron.down").font(.caption.bold())
+                        }
+                        .multilineTextAlignment(.leading).frame(minHeight: 44)
+                    }
+                    Spacer(minLength: 4)
+                    Menu {
+                        Picker("Period", selection: $weeks) {
+                            Text("6 weeks").tag(6)
+                            Text("12 weeks").tag(12)
+                            Text("All time").tag(0)
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(weeks == 0 ? "All time" : "\(weeks) weeks")
+                            Image(systemName: "chevron.down")
+                        }
+                        .font(.caption.monospaced()).foregroundStyle(Theme.secondaryText)
+                        .frame(minHeight: 44).fixedSize(horizontal: true, vertical: false)
+                    }
+                }
+                .tint(Theme.ink)
+                if let latest = points.last {
+                    HStack(alignment: .firstTextBaseline, spacing: 7) {
+                        Text(conversion.toDisplay(latest.e1rm), format: .number.precision(.fractionLength(1)))
+                            .font(.largeTitle.bold()).tracking(-1.4)
+                        Text("\(displayUnits.display.lowercased()) e1RM").font(.subheadline)
+                        if latest.hasRecord { RecordTag() }
+                    }
+                    LiftTrendChart(points: points, conversion: conversion)
+                    if points.contains(where: \.hasRecord) {
+                        HStack(spacing: 6) {
+                            Circle().fill(Theme.vermilion).frame(width: 7, height: 7)
+                            Text("Personal record session")
+                                .font(.caption).foregroundStyle(Theme.secondaryText)
+                        }
+                    }
+                } else {
+                    Text("No sets in this period. Select a longer period to see earlier sessions.")
+                        .font(.subheadline).foregroundStyle(Theme.secondaryText)
+                }
+            }
+            .monospacedDigit().foregroundStyle(Theme.ink)
+        }
+    }
+
+    private func filteredPoints(_ trend: LiftTrend) -> [LiftTrend.Point] {
+        guard weeks > 0, let start = Calendar.current.date(byAdding: .weekOfYear, value: -weeks, to: Date())
+        else { return trend.points }
+        return trend.points.filter { $0.date >= start }
+    }
+}
+
+private struct LiftTrendChart: View {
+    let points: [LiftTrend.Point]
+    let conversion: UnitConvert
+    @Environment(\.displayScale) private var displayScale
+
+    var body: some View {
+        Chart(points.indices, id: \.self) { index in
+            let point = points[index]
+            let value = conversion.toDisplay(point.e1rm)
+            LineMark(x: .value("Date", point.date), y: .value("e1RM", value))
+                .lineStyle(StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
+                .foregroundStyle(Theme.ink)
+            PointMark(x: .value("Date", point.date), y: .value("e1RM", value))
+                .symbolSize(point.hasRecord ? 65 : 18)
+                .foregroundStyle(point.hasRecord ? Theme.vermilion : Theme.ink)
+                .accessibilityLabel(Text(point.hasRecord ? "Personal record session" : "Estimated 1RM"))
+        }
+        .chartYScale(domain: .automatic(includesZero: false))
+        .chartYAxis {
+            AxisMarks(position: .trailing, values: .automatic(desiredCount: 3)) { _ in
+                AxisGridLine(stroke: StrokeStyle(lineWidth: 1 / displayScale, dash: [3, 3]))
+                    .foregroundStyle(Theme.hairline)
+                AxisValueLabel().foregroundStyle(Theme.secondaryText)
+            }
+        }
+        .chartXAxis {
+            AxisMarks(values: .automatic(desiredCount: 4)) { _ in
+                AxisValueLabel(format: .dateTime.day().month(.abbreviated))
+                    .foregroundStyle(Theme.secondaryText)
+            }
+        }
+        .frame(height: 125).padding(.horizontal, 5)
+        .accessibilityLabel("Estimated 1RM in \(conversion.display.display.lowercased())")
     }
 }
 
@@ -392,68 +526,13 @@ private struct WeeklyMuscleHeat {
     }
 
     init(sessions: [WorkoutSession], programme: Programme, experience: Experience, now: Date = Date()) {
-        let windowStart = Calendar.current.date(byAdding: .day, value: -7, to: now) ?? now
-
-        // Last-resort attribution for rows logged before `SetLog` snapshotted its own muscles and
-        // whose exercise isn't in the catalog either. Note this CANNOT see a one-off custom
-        // movement from a completed session — completing a session deletes its one-off
-        // prescriptions — which is exactly why the snapshot on the log is the primary source now.
-        var prescribed: [String: (primary: Muscle, secondary: [Muscle])] = [:]
-        for day in programme.sortedDays {
-            for p in day.sortedPrescriptions where prescribed[p.exerciseID] == nil {
-                prescribed[p.exerciseID] = (p.primaryMuscle, p.secondaryMuscles)
-            }
-        }
-
-        var sets: [Muscle: Double] = [:]
-        for session in sessions where session.isComplete && session.date >= windowStart {
-            let ageHours = max(0, now.timeIntervalSince(session.startedAt ?? session.date) / 3600)
-            for log in session.setLogs ?? [] where log.completed && !log.isWarmup {
-                guard let m = Self.muscles(for: log, prescribed: prescribed) else { continue }
-                // Effective-set credit for THIS set: load, effort and hold time all feed in, so a
-                // 60 s weighted plank and a sandbagged set of curls no longer both count as "1".
-                let credit = MuscleFatigue.setCredit(metric: log.metric, loadMode: log.loadMode,
-                                                     reps: log.actualReps, rir: log.rir,
-                                                     effectiveLoad: log.effectiveLoad,
-                                                     bodyweightBaseLoad: log.bodyweightBaseLoad)
-                guard credit > 0 else { continue }
-                sets[m.primary, default: 0] += credit * MuscleFatigue.decay(ageHours: ageHours, group: m.primary.group)
-                // Defensive: a list that repeats the primary (or itself) would credit that muscle
-                // twice for one set. Catalog data doesn't, but AI-classified and restored data can.
-                var credited: Set<Muscle> = [m.primary]
-                for s in m.secondary where credited.insert(s).inserted {
-                    sets[s, default: 0] += credit * MuscleFatigue.secondaryShare
-                        * MuscleFatigue.decay(ageHours: ageHours, group: s.group)
-                }
-            }
-        }
-
+        let sets = WeeklyMuscleVolume(sessions: sessions, programme: programme, now: now).credits
         hasData = !sets.isEmpty
         var fills: [Muscle: Color] = [:]
         for m in Muscle.allCases {
             fills[m] = Self.heatColor(sets: sets[m] ?? 0, muscle: m, experience: experience)
         }
         fill = fills
-    }
-
-    /// Which muscles a logged set worked.
-    ///
-    /// Order matters. The set's OWN snapshot wins: it records what was actually performed, survives
-    /// the one-off prescription being deleted and the programme template being edited, and is right
-    /// even for a this-session swap (where the prescription still names the old movement). The
-    /// catalog is next, for rows logged before the snapshot existed. The programme's prescriptions
-    /// are the last resort. A set that resolves nowhere is skipped — unchanged from before, but it
-    /// is now a genuinely rare case rather than the norm for anything typed in by hand.
-    private static func muscles(for log: SetLog,
-                                prescribed: [String: (primary: Muscle, secondary: [Muscle])])
-    -> (primary: Muscle, secondary: [Muscle])? {
-        if let primary = log.primaryMuscle {
-            return (primary, log.secondaryMuscles)
-        }
-        if let def = ExerciseCatalog.shared.exercise(id: log.exerciseID) {
-            return (def.primaryMuscle, def.secondaryMuscles)
-        }
-        return prescribed[log.exerciseID]
     }
 
     /// Fill colour for a muscle at a decay-weighted set count. The group landmark is apportioned to

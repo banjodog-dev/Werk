@@ -15,7 +15,7 @@ struct RebuildPlanView: View {
     private var week: Int { min(8, WorkoutService.nextUp(for: programme, context: context).week) }
     private var phase: RebuildPhase { RebuildPhase.at(week: week) }
     var body: some View {
-        WerkScreen(title: "Rebuild") {
+        WerkScreen(title: "Rebuild", chromeProgramme: programme) {
             CardSection(title: "Week \(week) of 8 · \(phase.name)") {
                 Text(phase.intent).font(.headline)
                 Text("\(phase.setLabel) · RIR \(phase.rirLabel) · 45–55 minutes")
@@ -94,7 +94,7 @@ struct RebuildPlanView: View {
                     }.padding(.vertical, 4)
                 }
             }
-        } trailing: { EmptyView() }
+        }
         .sheet(isPresented: $showActivity) { RebuildActivityView(programme: programme) }
     }
 }

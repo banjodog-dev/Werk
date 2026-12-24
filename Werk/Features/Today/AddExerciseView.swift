@@ -1,7 +1,6 @@
 import SwiftUI
 
-/// Sheet for adding an extra exercise to today's session: Claude recommends a complementary
-/// movement (with a reason), or you type your own and Claude fits it a scheme.
+/// Add a recommended movement or enter an exercise to fit into today's session.
 struct AddExerciseView: View {
     let dayName: String
     let existing: [(name: String, muscle: Muscle, role: ExerciseRole)]
@@ -33,7 +32,7 @@ struct AddExerciseView: View {
                             Text(rec.def.name).font(.display(22)).foregroundStyle(Theme.text)
                             Text("\(rec.def.primaryMuscle.display) · \(rec.role.rawValue.capitalized)")
                                 .font(.caption).foregroundStyle(Theme.secondaryText)
-                            Text(rec.rationale).font(.subheadline).foregroundStyle(Theme.secondaryText)
+                            Text(CoachCopy.display(rec.rationale)).font(.subheadline).foregroundStyle(Theme.secondaryText)
                             HStack(spacing: 12) {
                                 Button("Add to today") { onAdd(rec.def, rec.role); dismiss() }
                                     .buttonStyle(.borderedProminent).tint(Theme.accent)
@@ -47,8 +46,6 @@ struct AddExerciseView: View {
                     }
 
                     CardSection(title: "Or add your own") {
-                        // White, not black: the app is dark-only, so a `.roundedBorder` field draws a
-                        // DARK background and black text was invisible as you typed it.
                         TextField("Exercise name", text: $customName)
                             .textFieldStyle(.roundedBorder)
                             .foregroundStyle(Theme.text)
@@ -66,7 +63,7 @@ struct AddExerciseView: View {
                         }
                         .buttonStyle(.bordered).tint(Theme.accent)
                         .disabled(customName.trimmingCharacters(in: .whitespaces).isEmpty || isClassifying)
-                        Text("Claude fits it a rep/load scheme that matches your programme.")
+                        Text("We'll fit a rep/load scheme that matches your programme.")
                             .font(.footnote).foregroundStyle(Theme.secondaryText)
                     }
                 }

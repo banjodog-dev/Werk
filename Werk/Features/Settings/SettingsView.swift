@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 import UIKit
 
 struct SettingsView: View {
+    @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.modelContext) private var context
     @Environment(\.openURL) private var openURL
@@ -40,7 +41,10 @@ struct SettingsView: View {
             backupSection
             if let programme = activePrograms.first { programmeSection(programme) }
             aboutSection
+        } trailing: {
+            Button("Done") { dismiss() }.bold()
         }
+        .preferredColorScheme(Theme.colorScheme)
         .confirmationDialog("Archive the current programme and start over?",
                             isPresented: $showDeleteConfirm, titleVisibility: .visible) {
             Button("Archive & restart", role: .destructive) { archiveActive() }
@@ -55,7 +59,7 @@ struct SettingsView: View {
         } message: {
             Text(activePrograms.first?.isEssentials == true
                  ? "Starts a fresh Essentials programme from your saved profile, with accessory variety where requested. Archives the current programme and keeps your workout history."
-                 : "Builds a fresh split from your saved profile, archives the current programme, and keeps your workout history. The result shows whether Claude or the built-in template was used.")
+                 : "Builds a fresh split from your saved profile, archives the current programme, and keeps your workout history. The result shows whether AI or the built-in template was used.")
         }
         .fileExporter(isPresented: $showExporter, document: exportDocument,
                       contentType: .json, defaultFilename: "werk-backup") { result in
@@ -91,7 +95,7 @@ struct SettingsView: View {
     }
 
     private var themesSection: some View {
-        CardSection(title: "Themes") {
+        CardSection(title: "Appearance") {
             ForEach(AppTheme.allCases) { option in
                 Button {
                     withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.25)) {
@@ -168,7 +172,7 @@ struct SettingsView: View {
             }
             Toggle("Show coach chat", isOn: $showCoachChat)
                 .tint(Theme.accent)
-            Text("Turn off to hide the coach chat button during workouts.")
+            Text("Turn off to hide the Coach button on all three tabs.")
                 .font(.footnote).foregroundStyle(Theme.secondaryText)
         }
     }
@@ -177,7 +181,6 @@ struct SettingsView: View {
     /// no-config states.
     private var keyEntryField: some View {
         VStack(alignment: .leading, spacing: 8) {
-            // White, not black — same dark-field/black-text invisibility as the add-exercise field.
             SecureField("sk-ant-…", text: $apiKey)
                 .textFieldStyle(.roundedBorder).foregroundStyle(Theme.text).tint(Theme.accent)
             Button("Save key") {
@@ -249,9 +252,10 @@ struct SettingsView: View {
         CardSection(title: "Active programme") {
             InfoRow(label: "Title", value: programme.title)
             InfoRow(label: "Started", value: programme.startDate.formatted(date: .abbreviated, time: .omitted))
-            InfoRow(label: "Designed by", value: programme.designSource.label)
+            let source = programme.designSource
+            InfoRow(label: "Designed by", value: source == .ai ? source.badge : source.label)
             if !programme.designNote.isEmpty {
-                Text(programme.designNote).font(.footnote).foregroundStyle(Theme.secondaryText)
+                Text(CoachCopy.display(programme.designNote)).font(.footnote).foregroundStyle(Theme.secondaryText)
             }
             if isRegenerating {
                 HStack { ProgressView(); Text(programme.isEssentials ? "Preparing Essentials…" : "Designing with AI…") }
@@ -298,7 +302,7 @@ struct SettingsView: View {
     }
 
     /// Re-run the designer from the saved profile and replace the active programme, recording
-    /// whether Claude or the built-in template produced it — a verifiable, on-demand check.
+    /// whether AI or the built-in template produced it.
     private func regenerate() {
         guard var input = profiles.first?.input else {
             regenNote = "No saved profile to regenerate from."
@@ -320,8 +324,8 @@ struct SettingsView: View {
                 programme.applyDesign(source)
                 try? context.save()
                 switch source {
-                case .ai: regenNote = "Regenerated — designed by Claude."
-                case .fallback(let reason): regenNote = reason
+                case .ai: regenNote = "Regenerated with AI."
+                case .fallback(let reason): regenNote = CoachCopy.display(reason)
                 }
                 isRegenerating = false
             }

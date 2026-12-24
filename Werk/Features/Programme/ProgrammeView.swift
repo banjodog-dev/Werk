@@ -8,6 +8,10 @@ struct ProgrammeView: View {
     @Environment(\.modelContext) private var context
     @AppStorage(displayUnitsDefaultsKey) private var displayOverrideRaw = DisplayUnitsPreference.follow.rawValue
     @Query private var sessions: [WorkoutSession]
+    @Query private var profiles: [TrainingProfile]
+    @Environment(\.displayScale) private var displayScale
+    @State private var showAllAdjustments = false
+    @State private var showAllMuscles = false
     @State private var showEdit = false
     @State private var showSummary = false
     @State private var selectedWeek: Int?
@@ -49,6 +53,9 @@ struct ProgrammeView: View {
     /// on its own model actor.
     private var dashboardRevision: Int {
         var hasher = Hasher()
+        hasher.combine(programme.unitsRaw)
+        hasher.combine(programme.totalWeeks)
+        hasher.combine(programme.accumulationWeeks)
         hasher.combine(sessions.count)
         for session in sessions {
             hasher.combine(session.persistentModelID)
@@ -78,20 +85,17 @@ struct ProgrammeView: View {
     }
 
     private var standardBody: some View {
-        WerkScreen(title: "Programme") {
-            if dashboard == nil {
-                VStack(spacing: 12) {
-                    ProgressView().tint(Theme.accent)
-                    Text("Updating your programme…")
-                        .font(.subheadline).foregroundStyle(Theme.secondaryText)
-                }
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 54)
-                .werkFullWidth()
-            } else {
-                positionCard.werkFullWidth()
+        WerkScreen(title: "Block", chromeProgramme: programme) {
+            if let dashboard {
+                overview
 
-                CardSection(title: "Block map") {
+                if !dashboard.trends.isEmpty {
+                    LiftOverview(trends: dashboard.trends, units: programme.units, displayUnits: displayUnits)
+                }
+
+                volumeLedger(dashboard.volume)
+
+                BlockSection(title: "Block map") {
                     ProgrammeBlockTimeline(
                         totalWeeks: programme.totalWeeks,
                         accumulationWeeks: programme.accumulationWeeks, steadyRIR: programme.isEssentials ? 2 : nil,
@@ -101,31 +105,43 @@ struct ProgrammeView: View {
                         onSelect: { selectedWeek = $0 }
                     )
                     inspectedWeekDetail
+                    hairline
+                    HStack {
+                        Text("Programme week \(insight.currentWeek) of \(programme.totalWeeks)")
+                        Spacer()
+                        Text(insight.completionFraction, format: .percent.precision(.fractionLength(0)))
+                    }
+                    .font(.caption).foregroundStyle(Theme.secondaryText)
                 }
-                .werkFullWidth()
 
                 if let plan = weekPlan {
-                    thisWeekCard(plan)
+                    thisWeek(plan)
                 }
 
-                trainingIntentCard
+                trainingIntent
 
                 if insight.completedWorkoutsInBlock > 0 {
-                    blockProgressCard
-                }
-
-                if !adaptations.isEmpty {
-                    recentAdaptationsCard
+                    blockProgress
                 }
 
                 evolvingPlan
-                cadenceCard
+                cadence
                 planDetails
+            } else {
+                VStack(spacing: 12) {
+                    ProgressView().tint(Theme.accent)
+                    Text("Updating your programme…")
+                        .font(.subheadline).foregroundStyle(Theme.secondaryText)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 54)
+                .werkFullWidth()
             }
         } trailing: {
             Button { showEdit = true } label: {
                 Image(systemName: "slider.horizontal.3")
             }
+            .accessibilityLabel("Edit programme")
         }
         .sheet(isPresented: $showEdit) { EditProgrammeView(programme: programme) }
         .sheet(isPresented: $showSummary) { ProgrammeSummaryView(programme: programme) }
@@ -135,36 +151,49 @@ struct ProgrammeView: View {
 
     // MARK: - Current position
 
-    private var positionCard: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(alignment: .top, spacing: 12) {
-                Image(systemName: insight.isComplete ? "checkmark.seal.fill" : "calendar.badge.clock")
-                    .font(.title3.weight(.bold))
-                    .foregroundStyle(Theme.background)
-                    .frame(width: 40, height: 40)
-                    .background(Theme.accentFill, in: RoundedRectangle(cornerRadius: 11))
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(insight.isComplete ? "Programme complete" : "Week \(insight.currentWeek) of \(programme.totalWeeks)")
-                        .font(.display(27, .semibold)).foregroundStyle(Theme.text)
-                    Text(insight.isComplete ? "Every programmed session is resolved"
-                         : "Block \(insight.currentBlock) · \(phaseName(currentPosition))")
-                        .font(.subheadline).foregroundStyle(Theme.secondaryText)
+    private var hairline: some View {
+        Theme.hairline.frame(height: 1 / displayScale)
+    }
+
+    private var overview: some View {
+        let position = currentPosition
+        let firstWeek = position.week - position.weekInBlock + 1
+        let blockWeeks = programme.isEssentials ? programme.totalWeeks
+            : min(position.accumulationWeeksInBlock + 1, programme.totalWeeks - firstWeek + 1)
+        return VStack(alignment: .leading, spacing: 10) {
+            Text(insight.isComplete ? "Programme complete" : "Block \(insight.currentBlock): \(phaseTitle)")
+                .font(.title.bold()).tracking(-1.1)
+                .accessibilityAddTraits(.isHeader)
+            Theme.ink.frame(height: 2)
+            HStack(spacing: 16) {
+                Text("Week \(position.weekInBlock) of \(blockWeeks)")
+                    .font(.subheadline.bold()).fixedSize(horizontal: true, vertical: false)
+                GeometryReader { proxy in
+                    let fraction = CGFloat(position.weekInBlock) / CGFloat(max(1, blockWeeks))
+                    Theme.hairline.overlay(alignment: .leading) {
+                        Theme.vermilion.frame(width: proxy.size.width * min(1, fraction))
+                    }
                 }
-                Spacer(minLength: 0)
+                .frame(height: 2 / displayScale)
+                .accessibilityHidden(true)
             }
-
-            ProgressView(value: insight.completionFraction)
-                .tint(Theme.accent)
-
             HStack(alignment: .firstTextBaseline) {
                 Text("\(insight.resolvedSlots) of \(insight.totalSlots) sessions resolved")
                 Spacer()
-                Text(nextMilestone)
+                Text(nextMilestone).multilineTextAlignment(.trailing)
             }
             .font(.caption).foregroundStyle(Theme.secondaryText)
+            if !adaptations.isEmpty {
+                hairline
+                adjustments
+            }
         }
-        .padding(18)
-        .werkCard()
+        .foregroundStyle(Theme.ink).monospacedDigit()
+    }
+
+    private var phaseTitle: String {
+        if programme.isEssentials { return "Essentials" }
+        return currentPosition.isDeload ? "Deload" : "Accumulation"
     }
 
     private var nextMilestone: String {
@@ -207,10 +236,10 @@ struct ProgrammeView: View {
         dashboard?.weekPlan
     }
 
-    private func thisWeekCard(_ plan: WorkoutService.WeekPlan) -> some View {
-        CardSection(title: "This week") {
+    private func thisWeek(_ plan: WorkoutService.WeekPlan) -> some View {
+        BlockSection(title: "This week") {
             ForEach(Array(plan.days.enumerated()), id: \.element.id) { index, day in
-                if index > 0 { Rectangle().fill(Theme.cardStroke).frame(height: 1) }
+                if index > 0 { hairline }
                 HStack(spacing: 12) {
                     Image(systemName: weekStatusIcon(day, plan: plan))
                         .font(.body.weight(.semibold))
@@ -270,8 +299,8 @@ struct ProgrammeView: View {
 
     // MARK: - Training intent
 
-    private var trainingIntentCard: some View {
-        CardSection(title: "What the programme is doing now") {
+    private var trainingIntent: some View {
+        BlockSection(title: "What the programme is doing now") {
             HStack(alignment: .top, spacing: 12) {
                 Image(systemName: currentPosition.isDeload ? "leaf.fill" : "waveform.path.ecg")
                     .font(.headline).foregroundStyle(currentPosition.isDeload ? AnyShapeStyle(.orange) : AnyShapeStyle(Theme.accent))
@@ -283,9 +312,9 @@ struct ProgrammeView: View {
                 }
             }
             HStack(spacing: 8) {
-                intentPill("Volume", "\(Int((Periodization.volumeMultiplier(at: currentPosition) * 100).rounded()))%")
-                intentPill("Effort", Format.rir(Periodization.targetRIR(at: currentPosition)))
-                intentPill("Phase", currentPosition.isDeload ? "Recover" : "Build")
+                intentMetric("Volume", "\(Int((Periodization.volumeMultiplier(at: currentPosition) * 100).rounded()))%")
+                intentMetric("Effort", Format.rir(Periodization.targetRIR(at: currentPosition)))
+                intentMetric("Phase", currentPosition.isDeload ? "Recover" : "Build")
             }
         }
     }
@@ -303,7 +332,7 @@ struct ProgrammeView: View {
 
     private var intentBody: String {
         if insight.isComplete {
-            return "Your full cycle is now available in Progress. The plan remains here as a record of the targets you finished on."
+            return "Your full cycle is now available in Log. The plan remains here as a record of the targets you finished on."
         }
         if programme.isEssentials { return "Foundational lifts plus accessory variety. Keep two good reps in reserve; add reps or load when the sets earn it. Continue with the next workout if you miss a day." }
         if currentPosition.isDeload {
@@ -319,70 +348,73 @@ struct ProgrammeView: View {
         return "Volume and effort are rising together. Successful lifts add reps or load; missed targets repeat or back off automatically."
     }
 
-    private func intentPill(_ label: String, _ value: String) -> some View {
+    private func intentMetric(_ label: String, _ value: String) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(label).font(.caption2).foregroundStyle(Theme.secondaryText)
             Text(value).font(.caption.weight(.semibold)).foregroundStyle(Theme.text)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 10).padding(.vertical, 8)
-        .background(Theme.text.opacity(0.045), in: RoundedRectangle(cornerRadius: 10))
+        .padding(.vertical, 8)
+        .overlay(alignment: .top) { hairline }
     }
 
     // MARK: - Block progress and adaptations
 
-    private var blockProgressCard: some View {
-        CardSection(title: "Since block \(insight.currentBlock) began") {
-            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
-                programmeMetric("\(insight.liftsAdvancedInBlock)", "Lifts advanced", "arrow.up.right")
-                programmeMetric("\(insight.personalRecordSetsInBlock)", "PB sets", "bolt.fill")
-                programmeMetric("\(insight.completedWorkoutsInBlock)", "Workouts", "checkmark")
-                programmeMetric("\(insight.liftsHeldInBlock)", "Held steady", "equal")
-            }
+    private var blockProgress: some View {
+        BlockSection(title: "Since block \(insight.currentBlock) began") {
+            InfoRow(label: "Lifts advanced", value: "\(insight.liftsAdvancedInBlock)")
+            hairline
+            InfoRow(label: "PR sets", value: "\(insight.personalRecordSetsInBlock)")
+            hairline
+            InfoRow(label: "Workouts", value: "\(insight.completedWorkoutsInBlock)")
+            hairline
+            InfoRow(label: "Held steady", value: "\(insight.liftsHeldInBlock)")
         }
     }
 
-    private func programmeMetric(_ value: String, _ label: String, _ icon: String) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            HStack {
-                Text(value).font(.title2.monospacedDigit().weight(.semibold)).foregroundStyle(Theme.text)
-                Spacer()
-                Image(systemName: icon).font(.caption.weight(.bold)).foregroundStyle(Theme.accent)
-            }
-            Text(label).font(.caption).foregroundStyle(Theme.secondaryText)
-        }
-        .padding(12)
-        .background(Theme.text.opacity(0.04), in: RoundedRectangle(cornerRadius: 12))
-    }
-
-    private var recentAdaptationsCard: some View {
-        CardSection(title: "What changed for next time") {
-            ForEach(Array(adaptations.enumerated()), id: \.element.id) { index, adaptation in
-                if index > 0 { Rectangle().fill(Theme.cardStroke).frame(height: 1) }
-                HStack(alignment: .top, spacing: 11) {
+    private var adjustments: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            AtelierSectionHeader(title: "Automatic load adjustment")
+            ForEach(adaptations.prefix(showAllAdjustments ? adaptations.count : 1)) { adaptation in
+                if adaptation.id != adaptations.first?.id { hairline }
+                HStack(spacing: 11) {
                     Image(systemName: adaptationIcon(adaptation))
-                        .font(.caption.weight(.bold))
-                        .foregroundStyle(adaptationColor(adaptation))
-                        .frame(width: 27, height: 27)
-                        .background(adaptationColor(adaptation).opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+                        .font(.body.bold()).foregroundStyle(Theme.inkForeground)
+                        .frame(width: 34, height: 34)
+                        .background(Theme.ink, in: RoundedRectangle(cornerRadius: 3))
+                        .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 6) {
-                            Text(adaptation.exerciseName)
-                                .font(.subheadline.weight(.medium)).foregroundStyle(Theme.text)
-                            if adaptation.isPersonalRecord {
-                                Text("PB").font(.system(size: 9, weight: .bold)).foregroundStyle(.blue)
-                            }
+                            Text(adaptation.exerciseName).font(.subheadline.weight(.semibold))
+                            if adaptation.isPersonalRecord { RecordTag() }
                         }
                         Text(adaptationText(adaptation))
-                            .font(.caption).foregroundStyle(Theme.secondaryText)
+                            .font(.footnote).foregroundStyle(Theme.secondaryText)
                     }
                     Spacer(minLength: 0)
                     Text(adaptation.date, format: .dateTime.day().month(.abbreviated))
-                        .font(.caption2).foregroundStyle(Theme.secondaryText)
+                        .font(.caption).foregroundStyle(Theme.secondaryText)
                 }
-                .padding(.vertical, 2)
+            }
+            if adaptations.count > 1 {
+                expandButton("All adjustments (\(adaptations.count))", expanded: $showAllAdjustments)
             }
         }
+    }
+
+    private func expandButton(_ title: LocalizedStringKey, expanded: Binding<Bool>) -> some View {
+        Button {
+            expanded.wrappedValue.toggle()
+        } label: {
+            HStack {
+                Text(expanded.wrappedValue ? "Show less" : title)
+                Spacer()
+                Image(systemName: expanded.wrappedValue ? "chevron.up" : "chevron.down")
+            }
+            .font(.footnote.weight(.semibold)).frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 
     private func adaptationText(_ adaptation: ProgrammeAdaptation) -> String {
@@ -419,20 +451,66 @@ struct ProgrammeView: View {
         }
     }
 
-    private func adaptationColor(_ adaptation: ProgrammeAdaptation) -> Color {
-        switch adaptation.kind {
-        case .deload, .backoff: return .orange
-        case .hold: return Theme.secondaryText
-        default: return Theme.accent
+    // MARK: - Rolling volume and recovery
+
+    private func volumeLedger(_ volume: WeeklyMuscleVolume) -> some View {
+        let muscles = Muscle.allCases
+            .filter { volume.direct[$0] != nil || volume.credits[$0] != nil }
+            .sorted { volume.direct[$0, default: 0] > volume.direct[$1, default: 0] }
+        let experience = profiles.first?.experience ?? .intermediate
+        return BlockSection(title: "Volume & recovery", detail: "Last 7 days") {
+            if muscles.isEmpty {
+                Text("Complete a working set to see your weekly volume and recovery.")
+                    .font(.subheadline).foregroundStyle(Theme.secondaryText)
+            } else {
+                VStack(spacing: 0) {
+                    ForEach(muscles.prefix(showAllMuscles ? muscles.count : 4)) { muscle in
+                        hairline
+                        volumeRow(muscle, volume: volume, experience: experience)
+                    }
+                }
+                if muscles.count > 4 {
+                    expandButton("All muscles (\(muscles.count))", expanded: $showAllMuscles)
+                }
+                Text("Sets count direct work. Fatigue bars include supporting work and fall as you recover.")
+                    .font(.caption).foregroundStyle(Theme.secondaryText)
+            }
         }
+    }
+
+    private func volumeRow(_ muscle: Muscle, volume: WeeklyMuscleVolume, experience: Experience) -> some View {
+        let count = volume.direct[muscle, default: 0]
+        let credit = volume.credits[muscle, default: 0]
+        let bands = MuscleFatigue.bands(for: muscle, experience: experience)
+        let status: LocalizedStringKey
+        if credit >= bands.mrv { status = "Fatigued" }
+        else if credit >= bands.mav { status = "High" }
+        else if credit > 0 && credit >= bands.mev { status = "On target" }
+        else { status = "Low" }
+        return HStack(spacing: 8) {
+            Text(muscle.display).fontWeight(.medium)
+                .frame(width: 87, alignment: .leading)
+            GeometryReader { proxy in
+                Theme.hairline.overlay(alignment: .leading) {
+                    Rectangle().fill(credit >= bands.mav ? Theme.secondaryText : Theme.ink)
+                        .frame(width: proxy.size.width * min(1, credit / bands.mrv))
+                }
+            }
+            .frame(height: 5).accessibilityHidden(true)
+            Text(count == 1 ? "1 set" : "\(count) sets")
+                .frame(minWidth: 47, alignment: .trailing)
+            Text(status).font(.caption.weight(.medium))
+                .foregroundStyle(credit >= bands.mrv ? Theme.vermilion : Theme.secondaryText)
+                .frame(minWidth: 60, alignment: .trailing)
+        }
+        .font(.footnote).frame(minHeight: 34)
+        .accessibilityElement(children: .combine)
     }
 
     // MARK: - Evolving plan
 
     private var evolvingPlan: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Your evolving plan").textCase(.uppercase).font(.caption).tracking(1.5)
-                .foregroundStyle(Theme.secondaryText)
+        BlockSection(title: "Your evolving plan") {
             ForEach(programme.sortedDays) { day in
                 let isOpen = expandedDays.contains(day.dayIndex)
                 VStack(alignment: .leading, spacing: 0) {
@@ -457,23 +535,22 @@ struct ProgrammeView: View {
                                     .background(Theme.accent.opacity(0.14), in: Capsule())
                             }
                         }
-                        .padding(16).contentShape(Rectangle())
+                        .padding(.vertical, 10).contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
 
                     if isOpen {
-                        Rectangle().fill(Theme.cardStroke).frame(height: 1)
-                            .padding(.horizontal, 16)
+                        hairline
                         VStack(alignment: .leading, spacing: 0) {
                             ForEach(Array(day.sortedPrescriptions.filter { !$0.oneOff }.enumerated()), id: \.element.id) { index, prescription in
-                                if index > 0 { Rectangle().fill(Theme.cardStroke).frame(height: 1).padding(.vertical, 10) }
+                                if index > 0 { hairline.padding(.vertical, 10) }
                                 prescriptionRow(prescription)
                             }
                         }
-                        .padding(16)
+                        .padding(.vertical, 12)
                     }
+                    hairline
                 }
-                .werkCard()
             }
         }
     }
@@ -548,13 +625,16 @@ struct ProgrammeView: View {
 
     // MARK: - Cadence and details
 
-    private var cadenceCard: some View {
-        CardSection(title: "Cadence") {
+    private var cadence: some View {
+        BlockSection(title: "Cadence") {
             InfoRow(label: "Last four weeks", value: String(format: "%.1f workouts/week", insight.cadencePerWeek))
+            hairline
             InfoRow(label: "Planned", value: "\(programme.sortedDays.count) workouts/week")
             if insight.isComplete {
+                hairline
                 InfoRow(label: "Status", value: "Complete")
             } else if let finish = insight.projectedFinish {
+                hairline
                 InfoRow(label: "Estimated finish", value: finish.formatted(date: .abbreviated, time: .omitted))
             }
             Text("The finish estimate follows your recent training cadence; Werk still advances by workout order, not calendar deadlines.")
@@ -566,7 +646,7 @@ struct ProgrammeView: View {
         VStack(alignment: .leading, spacing: 10) {
             DisclosureGroup(isExpanded: $detailsExpanded) {
                 VStack(alignment: .leading, spacing: 12) {
-                    Rectangle().fill(Theme.cardStroke).frame(height: 1)
+                    hairline
                     InfoRow(label: "Goal", value: programme.isEssentials ? "Essentials" : programme.goal.display)
                     InfoRow(label: "Split", value: programme.splitType.display)
                     InfoRow(label: "Length", value: "\(programme.totalWeeks) weeks")
@@ -578,15 +658,13 @@ struct ProgrammeView: View {
                 Text("Plan details").font(.headline).foregroundStyle(Theme.text)
             }
             .tint(Theme.secondaryText)
-            .padding(16)
-            .werkCard()
+            .padding(.vertical, 10)
+            hairline
 
             Button { showSummary = true } label: {
                 HStack(spacing: 12) {
                     Image(systemName: "sparkles")
-                        .font(.subheadline.weight(.bold)).foregroundStyle(Theme.background)
-                        .frame(width: 30, height: 30)
-                        .background(Theme.accentFill, in: RoundedRectangle(cornerRadius: 8))
+                        .font(.subheadline.weight(.bold)).foregroundStyle(Theme.ink)
                     VStack(alignment: .leading, spacing: 2) {
                         Text("How this was designed").font(.subheadline.weight(.medium)).foregroundStyle(Theme.text)
                         Text("The logic behind your exercise selection and structure")
@@ -595,10 +673,12 @@ struct ProgrammeView: View {
                     Spacer()
                     Image(systemName: "chevron.right").font(.caption).foregroundStyle(Theme.secondaryText)
                 }
-                .padding(16).frame(maxWidth: .infinity).werkCard()
+                .padding(.vertical, 10).frame(maxWidth: .infinity).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
         }
+        .monospacedDigit()
+        .overlay(alignment: .top) { Theme.ink.frame(height: 2) }
     }
 
     private func expandRecommendedDayIfNeeded() {
@@ -614,18 +694,33 @@ struct ProgrammeView: View {
         expandRecommendedDayIfNeeded()
     }
 
-    private func phaseName(_ position: BlockPosition) -> String {
-        position.isDeload
-            ? "Deload"
-            : "Build week \(position.accumulationWeek ?? 1) of \(position.accumulationWeeksInBlock)"
-    }
-
     private func weekIntent(_ position: BlockPosition) -> String {
         if position.isDeload {
             return "Recovery week · roughly half the working sets · about 10% less load · target RIR 4.5"
         }
         let volume = Int((Periodization.volumeMultiplier(at: position) * 100).rounded())
         return "Build week \(position.accumulationWeek ?? 1) of \(position.accumulationWeeksInBlock) · \(volume)% planned volume · target \(Format.rir(Periodization.targetRIR(at: position)))"
+    }
+}
+
+private struct BlockSection<Content: View>: View {
+    let title: LocalizedStringKey
+    var detail: LocalizedStringKey? = nil
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Theme.ink.frame(height: 2)
+            HStack {
+                AtelierSectionHeader(title: title)
+                if let detail {
+                    Spacer()
+                    Text(detail).font(.caption.monospaced()).foregroundStyle(Theme.secondaryText)
+                }
+            }
+            content
+        }
+        .monospacedDigit()
     }
 }
 
@@ -647,18 +742,18 @@ private struct ProgrammeBlockTimeline: View {
                     let position = Periodization.position(week: week, accumulationWeeks: accumulationWeeks, steadyRIR: steadyRIR)
                     Button { onSelect(week) } label: {
                         VStack(spacing: 5) {
-                            RoundedRectangle(cornerRadius: 4)
+                            RoundedRectangle(cornerRadius: 2)
                                 .fill(fillStyle(week, position: position))
                                 .frame(width: 20, height: barHeight(position))
                                 .overlay {
                                     if week == currentWeek {
-                                        RoundedRectangle(cornerRadius: 4)
+                                        RoundedRectangle(cornerRadius: 2)
                                             .strokeBorder(Theme.text.opacity(0.9), lineWidth: 1.5)
                                     }
                                 }
                                 .padding(3)
                                 .background(
-                                    RoundedRectangle(cornerRadius: 7)
+                                    RoundedRectangle(cornerRadius: 4)
                                         .strokeBorder(week == selectedWeek ? Theme.accent : .clear, lineWidth: 1)
                                 )
                             Text("\(week)")
@@ -667,6 +762,7 @@ private struct ProgrammeBlockTimeline: View {
                         }
                     }
                     .buttonStyle(.plain)
+                    .accessibilityAddTraits(week == selectedWeek ? .isSelected : [])
                     .accessibilityLabel("Week \(week), \(position.isDeload ? "deload" : "build")")
                 }
             }
@@ -680,10 +776,10 @@ private struct ProgrammeBlockTimeline: View {
     }
 
     private func fillStyle(_ week: Int, position: BlockPosition) -> AnyShapeStyle {
-        if position.isDeload {
-            return AnyShapeStyle(Color.orange.opacity(week <= currentWeek || resolvedWeeks.contains(week) ? 0.95 : 0.3))
+        if week == currentWeek { return AnyShapeStyle(Theme.vermilion) }
+        if week < currentWeek || resolvedWeeks.contains(week) {
+            return AnyShapeStyle(position.isDeload ? Theme.secondaryText : Theme.ink)
         }
-        if week <= currentWeek || resolvedWeeks.contains(week) { return AnyShapeStyle(Theme.accent) }
-        return AnyShapeStyle(Theme.text.opacity(0.12))
+        return AnyShapeStyle(Theme.hairline)
     }
 }

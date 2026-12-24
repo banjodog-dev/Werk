@@ -51,6 +51,112 @@ struct ProgrammeAdaptation: Identifiable, Sendable {
     let isPersonalRecord: Bool
 }
 
+/// One point per session and movement. PRs are stamped on demonstrated sets, so the
+/// session may contain a record even when its highest estimated 1RM came from another set.
+struct LiftTrend: Identifiable, Sendable {
+    struct Point: Sendable {
+        let date: Date
+        let e1rm: Double
+        let hasRecord: Bool
+    }
+
+    let exercise: String
+    let points: [Point]
+    var id: String { exercise }
+
+    static func series(in sessions: [WorkoutSession]) -> [LiftTrend] {
+        var grouped: [String: [Point]] = [:]
+        for session in sessions where session.isComplete {
+            var best: [String: Double] = [:]
+            var records = Set<String>()
+            for log in session.setLogs ?? [] where log.completed && !log.isWarmup {
+                let value = log.e1RM
+                if value > best[log.exerciseName, default: 0] { best[log.exerciseName] = value }
+                if log.isPR { records.insert(log.exerciseName) }
+            }
+            for (name, value) in best where value > 0 {
+                grouped[name, default: []].append(Point(date: session.date, e1rm: value,
+                                                       hasRecord: records.contains(name)))
+            }
+        }
+        return grouped.map { name, points in
+            LiftTrend(exercise: name, points: points.sorted { $0.date < $1.date })
+        }.sorted { lhs, rhs in
+            lhs.points.count == rhs.points.count ? lhs.exercise < rhs.exercise : lhs.points.count > rhs.points.count
+        }
+    }
+}
+
+/// Shared by the Block ledger and the Log heat map. Keep the direct set count separate
+/// from recovery-adjusted credits, which include secondary muscles and decay over time.
+struct WeeklyMuscleVolume: Sendable {
+    let direct: [Muscle: Int]
+    let credits: [Muscle: Double]
+
+    init(sessions: [WorkoutSession], programme: Programme, now: Date) {
+        var counts: [Muscle: Int] = [:]
+        let windowStart = Calendar.current.date(byAdding: .day, value: -7, to: now) ?? now
+
+        // Last-resort attribution for rows logged before `SetLog` snapshotted its own muscles and
+        // whose exercise isn't in the catalog either. Note this CANNOT see a one-off custom
+        // movement from a completed session — completing a session deletes its one-off
+        // prescriptions — which is exactly why the snapshot on the log is the primary source now.
+        var prescribed: [String: (primary: Muscle, secondary: [Muscle])] = [:]
+        for day in programme.sortedDays {
+            for p in day.sortedPrescriptions where prescribed[p.exerciseID] == nil {
+                prescribed[p.exerciseID] = (p.primaryMuscle, p.secondaryMuscles)
+            }
+        }
+
+        var sets: [Muscle: Double] = [:]
+        for session in sessions where session.isComplete && session.date >= windowStart {
+            let ageHours = max(0, now.timeIntervalSince(session.startedAt ?? session.date) / 3600)
+            for log in session.setLogs ?? [] where log.completed && !log.isWarmup {
+                guard let m = Self.muscles(for: log, prescribed: prescribed) else { continue }
+                counts[m.primary, default: 0] += 1
+                // Effective-set credit for THIS set: load, effort and hold time all feed in, so a
+                // 60 s weighted plank and a sandbagged set of curls no longer both count as "1".
+                let credit = MuscleFatigue.setCredit(metric: log.metric, loadMode: log.loadMode,
+                                                     reps: log.actualReps, rir: log.rir,
+                                                     effectiveLoad: log.effectiveLoad,
+                                                     bodyweightBaseLoad: log.bodyweightBaseLoad)
+                guard credit > 0 else { continue }
+                sets[m.primary, default: 0] += credit * MuscleFatigue.decay(ageHours: ageHours, group: m.primary.group)
+                // Defensive: a list that repeats the primary (or itself) would credit that muscle
+                // twice for one set. Catalog data doesn't, but AI-classified and restored data can.
+                var credited: Set<Muscle> = [m.primary]
+                for s in m.secondary where credited.insert(s).inserted {
+                    sets[s, default: 0] += credit * MuscleFatigue.secondaryShare
+                        * MuscleFatigue.decay(ageHours: ageHours, group: s.group)
+                }
+            }
+        }
+
+        direct = counts
+        credits = sets
+    }
+
+    /// Which muscles a logged set worked.
+    ///
+    /// Order matters. The set's OWN snapshot wins: it records what was actually performed, survives
+    /// the one-off prescription being deleted and the programme template being edited, and is right
+    /// even for a this-session swap (where the prescription still names the old movement). The
+    /// catalog is next, for rows logged before the snapshot existed. The programme's prescriptions
+    /// are the last resort. A set that resolves nowhere is skipped — unchanged from before, but it
+    /// is now a genuinely rare case rather than the norm for anything typed in by hand.
+    private static func muscles(for log: SetLog,
+                                prescribed: [String: (primary: Muscle, secondary: [Muscle])])
+    -> (primary: Muscle, secondary: [Muscle])? {
+        if let primary = log.primaryMuscle {
+            return (primary, log.secondaryMuscles)
+        }
+        if let def = ExerciseCatalog.shared.exercise(id: log.exerciseID) {
+            return (def.primaryMuscle, def.secondaryMuscles)
+        }
+        return prescribed[log.exerciseID]
+    }
+}
+
 /// Everything the Programme tab needs from workout history, built once on a background
 /// SwiftData actor. Keeping this as a Sendable value prevents relationship faults from leaking into
 /// SwiftUI's body evaluation, where they used to be repeated for every card on the screen.
@@ -60,6 +166,8 @@ struct ProgrammeDashboardSnapshot: Sendable {
     let resolvedWeeks: Set<Int>
     let weekPlan: WorkoutService.WeekPlan?
     let skippedDayIndices: Set<Int>
+    let trends: [LiftTrend]
+    let volume: WeeklyMuscleVolume
 }
 
 @MainActor
@@ -319,7 +427,9 @@ enum ProgrammeInsights {
             adaptations: adaptations,
             resolvedWeeks: resolvedWeeks,
             weekPlan: weekPlan,
-            skippedDayIndices: skippedDayIndices
+            skippedDayIndices: skippedDayIndices,
+            trends: LiftTrend.series(in: sessions),
+            volume: WeeklyMuscleVolume(sessions: sessions, programme: programme, now: now)
         )
     }
 }
