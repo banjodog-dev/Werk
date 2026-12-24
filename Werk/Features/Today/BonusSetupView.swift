@@ -12,7 +12,7 @@ struct BonusSetupView: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
+                VStack(alignment: .leading, spacing: 24) {
                     Text("What do you want to work?")
                         .font(.title2.bold()).tracking(-0.8)
                         .accessibilityAddTraits(.isHeader)
@@ -24,15 +24,12 @@ struct BonusSetupView: View {
                     if !underTrained.isEmpty {
                         HStack(alignment: .firstTextBaseline, spacing: 8) {
                             dot
-                            Text("Low in your programme — never a main focus on your training days.")
+                            Text("No exercises in your programme focus on these muscles.")
                                 .font(.footnote).foregroundStyle(Theme.secondaryText)
                         }
                     }
-                    VStack(alignment: .leading, spacing: 9) {
-                        HStack(alignment: .firstTextBaseline, spacing: 5) {
-                            Text("Anything else?").font(.headline)
-                            Text("(optional)").font(.subheadline).foregroundStyle(Theme.secondaryText)
-                        }
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("Anything else?").font(.headline)
                         TextField("e.g. calf raises and some glute work", text: $request.prompt, axis: .vertical)
                             .accessibilityLabel("Anything else? (optional)")
                             .textFieldStyle(.plain).lineLimit(1...4)
@@ -40,13 +37,12 @@ struct BonusSetupView: View {
                             .frame(minHeight: 50)
                             .overlay(RoundedRectangle(cornerRadius: 10)
                                 .strokeBorder(Theme.hairline, lineWidth: 1 / displayScale))
-                        Text(request.isEmpty
-                             ? "Nothing picked? You'll get the usual shorter full-body session."
-                             : "A short session for what you picked. Your programme stays the same.")
+                        Text("Leave the choices blank for a short full-body workout.")
                             .font(.footnote).foregroundStyle(Theme.secondaryText)
                     }
                 }
-                .padding(.top, 12).padding(.horizontal, 20)
+                .lineSpacing(6)
+                .padding(20)
                 .werkReadableWidth()
             }
             .scrollDismissesKeyboard(.interactively)
@@ -104,12 +100,12 @@ struct BonusSetupView: View {
             if selected { request.muscles.remove(muscle) }
             else { request.muscles.insert(muscle) }
         } label: {
-            HStack(spacing: 5) {
+            HStack(spacing: 8) {
                 if flagged { dot }
                 Text(muscle.display).font(.subheadline.weight(.semibold))
             }
-            .padding(.horizontal, 13).padding(.vertical, 9)
-            .frame(minHeight: 38)
+            .padding(.horizontal, 15).padding(.vertical, 11)
+            .frame(minHeight: 44)
             .foregroundStyle(selected ? Theme.inkForeground : Theme.text)
             .background(selected ? Theme.ink : Theme.background, in: Capsule())
             .overlay(Capsule().strokeBorder(selected ? .clear : Theme.hairline, lineWidth: 1 / displayScale))
@@ -130,10 +126,10 @@ private struct MuscleChipLayout: Layout {
             let size = chip.sizeThatFits(ProposedViewSize(width: width, height: nil))
             if x > 0 && x + size.width > limit {
                 x = 0
-                y = bottom + 8
+                y = bottom + 12
             }
             let frame = CGRect(x: x, y: y, width: size.width, height: size.height)
-            x = frame.maxX + 7
+            x = frame.maxX + 10
             bottom = max(bottom, frame.maxY)
             return frame
         }

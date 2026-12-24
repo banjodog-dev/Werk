@@ -46,7 +46,7 @@ struct ExerciseSwapView: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: 24) {
                     Text(currentName).font(.title2.bold()).tracking(-0.8)
                         .accessibilityAddTraits(.isHeader)
                     VStack(alignment: .leading, spacing: 8) {
@@ -56,14 +56,15 @@ struct ExerciseSwapView: View {
                         }
                         .pickerStyle(.segmented).controlSize(.large)
                         Text(scope == .thisSession
-                             ? "Swaps just today's workout. Your programme keeps the original exercise."
-                             : "Replaces it from today and in your programme — progression continues on the new lift.")
+                             ? "Your programme keeps the original exercise."
+                             : "Progression continues on the new lift from today.")
                             .font(.footnote).foregroundStyle(Theme.secondaryText)
                     }
                     if hasLoggedSets { splitNotice }
                     alternatives
                 }
-                .padding(.top, 12).padding(.horizontal, 20)
+                .lineSpacing(6)
+                .padding(20)
                 .werkReadableWidth()
             }
             .scrollDismissesKeyboard(.interactively)
@@ -110,10 +111,10 @@ struct ExerciseSwapView: View {
                     }
                 }
                 .frame(width: 29, height: 29).accessibilityHidden(true)
-                Text("Sets you've already logged stay on \(currentName). Only the remaining sets switch.")
+                Text("Only the remaining sets change. Your logged sets stay on \(currentName).")
                     .font(.subheadline)
             }
-            .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 12)
+            .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 16)
             Theme.hairline.frame(height: 1 / displayScale)
         }
     }
@@ -121,13 +122,13 @@ struct ExerciseSwapView: View {
     private var alternatives: some View {
         let choices = candidates
         return VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                AtelierSectionHeader(title: "Alternatives for \(prescription.primaryMuscle.display)")
+            HStack(alignment: .firstTextBaseline) {
+                AtelierSectionHeader(title: "\(prescription.primaryMuscle.display)")
                 Spacer()
-                AtelierSectionHeader(title: "Starting load").multilineTextAlignment(.trailing)
+                Text("Starting load").font(.footnote).foregroundStyle(Theme.secondaryText)
             }
-            .padding(.bottom, 9)
-            Theme.ink.frame(height: 1)
+            .padding(.bottom, 16)
+            Theme.hairline.frame(height: 1 / displayScale)
             if choices.isEmpty {
                 Text("No other \(prescription.primaryMuscle.display.lowercased()) movements for your equipment.")
                     .font(.subheadline).foregroundStyle(Theme.secondaryText).padding(.vertical, 12)
@@ -137,8 +138,8 @@ struct ExerciseSwapView: View {
                 Theme.hairline.frame(height: 1 / displayScale)
             }
             if !choices.isEmpty {
-                Text("Starting loads are estimates. Your training history may adjust them.")
-                    .font(.caption).foregroundStyle(Theme.secondaryText).padding(.vertical, 8)
+                Text("Your training history may adjust these estimates.")
+                    .font(.footnote).foregroundStyle(Theme.secondaryText).padding(.vertical, 16)
             }
         }
     }
@@ -149,13 +150,12 @@ struct ExerciseSwapView: View {
             dismiss()
         } label: {
             HStack(spacing: 8) {
-                VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: 8) {
                     HStack(spacing: 9) {
                         Text(def.name).font(.body.weight(.semibold)).tracking(-0.3)
                         if recommended {
-                            Text("Recommended").textCase(.uppercase)
-                                .font(.caption2.monospaced().weight(.semibold)).underline()
-                                .fixedSize(horizontal: true, vertical: false)
+                            Circle().fill(Theme.vermilion).frame(width: 7, height: 7)
+                                .accessibilityLabel("Recommended")
                         }
                     }
                     HStack(alignment: .firstTextBaseline) {
@@ -169,7 +169,7 @@ struct ExerciseSwapView: View {
                 Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(Theme.secondaryText)
             }
             .multilineTextAlignment(.leading)
-            .padding(.vertical, 10).frame(minHeight: 56)
+            .padding(.vertical, 16)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -185,28 +185,24 @@ struct ExerciseSwapView: View {
     }
 
     private var customExercise: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            HStack(spacing: 8) {
-                Image(systemName: "plus").accessibilityHidden(true)
-                TextField("Type your own, e.g. Spoto press", text: $customName)
-                    .textFieldStyle(.plain).submitLabel(.go).onSubmit { useCustom() }
-                    .disabled(isClassifying)
-                if isClassifying {
-                    ProgressView()
-                } else if !customName.isEmpty {
-                    Button("Use this exercise", systemImage: "arrow.right.circle.fill") { useCustom() }
-                        .labelStyle(.iconOnly).font(.title2)
-                        .frame(minWidth: 44, minHeight: 44)
-                        .disabled(customName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
+        HStack(spacing: 8) {
+            Image(systemName: "plus").accessibilityHidden(true)
+            TextField("Type your own, e.g. Spoto press", text: $customName)
+                .textFieldStyle(.plain).submitLabel(.go).onSubmit { useCustom() }
+                .disabled(isClassifying)
+            if isClassifying {
+                ProgressView()
+            } else if !customName.isEmpty {
+                Button("Use this exercise", systemImage: "arrow.right.circle.fill") { useCustom() }
+                    .labelStyle(.iconOnly).font(.title2)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .disabled(customName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
-            .padding(.leading, 12).padding(.trailing, 6).frame(minHeight: 50)
-            .overlay(RoundedRectangle(cornerRadius: 10)
-                .strokeBorder(Theme.hairline, lineWidth: 1 / displayScale))
-            Text("We'll classify it and fit a rep/load scheme to your programme.")
-                .font(.caption).foregroundStyle(Theme.secondaryText)
         }
-        .padding(.horizontal, 20).padding(.vertical, 10)
+        .padding(.leading, 12).padding(.trailing, 6).frame(minHeight: 50)
+        .overlay(RoundedRectangle(cornerRadius: 10)
+            .strokeBorder(Theme.hairline, lineWidth: 1 / displayScale))
+        .padding(.horizontal, 20).padding(.vertical, 16)
         .werkReadableWidth()
         .background(Theme.background)
     }

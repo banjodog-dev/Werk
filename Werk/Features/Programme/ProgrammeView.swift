@@ -95,7 +95,7 @@ struct ProgrammeView: View {
 
                 volumeLedger(dashboard.volume)
 
-                BlockSection(title: "Block map") {
+                BlockSection(title: "Block map", detail: "\(programme.totalWeeks) weeks") {
                     ProgrammeBlockTimeline(
                         totalWeeks: programme.totalWeeks,
                         accumulationWeeks: programme.accumulationWeeks, steadyRIR: programme.isEssentials ? 2 : nil,
@@ -105,13 +105,6 @@ struct ProgrammeView: View {
                         onSelect: { selectedWeek = $0 }
                     )
                     inspectedWeekDetail
-                    hairline
-                    HStack {
-                        Text("Programme week \(insight.currentWeek) of \(programme.totalWeeks)")
-                        Spacer()
-                        Text(insight.completionFraction, format: .percent.precision(.fractionLength(0)))
-                    }
-                    .font(.caption).foregroundStyle(Theme.secondaryText)
                 }
 
                 if let plan = weekPlan {
@@ -160,11 +153,10 @@ struct ProgrammeView: View {
         let firstWeek = position.week - position.weekInBlock + 1
         let blockWeeks = programme.isEssentials ? programme.totalWeeks
             : min(position.accumulationWeeksInBlock + 1, programme.totalWeeks - firstWeek + 1)
-        return VStack(alignment: .leading, spacing: 10) {
-            Text(insight.isComplete ? "Programme complete" : "Block \(insight.currentBlock): \(phaseTitle)")
+        return VStack(alignment: .leading, spacing: 18) {
+            Text(insight.isComplete ? "Programme complete" : "Block \(insight.currentBlock) · \(phaseTitle)")
                 .font(.title.bold()).tracking(-1.1)
                 .accessibilityAddTraits(.isHeader)
-            Theme.ink.frame(height: 2)
             HStack(spacing: 16) {
                 Text("Week \(position.weekInBlock) of \(blockWeeks)")
                     .font(.subheadline.bold()).fixedSize(horizontal: true, vertical: false)
@@ -179,30 +171,24 @@ struct ProgrammeView: View {
             }
             HStack(alignment: .firstTextBaseline) {
                 Text("\(insight.resolvedSlots) of \(insight.totalSlots) sessions resolved")
-                Spacer()
-                Text(nextMilestone).multilineTextAlignment(.trailing)
+                if let count = insight.sessionsUntilDeload, count > 0, !insight.isComplete {
+                    Spacer()
+                    Text("Deload in \(count) workout\(count == 1 ? "" : "s")")
+                        .multilineTextAlignment(.trailing)
+                }
             }
-            .font(.caption).foregroundStyle(Theme.secondaryText)
+            .font(.footnote).foregroundStyle(Theme.secondaryText)
             if !adaptations.isEmpty {
                 hairline
                 adjustments
             }
         }
-        .foregroundStyle(Theme.ink).monospacedDigit()
+        .foregroundStyle(Theme.ink).monospacedDigit().lineSpacing(6)
     }
 
     private var phaseTitle: String {
         if programme.isEssentials { return "Essentials" }
         return currentPosition.isDeload ? "Deload" : "Accumulation"
-    }
-
-    private var nextMilestone: String {
-        guard !insight.isComplete else { return "100%" }
-        if insight.sessionsUntilDeload == 0 { return "Deload in progress" }
-        if let count = insight.sessionsUntilDeload {
-            return "Deload in \(count) workout\(count == 1 ? "" : "s")"
-        }
-        return "\(insight.sessionsRemaining) remaining"
     }
 
     // MARK: - Block map
@@ -212,22 +198,15 @@ struct ProgrammeView: View {
     }
 
     private var inspectedWeekDetail: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            HStack {
+        VStack(alignment: .leading, spacing: 8) {
+            if inspectedWeek != insight.currentWeek {
                 Text("Week \(inspectedWeek) · Block \(inspectedPosition.blockNumber)")
                     .font(.subheadline.weight(.semibold)).foregroundStyle(Theme.text)
-                Spacer()
-                if inspectedWeek == insight.currentWeek && !insight.isComplete {
-                    Text("CURRENT").font(.caption2.bold()).foregroundStyle(Theme.accent)
-                        .padding(.horizontal, 7).padding(.vertical, 3)
-                        .background(Theme.accent.opacity(0.14), in: Capsule())
-                }
             }
             Text(weekIntent(inspectedPosition))
-                .font(.caption).foregroundStyle(Theme.secondaryText)
+                .font(.footnote).foregroundStyle(Theme.secondaryText)
                 .fixedSize(horizontal: false, vertical: true)
         }
-        .padding(.top, 2)
     }
 
     // MARK: - This week
@@ -245,19 +224,13 @@ struct ProgrammeView: View {
                         .font(.body.weight(.semibold))
                         .foregroundStyle(weekStatusColor(day, plan: plan))
                         .frame(width: 24)
-                    VStack(alignment: .leading, spacing: 2) {
+                    VStack(alignment: .leading, spacing: 8) {
                         Text(day.name).font(.subheadline.weight(.medium)).foregroundStyle(Theme.text)
                         Text(weekStatusText(day, plan: plan))
                             .font(.caption).foregroundStyle(Theme.secondaryText)
                     }
                     Spacer()
-                    if day.dayIndex == plan.recommendedDayIndex && !day.resolvedThisWeek {
-                        Text("NEXT").font(.caption2.bold()).foregroundStyle(Theme.accent)
-                            .padding(.horizontal, 7).padding(.vertical, 3)
-                            .background(Theme.accent.opacity(0.14), in: Capsule())
-                    }
                 }
-                .padding(.vertical, 2)
             }
         }
     }
@@ -300,30 +273,23 @@ struct ProgrammeView: View {
     // MARK: - Training intent
 
     private var trainingIntent: some View {
-        BlockSection(title: "What the programme is doing now") {
-            HStack(alignment: .top, spacing: 12) {
-                Image(systemName: currentPosition.isDeload ? "leaf.fill" : "waveform.path.ecg")
-                    .font(.headline).foregroundStyle(currentPosition.isDeload ? AnyShapeStyle(.orange) : AnyShapeStyle(Theme.accent))
-                    .frame(width: 30)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(intentTitle).font(.headline).foregroundStyle(Theme.text)
-                    Text(intentBody).font(.subheadline).foregroundStyle(Theme.secondaryText)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            HStack(spacing: 8) {
-                intentMetric("Volume", "\(Int((Periodization.volumeMultiplier(at: currentPosition) * 100).rounded()))%")
-                intentMetric("Effort", Format.rir(Periodization.targetRIR(at: currentPosition)))
-                intentMetric("Phase", currentPosition.isDeload ? "Recover" : "Build")
+        HStack(alignment: .top, spacing: 12) {
+            Image(systemName: currentPosition.isDeload ? "leaf.fill" : "waveform.path.ecg")
+                .font(.headline).foregroundStyle(currentPosition.isDeload ? AnyShapeStyle(.orange) : AnyShapeStyle(Theme.accent))
+                .frame(width: 30)
+            VStack(alignment: .leading, spacing: 8) {
+                Text(intentTitle).font(.headline).foregroundStyle(Theme.text)
+                Text(intentBody).font(.subheadline).foregroundStyle(Theme.secondaryText).lineSpacing(6)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }
 
     private var intentTitle: String {
-        if insight.isComplete { return "The training cycle is complete" }
+        if insight.isComplete { return "Review your training" }
         if programme.isEssentials { return "Steady work, room to progress" }
         if currentPosition.isDeload { return "Recovery is the priority" }
-        if currentPosition.accumulationWeek == 1 { return "A new build is taking shape" }
+        if currentPosition.accumulationWeek == 1 { return "Start of the block" }
         if currentPosition.accumulationWeek == currentPosition.accumulationWeeksInBlock {
             return "This is the block's hardest week"
         }
@@ -334,28 +300,18 @@ struct ProgrammeView: View {
         if insight.isComplete {
             return "Your full cycle is now available in Log. The plan remains here as a record of the targets you finished on."
         }
-        if programme.isEssentials { return "Foundational lifts plus accessory variety. Keep two good reps in reserve; add reps or load when the sets earn it. Continue with the next workout if you miss a day." }
+        if programme.isEssentials { return "Keep two good reps in reserve. If you miss a day, continue with the next workout." }
         if currentPosition.isDeload {
-            return "Working sets fall to roughly half, load backs off by about 10%, and the target rises to RIR 4.5 so fatigue can dissipate."
+            return "Work with about half your usual sets and 10% less load to let fatigue settle."
         }
         let week = currentPosition.accumulationWeek ?? 1
         if week == 1 {
-            return "Loads restart from a productive baseline with full exercise selection. Each successful exposure now builds the next target."
+            return "Your first workouts set the starting loads for this block."
         }
         if week == currentPosition.accumulationWeeksInBlock {
-            return "Volume is at its highest planned level and effort is closest to failure. The next phase is a deliberate deload."
+            return "You’ll do the most sets and work closest to failure before the deload."
         }
-        return "Volume and effort are rising together. Successful lifts add reps or load; missed targets repeat or back off automatically."
-    }
-
-    private func intentMetric(_ label: String, _ value: String) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(label).font(.caption2).foregroundStyle(Theme.secondaryText)
-            Text(value).font(.caption.weight(.semibold)).foregroundStyle(Theme.text)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.vertical, 8)
-        .overlay(alignment: .top) { hairline }
+        return "Hit your target to add reps or load. If you miss, the next target stays the same or eases off."
     }
 
     // MARK: - Block progress and adaptations
@@ -373,8 +329,7 @@ struct ProgrammeView: View {
     }
 
     private var adjustments: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            AtelierSectionHeader(title: "Automatic load adjustment")
+        VStack(alignment: .leading, spacing: 16) {
             ForEach(adaptations.prefix(showAllAdjustments ? adaptations.count : 1)) { adaptation in
                 if adaptation.id != adaptations.first?.id { hairline }
                 HStack(spacing: 11) {
@@ -383,7 +338,7 @@ struct ProgrammeView: View {
                         .frame(width: 34, height: 34)
                         .background(Theme.ink, in: RoundedRectangle(cornerRadius: 3))
                         .accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 3) {
+                    VStack(alignment: .leading, spacing: 8) {
                         HStack(spacing: 6) {
                             Text(adaptation.exerciseName).font(.subheadline.weight(.semibold))
                             if adaptation.isPersonalRecord { RecordTag() }
@@ -472,7 +427,7 @@ struct ProgrammeView: View {
                 if muscles.count > 4 {
                     expandButton("All muscles (\(muscles.count))", expanded: $showAllMuscles)
                 }
-                Text("Sets count direct work. Fatigue bars include supporting work and fall as you recover.")
+                Text("Sets count direct work. Fatigue includes supporting work too.")
                     .font(.caption).foregroundStyle(Theme.secondaryText)
             }
         }
@@ -503,14 +458,14 @@ struct ProgrammeView: View {
                 .foregroundStyle(credit >= bands.mrv ? Theme.vermilion : Theme.secondaryText)
                 .frame(minWidth: 60, alignment: .trailing)
         }
-        .font(.footnote).frame(minHeight: 34)
+        .font(.footnote).frame(minHeight: 48)
         .accessibilityElement(children: .combine)
     }
 
     // MARK: - Evolving plan
 
     private var evolvingPlan: some View {
-        BlockSection(title: "Your evolving plan") {
+        BlockSection(title: "Exercise plan") {
             ForEach(programme.sortedDays) { day in
                 let isOpen = expandedDays.contains(day.dayIndex)
                 VStack(alignment: .leading, spacing: 0) {
@@ -523,19 +478,14 @@ struct ProgrammeView: View {
                         HStack(spacing: 11) {
                             Image(systemName: isOpen ? "chevron.down" : "chevron.right")
                                 .font(.caption2).foregroundStyle(Theme.secondaryText)
-                            VStack(alignment: .leading, spacing: 2) {
+                            VStack(alignment: .leading, spacing: 8) {
                                 Text(day.name).font(.headline).foregroundStyle(Theme.text)
                                 Text("\(day.sortedPrescriptions.filter { !$0.oneOff }.count) exercises")
                                     .font(.caption).foregroundStyle(Theme.secondaryText)
                             }
                             Spacer()
-                            if day.dayIndex == insight.currentDayIndex && !insight.isComplete {
-                                Text("NEXT").font(.caption2.bold()).foregroundStyle(Theme.accent)
-                                    .padding(.horizontal, 7).padding(.vertical, 3)
-                                    .background(Theme.accent.opacity(0.14), in: Capsule())
-                            }
                         }
-                        .padding(.vertical, 10).contentShape(Rectangle())
+                        .padding(.vertical, 14).contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
 
@@ -543,11 +493,10 @@ struct ProgrammeView: View {
                         hairline
                         VStack(alignment: .leading, spacing: 0) {
                             ForEach(Array(day.sortedPrescriptions.filter { !$0.oneOff }.enumerated()), id: \.element.id) { index, prescription in
-                                if index > 0 { hairline.padding(.vertical, 10) }
-                                prescriptionRow(prescription)
+                                if index > 0 { hairline }
+                                prescriptionRow(prescription).padding(.vertical, 16)
                             }
                         }
-                        .padding(.vertical, 12)
                     }
                     hairline
                 }
@@ -556,7 +505,7 @@ struct ProgrammeView: View {
     }
 
     private func prescriptionRow(_ prescription: ExercisePrescription) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
+        VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline) {
                 Text(prescription.exerciseName).font(.subheadline.weight(.medium)).foregroundStyle(Theme.text)
                 Spacer()
@@ -571,9 +520,10 @@ struct ProgrammeView: View {
                 if prescription.specialSet != .none { Text("·"); Text(prescription.specialSet.display) }
             }
             .font(.caption).foregroundStyle(Theme.secondaryText)
-            Text(blockChangeText(prescription))
-                .font(.caption2.weight(.medium))
-                .foregroundStyle(blockChangeColor(prescription))
+            if let change = blockChangeText(prescription) {
+                Text(change).font(.footnote.weight(.medium))
+                    .foregroundStyle(blockChangeColor(prescription))
+            }
         }
     }
 
@@ -592,7 +542,7 @@ struct ProgrammeView: View {
         }
     }
 
-    private func blockChangeText(_ prescription: ExercisePrescription) -> String {
+    private func blockChangeText(_ prescription: ExercisePrescription) -> String? {
         if prescription.loadEstimated { return "Building a demonstrated baseline" }
         let delta = blockLoadDelta(prescription)
         if abs(delta) >= 0.01 {
@@ -610,7 +560,7 @@ struct ProgrammeView: View {
                 : "+\(repDelta) rep\(repDelta == 1 ? "" : "s") target this block"
         }
         if currentPosition.isDeload { return "Recovery target for this deload" }
-        return "Steady at the block baseline"
+        return nil
     }
 
     private func blockChangeColor(_ prescription: ExercisePrescription) -> Color {
@@ -630,27 +580,22 @@ struct ProgrammeView: View {
             InfoRow(label: "Last four weeks", value: String(format: "%.1f workouts/week", insight.cadencePerWeek))
             hairline
             InfoRow(label: "Planned", value: "\(programme.sortedDays.count) workouts/week")
-            if insight.isComplete {
-                hairline
-                InfoRow(label: "Status", value: "Complete")
-            } else if let finish = insight.projectedFinish {
+            if !insight.isComplete, let finish = insight.projectedFinish {
                 hairline
                 InfoRow(label: "Estimated finish", value: finish.formatted(date: .abbreviated, time: .omitted))
             }
-            Text("The finish estimate follows your recent training cadence; Werk still advances by workout order, not calendar deadlines.")
-                .font(.caption).foregroundStyle(Theme.secondaryText)
         }
     }
 
     private var planDetails: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 16) {
             DisclosureGroup(isExpanded: $detailsExpanded) {
                 VStack(alignment: .leading, spacing: 12) {
                     hairline
                     InfoRow(label: "Goal", value: programme.isEssentials ? "Essentials" : programme.goal.display)
                     InfoRow(label: "Split", value: programme.splitType.display)
                     InfoRow(label: "Length", value: "\(programme.totalWeeks) weeks")
-                    InfoRow(label: "Structure", value: programme.isEssentials ? "8 weeks · steady effort" : "\(programme.accumulationWeeks) build + 1 deload")
+                    InfoRow(label: "Structure", value: programme.isEssentials ? "Steady effort" : "\(programme.accumulationWeeks) build + 1 deload")
                     InfoRow(label: "Started", value: programme.startDate.formatted(date: .abbreviated, time: .omitted))
                 }
                 .padding(.top, 10)
@@ -665,11 +610,7 @@ struct ProgrammeView: View {
                 HStack(spacing: 12) {
                     Image(systemName: "sparkles")
                         .font(.subheadline.weight(.bold)).foregroundStyle(Theme.ink)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("How this was designed").font(.subheadline.weight(.medium)).foregroundStyle(Theme.text)
-                        Text("The logic behind your exercise selection and structure")
-                            .font(.caption).foregroundStyle(Theme.secondaryText)
-                    }
+                    Text("How this was designed").font(.subheadline.weight(.medium)).foregroundStyle(Theme.text)
                     Spacer()
                     Image(systemName: "chevron.right").font(.caption).foregroundStyle(Theme.secondaryText)
                 }
@@ -678,7 +619,7 @@ struct ProgrammeView: View {
             .buttonStyle(.plain)
         }
         .monospacedDigit()
-        .overlay(alignment: .top) { Theme.ink.frame(height: 2) }
+        .overlay(alignment: .top) { hairline }
     }
 
     private func expandRecommendedDayIfNeeded() {
@@ -696,10 +637,10 @@ struct ProgrammeView: View {
 
     private func weekIntent(_ position: BlockPosition) -> String {
         if position.isDeload {
-            return "Recovery week · roughly half the working sets · about 10% less load · target RIR 4.5"
+            return "Deload · 50% planned volume · target RIR 4.5"
         }
         let volume = Int((Periodization.volumeMultiplier(at: position) * 100).rounded())
-        return "Build week \(position.accumulationWeek ?? 1) of \(position.accumulationWeeksInBlock) · \(volume)% planned volume · target \(Format.rir(Periodization.targetRIR(at: position)))"
+        return "\(volume)% planned volume · target \(Format.rir(Periodization.targetRIR(at: position)))"
     }
 }
 
@@ -707,19 +648,21 @@ private struct BlockSection<Content: View>: View {
     let title: LocalizedStringKey
     var detail: LocalizedStringKey? = nil
     @ViewBuilder var content: Content
+    @Environment(\.displayScale) private var displayScale
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Theme.ink.frame(height: 2)
+        VStack(alignment: .leading, spacing: 16) {
+            Theme.hairline.frame(height: 1 / displayScale)
             HStack {
                 AtelierSectionHeader(title: title)
                 if let detail {
                     Spacer()
-                    Text(detail).font(.caption.monospaced()).foregroundStyle(Theme.secondaryText)
+                    Text(detail).font(.footnote).foregroundStyle(Theme.secondaryText)
                 }
             }
             content
         }
+        .lineSpacing(6)
         .monospacedDigit()
     }
 }
@@ -741,7 +684,7 @@ private struct ProgrammeBlockTimeline: View {
                 ForEach(1...max(1, totalWeeks), id: \.self) { week in
                     let position = Periodization.position(week: week, accumulationWeeks: accumulationWeeks, steadyRIR: steadyRIR)
                     Button { onSelect(week) } label: {
-                        VStack(spacing: 5) {
+                        VStack(spacing: 8) {
                             RoundedRectangle(cornerRadius: 2)
                                 .fill(fillStyle(week, position: position))
                                 .frame(width: 20, height: barHeight(position))

@@ -13,12 +13,12 @@ struct WerkScreen<Content: View, Trailing: View>: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                WerkColumns(columns: WerkLayout.columnCount(forContainerWidth: width), spacing: 22) {
+                WerkColumns(columns: WerkLayout.columnCount(forContainerWidth: width), spacing: 32) {
                     content
                 }
                 .padding(.horizontal, WerkLayout.horizontalPadding(forContainerWidth: width))
-                .padding(.top, 8)
-                .padding(.bottom, 30)
+                .padding(.top, 16)
+                .padding(.bottom, 40)
                 .werkReadableWidth(WerkLayout.columnCount(forContainerWidth: width) == 1
                     ? WerkLayout.readableWidth : WerkLayout.maxTwoColumnWidth)
             }
@@ -26,7 +26,11 @@ struct WerkScreen<Content: View, Trailing: View>: View {
             .background { ThemeCanvas() }
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.large)
-            .toolbar { ToolbarItem(placement: .topBarTrailing) { trailing } }
+            .toolbar {
+                if Trailing.self != EmptyView.self {
+                    ToolbarItem(placement: .topBarTrailing) { trailing }
+                }
+            }
             .modifier(WerkChrome(programme: chromeProgramme))
         }
     }
@@ -50,16 +54,16 @@ struct WerkChrome: ViewModifier {
     let programme: Programme?
     var session: WorkoutSession? = nil
     @AppStorage(CoachChatPreference.showKey) private var showCoachChat = true
-    @State private var sheet: Sheet?
+    @State private var chat: Chat?
 
-    private enum Sheet: Hashable, Identifiable {
-        case coach(lift: String?), settings
-        var id: Self { self }
+    private struct Chat: Identifiable {
+        let id = UUID()
+        let lift: String?
     }
 
     private var liftAction: (@MainActor @Sendable (String) -> Void)? {
         guard showCoachChat, session != nil else { return nil }
-        return { lift in sheet = .coach(lift: lift) }
+        return { lift in chat = Chat(lift: lift) }
     }
 
     func body(content: Content) -> some View {
@@ -69,29 +73,28 @@ struct WerkChrome: ViewModifier {
                 .toolbar {
                     if showCoachChat {
                         ToolbarItem(placement: .topBarTrailing) {
-                            button("Coach", icon: "bubble.left", opens: .coach(lift: nil))
+                            WerkToolbarButton(title: "Coach", icon: "bubble.left") { chat = Chat(lift: nil) }
                         }
                         .sharedBackgroundVisibility(.hidden)
                     }
-                    ToolbarItem(placement: .topBarTrailing) {
-                        button("Settings", icon: "gearshape", opens: .settings)
-                    }
-                    .sharedBackgroundVisibility(.hidden)
                 }
-                .sheet(item: $sheet) { destination in
-                    switch destination {
-                    case .coach(let lift): WerkCoachSheet(programme: programme, session: session, lift: lift)
-                    case .settings: SettingsView()
-                    }
+                .sheet(item: $chat) { request in
+                    WerkCoachSheet(programme: programme, session: session, lift: request.lift)
                 }
-                .onChange(of: NotificationNavigation.shared.workoutRequest) { sheet = nil }
+                .onChange(of: NotificationNavigation.shared.workoutRequest) { chat = nil }
         } else {
             content
         }
     }
+}
 
-    private func button(_ title: LocalizedStringKey, icon: String, opens destination: Sheet) -> some View {
-        Button { sheet = destination } label: {
+struct WerkToolbarButton: View {
+    let title: LocalizedStringKey
+    let icon: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
             Image(systemName: icon)
                 .font(.system(size: 19, weight: .medium))
                 .foregroundStyle(Theme.ink)
@@ -131,10 +134,8 @@ struct AtelierSectionHeader: View {
     var body: some View {
         HStack(spacing: 12) {
             Text(title)
-                .textCase(.uppercase)
-                .font(.caption2.weight(.semibold))
-                .tracking(1.4)
-                .foregroundStyle(Theme.secondaryText)
+                .font(.headline)
+                .foregroundStyle(Theme.ink)
                 .layoutPriority(1)
                 .accessibilityAddTraits(.isHeader)
             if showsDivider {
@@ -144,13 +145,13 @@ struct AtelierSectionHeader: View {
     }
 }
 
-/// A titled card section (small tracked caption header + a card of content).
+/// A card with an optional section heading.
 struct CardSection<Content: View>: View {
     var title: LocalizedStringKey? = nil
     @ViewBuilder var content: Content
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 14) {
             if let title {
                 if Theme.isAtelier {
                     AtelierSectionHeader(title: title, showsDivider: true)
@@ -158,9 +159,10 @@ struct CardSection<Content: View>: View {
                     Text(title).textCase(.uppercase).font(.caption).tracking(1.5).foregroundStyle(Theme.secondaryText)
                 }
             }
-            VStack(alignment: .leading, spacing: 12) { content }
+            VStack(alignment: .leading, spacing: 16) { content }
+                .lineSpacing(6)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(16)
+                .padding(20)
                 .werkCard()
         }
     }

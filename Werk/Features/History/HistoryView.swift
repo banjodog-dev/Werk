@@ -12,6 +12,7 @@ struct HistoryView: View {
     @Query private var profiles: [TrainingProfile]
 
     private var displayUnits: Units { resolvedDisplayUnits(programme.units, override: displayOverrideRaw) }
+    @State private var showSettings = false
     @State private var sessionToDelete: WorkoutSession?
     @State private var sessionToEdit: WorkoutSession?
     @State private var expanded: Set<PersistentIdentifier> = []
@@ -36,14 +37,23 @@ struct HistoryView: View {
 
     var body: some View {
         WerkScreen(title: "Log", chromeProgramme: programme) {
-            VStack(spacing: 16) {
-                Theme.ink.frame(height: 2)
-                Picker("View", selection: $tab) {
-                    ForEach(Tab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                }
-                .pickerStyle(.segmented).controlSize(.large)
+            Picker("View", selection: $tab) {
+                ForEach(Tab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
             }
+            .pickerStyle(.segmented).controlSize(.large)
             .werkReadableWidth().werkFullWidth()
+            // Keep this inside WerkScreen's navigation stack and outside the changing tab content.
+            .toolbar {
+                if #available(iOS 27.1, *) {
+                    ToolbarItem(placement: .topBarTrailing) { settingsButton }
+                        .sharedBackgroundVisibility(.hidden)
+                        .axisBehavior(.verticalPreferred)
+                        .visibilityPriority(.high)
+                } else {
+                    ToolbarItem(placement: .topBarTrailing) { settingsButton }
+                        .sharedBackgroundVisibility(.hidden)
+                }
+            }
 
             if sessions.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
@@ -72,9 +82,15 @@ struct HistoryView: View {
         } message: { _ in
             Text("Removes it from your history and trend charts. Your current weights stay where they are; the schedule shifts back by one session.")
         }
+        .sheet(isPresented: $showSettings) { SettingsView() }
+        .onChange(of: NotificationNavigation.shared.workoutRequest) { showSettings = false }
         .sheet(item: $sessionToEdit) { session in
             EditSessionView(session: session, programme: programme)
         }
+    }
+
+    private var settingsButton: some View {
+        WerkToolbarButton(title: "Settings", icon: "gearshape") { showSettings = true }
     }
 
     // MARK: - Lifts tab
@@ -88,7 +104,7 @@ struct HistoryView: View {
             LiftOverview(trends: trends, units: programme.units, displayUnits: displayUnits)
         }
 
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 20) {
             bodyInsightSelector
             switch bodyInsight {
             case .recovery:
@@ -100,7 +116,7 @@ struct HistoryView: View {
         }
         if !trends.isEmpty {
             VStack(alignment: .leading, spacing: 0) {
-                AtelierSectionHeader(title: "All lifts").padding(.bottom, 10)
+                AtelierSectionHeader(title: "All lifts").padding(.bottom, 16)
                 ForEach(trends) { trend in
                     Theme.hairline.frame(height: 1 / displayScale)
                     liftRow(trend)
@@ -127,10 +143,7 @@ struct HistoryView: View {
         } label: {
             HStack(spacing: 8) {
                 Image(systemName: icon)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(insight.rawValue).font(.subheadline.weight(.semibold))
-                    Text(detail).font(.caption2).foregroundStyle(Theme.secondaryText)
-                }
+                Text(insight.rawValue).font(.subheadline.weight(.semibold))
             }
             .foregroundStyle(selected ? Theme.ink : Theme.secondaryText)
             .frame(maxWidth: .infinity, minHeight: 52)
@@ -159,7 +172,7 @@ struct HistoryView: View {
                 HStack(spacing: 8) {
                     Image(systemName: isOpen ? "chevron.down" : "chevron.right")
                         .font(.caption2).foregroundStyle(Theme.secondaryText)
-                    VStack(alignment: .leading, spacing: 2) {
+                    VStack(alignment: .leading, spacing: 8) {
                         Text(trend.exercise).font(.subheadline.weight(.medium)).foregroundStyle(Theme.text)
                         Text("est. 1RM \(Format.load(conversion.toDisplay(latest), units: displayUnits))")
                             .font(.caption).foregroundStyle(Theme.secondaryText)
@@ -183,7 +196,7 @@ struct HistoryView: View {
                     .padding(.top, 12)
             }
         }
-        .padding(.vertical, 10)
+        .padding(.vertical, 16)
     }
 
     // MARK: - Workouts tab
@@ -215,11 +228,11 @@ struct HistoryView: View {
                 metric(workouts.reduce(0) { $0 + $1.sets }, "Sets")
             }
             .fixedSize(horizontal: false, vertical: true)
-            .padding(.bottom, 18)
+            .padding(.bottom, 24)
             if recoveryCount > 0 {
                 InfoRow(label: "Recovery entries", value: "\(recoveryCount)").padding(.bottom, 12)
             }
-            Theme.ink.frame(height: 2)
+            Theme.hairline.frame(height: 1 / displayScale)
             ForEach(entries, id: \.session.persistentModelID) { entry in
                 sessionRow(entry)
                 Theme.hairline.frame(height: 1 / displayScale)
@@ -230,10 +243,10 @@ struct HistoryView: View {
     }
 
     private func metric(_ count: Int, _ title: LocalizedStringKey) -> some View {
-        VStack(spacing: 4) {
+        VStack(spacing: 8) {
             Text("\(count)").font(.title.bold()).tracking(-1)
                 .lineLimit(1).minimumScaleFactor(0.7)
-            AtelierSectionHeader(title: title)
+            Text(title).font(.subheadline).foregroundStyle(Theme.secondaryText)
         }
         .frame(maxWidth: .infinity)
         .accessibilityElement(children: .combine)
@@ -247,13 +260,13 @@ struct HistoryView: View {
             Button {
                 if isOpen { expanded.remove(id) } else { expanded.insert(id) }
             } label: {
-                VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: 10) {
                     HStack {
                         Text(session.date, format: .dateTime.weekday(.abbreviated).day().month(.abbreviated).year())
                         Spacer()
-                        Text("Week \(session.week)").foregroundStyle(Theme.secondaryText)
+                        Text("Week \(session.week)")
                     }
-                    .font(.caption.monospaced().weight(.semibold)).tracking(0.6).textCase(.uppercase)
+                    .font(.footnote.weight(.medium)).foregroundStyle(Theme.secondaryText)
                     HStack {
                         Text(session.dayName).font(.title2.bold()).tracking(-0.8)
                         Spacer()
@@ -275,7 +288,7 @@ struct HistoryView: View {
                     }
                 }
                 .multilineTextAlignment(.leading)
-                .padding(.vertical, 16).contentShape(Rectangle())
+                .padding(.vertical, 22).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityValue(isOpen ? "Expanded" : "Collapsed")
@@ -296,7 +309,7 @@ struct HistoryView: View {
                     }
                     .buttonStyle(.plain)
                 }
-                .padding(.vertical, 12)
+                .padding(.vertical, 16)
             }
         }
     }
@@ -313,21 +326,21 @@ struct HistoryView: View {
     @ViewBuilder private func sessionDetail(_ session: WorkoutSession) -> some View {
         let working = session.sortedLogs.filter { !$0.isWarmup }
         let byOrder = Dictionary(grouping: working, by: \.order)
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 22) {
             ForEach(byOrder.keys.sorted(), id: \.self) { order in
                 let logs = (byOrder[order] ?? []).sorted { $0.setIndex < $1.setIndex }
                 let note = session.exerciseNote(forOrder: order)
                 // A mid-session swap leaves two lifts in one slot: name both, in the order done.
                 let names: [String] = logs.map(\.exerciseName).reduce(into: []) { if $0.last != $1 { $0.append($1) } }
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: 8) {
                     Text(names.joined(separator: " → "))
-                        .font(.caption.weight(.medium)).foregroundStyle(Theme.text)
+                        .font(.subheadline.weight(.medium)).foregroundStyle(Theme.text)
                     Text(logs.map(setText).joined(separator: "   "))
-                        .font(.caption2.monospaced()).foregroundStyle(Theme.secondaryText)
+                        .font(.caption.monospaced()).foregroundStyle(Theme.secondaryText)
                     // The athlete's own "how did it go" note for this lift, if they left one.
                     if !note.isEmpty {
                         Label(note, systemImage: "text.bubble")
-                            .font(.caption2).foregroundStyle(Theme.secondaryText)
+                            .font(.footnote).foregroundStyle(Theme.secondaryText)
                             .labelStyle(.titleAndIcon)
                     }
                 }
@@ -340,16 +353,17 @@ struct HistoryView: View {
             }
             // The saved post-session review bookend (empty only for pre-feature sessions).
             if !session.coachReview.isEmpty {
-                VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: 10) {
                     Label("Session review", systemImage: "sparkles")
-                        .font(.caption.weight(.semibold)).foregroundStyle(Theme.accent)
+                        .font(.subheadline.weight(.semibold)).foregroundStyle(Theme.accent)
                     MarkdownText(markdown: session.coachReview)
-                        .font(.caption).foregroundStyle(Theme.secondaryText)
+                        .font(.subheadline).foregroundStyle(Theme.secondaryText)
                 }
                 .padding(.top, 4)
             }
         }
-        .padding(.top, 4).padding(.bottom, 8)
+        .lineSpacing(6)
+        .padding(.vertical, 10)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
@@ -392,8 +406,7 @@ struct LiftOverview: View {
         if let trend = trends.first(where: { $0.exercise == selection }) ?? trends.first {
             let conversion = UnitConvert(stored: units, display: displayUnits)
             let points = filteredPoints(trend)
-            VStack(alignment: .leading, spacing: 6) {
-                Theme.ink.frame(height: 2)
+            VStack(alignment: .leading, spacing: 14) {
                 HStack {
                     Menu {
                         ForEach(trends) { item in
@@ -566,85 +579,77 @@ private struct WeeklyMuscleHeat {
     }
 }
 
-/// One anatomical muscle region: an SVG-style path (`M/L/C/Z`, absolute) in BodyMap's unit space.
-/// Every region is authored for the viewer-LEFT side and mirrored about the centreline, so the
-/// figure is symmetric by construction; centred masses (the trap diamond, glutes, abs column)
-/// are authored as their left half and completed by the same mirror.
+/// Absolute SVG path on the viewer's left, mirrored about x = 110.
 private struct BodyRegion {
     let muscle: Muscle
     let d: String
 }
 
-/// Anatomical figure data in a 220 × 440 unit space (centreline x = 110), plus the parsed-path
-/// caches the Canvas draws from. The coordinates were authored and hand-tuned against offline
-/// CoreGraphics renders (scratchpad harness) until the figure read as human — adjust them the
-/// same way, never blind.
 private enum BodyMap {
     static let unitWidth: CGFloat = 220
     static let unitHeight: CGFloat = 440
 
-    /// Outer body contour, OPEN, from the crown (110, 6) down the viewer-left side — around the
-    /// arm, hand, leg and foot — ending at the crotch (110, 232). Stroked as-is for the outline
-    /// (two mirrored halves meet seamlessly at crown and crotch); closed for the silhouette fill
-    /// (the straight closing edge lies on the centreline, so the two half-fills abut invisibly).
+    // Crown to crotch. Both ends have horizontal tangents for a smooth join with
+    // the reflected half. Only the fill closes along the centreline.
     static let contour = """
-    M  110 6 C  99 6  91.5 15  91.5 30 C  91.5 41  96 48  102 53 L  101 64 \
-    C  95 72  83 75  70 80 C  56 85  47 93  47 106 C  46 126  45 146  42.5 164 C  39 174  37 188  35 198 C  34.5 204  35.5 208  36.5 211 \
-    C  32.9 217.1  27.6 226.9  26.3 234.6 C  25.1 240.1  29.1 240.1  31.2 236.8 C  29 243.4  26.7 249.9  27.5 255.4 C  28.4 259.8  31.4 258.7  32.6 254.3 \
-    C  32.4 259.8  34.3 262  36.4 258.7 C  39.6 254.3  41.9 246.6  44.1 240.1 L  48.6 225.8 C  50.8 219.3  52 215.2  50 211 C  52.5 196  54.5 180  57 166 C  59 154  60.5 143  62 134 L  70 118 \
-    C  74 131.8  78 145  78 156.6 C  78 169.8  77 179.7  77 187 C  76.5 191  77.5 194.5  79 198 \
-    C  73 210  69.4 232  68.7 252 C  67.8 276  70 298  74.4 314.5 C  75 325.4  75.7 334.2  76.5 340.7 \
-    C  72.3 345  69.8 360.1  70.1 377.5 C  70.6 392.6  75.1 405.6  78.9 413.2 C  78.7 418.6  77.5 424  74.3 428.3 \
-    C  71.2 432.7  73 437  78 437 L  92 437 C  96 437  98.1 433.8  97.3 428.3 L  95.9 412.1 \
-    C  95.4 399.1  93.9 384  93.5 366.6 C  93.9 355.8  95.3 345  96.7 334.2 L  96.9 327.6 C  97.3 318.9  98.5 312.3  99.8 303.5 \
-    C  101.5 283.8  103.2 264.2  104.9 246.6 C  106.3 233.5  107.7 222.6  110 216
+    M 110 12 C 98 12 91 19.5 92 32 C 92.2 34.6 90 32 91 37 \
+    C 92 42 93.5 41 95 46 C 96.5 51 100 51 100 60 C 100 67 93 70 82 73 \
+    C 71 76 62 76 56 84 C 50 92 51 100 49 109 \
+    C 47 118 44 121 42 134 C 40 147 40 151 37 158 \
+    C 34 165 30 168 28 181 C 26 194 25 201 22 210 \
+    C 20 216 13 220 11.5 228 C 10.75 232 12 233 14 231 \
+    C 16 229 13 240 15 246 C 16 249 19 248 23 242 C 27 236 29 231 30 225 \
+    C 31 219 32 216 35 210 C 40 200 49 185 52 174 \
+    C 54 166.7 54 161 57 155 C 62 145 64 137 66 122 \
+    C 67 114.5 69 114.5 70 122 C 72 137 80 151 80 168 \
+    C 80 185 73 195 70 218 C 67 241 65 260 70 288 \
+    C 72.5 302 74 308 74 322 C 74 332 68 338 68 354 \
+    C 68 370 74 387 74 403 C 74 410 66 415 62 422 \
+    C 60 425.5 67 428 74 428 C 81 428 84 427 86 425 \
+    C 89 422 86 419 87 413 C 88 407 86.5 404 87 399 \
+    C 88.5 384 97 373 97 354 C 97 339 95 335 95 324 \
+    C 95 313 99 304 101 290 C 105 262 105 228 110 228
     """
 
     static let front: [BodyRegion] = [
-        // traps visible from the front: the slope from neck to shoulder
-        BodyRegion(muscle: .traps, d: "M  102 64 C  96 70  86 74  75 78 C  84 80  96 77  102 72 Z"),
-        // shoulder caps: front delt (inner lobe) + side delt (outer)
-        BodyRegion(muscle: .frontDelts, d: "M  82 82 C  75 84  71 90  71 98 C  75 94  82 90  88 88 C  87 84  85 81  82 82 Z"),
-        BodyRegion(muscle: .sideDelts, d: "M  78 82 C  64 85  50 94  50 106 C  50 114  55 117  59 113 C  66 106  70 96  78 90 Z"),
-        // pec slab: clavicle line to sternum, rounded lower edge
-        BodyRegion(muscle: .chest, d: "M  108 84 L  86 85 C  77 86  71 93  71 102 C  71 116  82 128  95 131 C  102 131.8  108 129  108 122 Z"),
-        BodyRegion(muscle: .biceps, d: "M  60 116 C  52 122  47 133.5  46 144.4 C  45.5 155.3  50 162.9  55 166.2 C  62 162.4  64.5 151  64.5 139.1 C  64.5 128  63 119  60 116 Z"),
-        BodyRegion(muscle: .forearms, d: "M  54 169.8 C  46 176.4  40 187.9  37.5 199.5 C  36.5 206.1  37 211  39 213.5 C  46 208.6  51 197.8  54.5 186.3 C  56.5 178.9  56.5 173.9  54 169.8 Z"),
-        // rectus abdominis: four stacked cells per side (the mirror completes the six-pack grid)…
-        BodyRegion(muscle: .abs, d: "M  108 136.8 L  96 138.4 C  94 141.7  94 146.7  96 150 L  108 150.8 Z"),
-        BodyRegion(muscle: .abs, d: "M  108 154.1 L  96 153.3 C  94 156.6  94 161.5  96 164.8 L  108 165.7 Z"),
-        BodyRegion(muscle: .abs, d: "M  108 169 L  96 168.1 C  94 171.4  94 176.4  96 179.7 L  108 180.5 Z"),
-        BodyRegion(muscle: .abs, d: "M  108 183.8 L  96 183 C  95 189.6  98 197.8  104 202.8 C  106 199.5  108 192.9  108 187.9 Z"),
-        // …plus the oblique strip down the waist
-        BodyRegion(muscle: .abs, d: "M  92 140.1 C  86 145  82 154.9  82 164.8 C  82 176.4  86 186.3  92 192.9 C  94 186.3  93 176.4  92 166.5 C  91 156.6  91 146.7  92 140.1 Z"),
-        // quads: vastus lateralis (outer), rectus femoris (mid), vastus medialis (inner teardrop)
-        BodyRegion(muscle: .quads, d: "M  77.4 231.3 C  71.9 244.5  70.1 268.5  71.3 290.4 C  71.8 303.5  74.4 314.5  78.3 318.9 C  82.6 310.1  84.4 288.2  84.1 268.5 C  83.8 248.8  81.3 235.7  77.4 231.3 Z"),
-        BodyRegion(muscle: .quads, d: "M  89.5 229.1 C  86 242.3  84.2 266.3  84.4 288.2 C  84.9 301.4  86.6 310.1  89.5 312.3 C  93.8 303.5  96.6 281.7  97.4 259.8 C  97 242.3  93.4 231.3  89.5 229.1 Z"),
-        BodyRegion(muscle: .quads, d: "M  97.8 275.1 C  95.4 286  94.9 301.4  96.5 312.3 C  98.3 318.9  101.3 317.8  102.6 310.1 C  104 299.2  103.5 283.8  101.8 276.2 C  100 270.7  99 270.7  97.8 275.1 Z"),
-        BodyRegion(muscle: .adductors, d: "M  101.5 229.1 C  98.1 240.1  96.6 253.2  98.1 268.5 C  101.2 264.2  104.7 251  106.2 237.9 C  106.5 229.1  104.6 225.8  101.5 229.1 Z"),
-        // calf mass as seen from the front (tibialis/peroneal sliver)
-        BodyRegion(muscle: .calves, d: "M  79.5 340.7 C  75.1 351.5  73.5 368.8  74.8 386.1 C  75.5 394.8  78.3 400.2  81.3 401.3 C  84.6 392.6  86.3 373.1  85.8 358 C  85.3 346.1  82.5 340.7  79.5 340.7 Z"),
+        // Clavicle and shoulder cap
+        BodyRegion(muscle: .traps, d: "M 102 64 C 99 71 90 73.5 80 76.5 C 89 76 100 78 106 80 C 103 75 102 70 102 64 Z"),
+        BodyRegion(muscle: .frontDelts, d: "M 78 79 C 67 84 63 99 55 110 C 66 106 72 98 78 90 L 87 79 Z"),
+        BodyRegion(muscle: .sideDelts, d: "M 72 79.5 C 55 83 54 93 52 109 C 60 99 62 88 72 79.5 Z"),
+        BodyRegion(muscle: .chest, d: "M 90 79.5 C 96 80 103 81 108.8 84 L 108.8 114 C 108.8 120 104 122 96 122 C 82 122 75 117 68 106 C 77 99 82 89 90 79.5 Z"),
+        BodyRegion(muscle: .biceps, d: "M 65.5 107.5 C 60 112 55 113 50 114.5 C 43 130 45 144 40.5 156 C 54 152 60.5 143 63 124 Z"),
+        BodyRegion(muscle: .forearms, d: "M 40 159 C 29 174 31 187 25 210 C 29 210 31 207 35 200 C 46 181 51.5 176 52.5 153 C 49 156 45 158 40 159 Z"),
+
+        // Rectus abdominis and oblique
+        BodyRegion(muscle: .abs, d: "M 108.8 121.5 C 105 124 100 124.5 95 124.5 L 94 140 L 108.8 138 Z"),
+        BodyRegion(muscle: .abs, d: "M 108.8 140.5 L 94 142.5 L 94 158 L 108.8 156.5 Z"),
+        BodyRegion(muscle: .abs, d: "M 108.8 159 L 94 160.5 L 95 176 L 108.8 175 Z"),
+        BodyRegion(muscle: .abs, d: "M 108.8 177.5 L 95 178.5 C 96 192 100 202 108.8 210 Z"),
+        BodyRegion(muscle: .abs, d: "M 72 116 C 79 122 85 124 92.5 124.5 C 91 149 90 180 96 196 L 81 183 C 87 160 75 143 72 116 Z"),
+
+        // Outer, central and medial quadriceps frame the adductor wedge.
+        BodyRegion(muscle: .quads, d: "M 79 189 C 70 220 67 257 72.5 288 C 75 302 76 311 77 315 C 81 310 84 307 83 302 C 77 272 78 244 80.5 220 C 81.5 210 80 198 79 189 Z"),
+        BodyRegion(muscle: .quads, d: "M 81.5 187 L 88 192.5 C 92 210 96 238 94 260 C 93 272 89 292 85 300 C 80 274 80 244 83 220 C 84 210 82.5 198 81.5 187 Z"),
+        BodyRegion(muscle: .quads, d: "M 101.5 262 C 100 281 97 298 94 310 C 92 318 85.5 314 86 304 C 93 288 96 271 96.5 263 Z"),
+        BodyRegion(muscle: .adductors, d: "M 91.5 195.5 L 108.8 214 C 103 230 104 248 101.5 259.5 L 96.5 260.5 C 99 237 95 213 91.5 195.5 Z"),
+        BodyRegion(muscle: .calves, d: "M 76 330 C 73 340 69 347 71 363 C 72 375 76 389 77 399 C 80 376 89 348 76 330 Z"),
+        BodyRegion(muscle: .calves, d: "M 91 334 C 97 349 95 366 84 383 C 84 361 86 346 91 334 Z"),
     ]
 
     static let back: [BodyRegion] = [
-        // traps: half-diamond from neck to shoulder, tapering to mid-spine
-        BodyRegion(muscle: .traps, d: "M  110 58 C  103 64  93 71  80 78 C  89 85  98 99  103 119 C  106 131  109 140.9  110 145.9 Z"),
-        BodyRegion(muscle: .rearDelts, d: "M  72 82 C  60 86  51 95  51 106 C  51 112  56 116  60 112 C  66 105  71 96  76 88 C  75 84  74 81  72 82 Z"),
-        // upper back (rhomboid / teres area) tucked between the trap edge and lat top
-        BodyRegion(muscle: .back, d: "M  90 96 C  83 100  78 108  78 118 C  82 124  88 127  93 128 C  96 120  97 108  95 100 C  94 96  92 94  90 96 Z"),
-        // lats: wing from armpit to waist taper, seam under the trap diamond
-        BodyRegion(muscle: .lats, d: "M  76 124 C  85 129  97 131.8  105 133.5 L  107 138.4 C  106 156.6  102 173.1  95 183 C  90 174.7  83 161.5  79 150 C  76 140.1  75 131.8  76 124 Z"),
-        // erector column beside the spine
-        BodyRegion(muscle: .lowerBack, d: "M  108 148.3 L  101 151.6 C  99 164.8  100 184.6  103 201.1 C  105 206.1  108 207.7  108 201.1 Z"),
-        BodyRegion(muscle: .triceps, d: "M  60 114 C  52 120  47 133.5  46 146 C  45.5 156.9  50 164.5  55 167.8 C  62 163.2  64.5 151  64.5 137.4 C  64.5 126  63 117  60 114 Z"),
-        BodyRegion(muscle: .forearms, d: "M  52 171.4 C  45 178  39 189.6  37.5 201.1 C  36.5 207.7  37.5 211.9  39.5 214.3 C  46 208.6  51 197.8  54 186.3 C  55.5 179.7  54.5 174.7  52 171.4 Z"),
-        BodyRegion(muscle: .glutes, d: "M  109 209.4 C  94 209.4  83 215.2  79.6 226.9 C  75.9 244.5  80.3 262  92.1 268.5 C  100.9 272.9  107.1 267.4  107.6 253.2 Z"),
-        // hamstrings: two long heads
-        BodyRegion(muscle: .hamstrings, d: "M  77.8 277.3 C  73.3 290.4  71.6 310.1  73.9 329.8 C  75.5 340.7  78.2 347.2  81.2 349.3 C  84.5 340.7  86.3 318.9  86 299.2 C  85.5 284.9  81.8 277.3  77.8 277.3 Z"),
-        BodyRegion(muscle: .hamstrings, d: "M  89.7 279.5 C  86.2 292.6  84.5 312.3  85.8 332 C  86.4 342.8  89.2 349.3  92.1 350.4 C  96.5 340.7  98.3 318.9  98 299.2 C  97.5 284.9  93.7 279.5  89.7 279.5 Z"),
-        // gastrocnemius: two heads per leg
-        BodyRegion(muscle: .calves, d: "M  77.2 349.3 C  72.8 360.1  71.1 377.5  72.6 392.6 C  73.3 401.3  77.1 405.6  80.3 401.3 C  83.6 392.6  84.3 373.1  83.8 360.1 C  83.1 351.5  80.3 346.1  77.2 349.3 Z"),
-        BodyRegion(muscle: .calves, d: "M  89.1 351.5 C  86.8 360.1  85.2 375.3  86.8 388.3 C  87.5 395.9  90.4 398  92.6 393.7 C  94.9 384  95.5 366.6  94.9 356.9 C  94.2 349.3  91.3 346.1  89.1 351.5 Z"),
+        BodyRegion(muscle: .traps, d: "M 108.8 57 L 103 60 C 103 70 93 73 79 77 C 96 88 99 112 108.8 132 Z"),
+        BodyRegion(muscle: .rearDelts, d: "M 76.5 78.5 C 57 81 54 91 52 112 C 63 109 72 100 83 86 Z"),
+        BodyRegion(muscle: .back, d: "M 85.5 87 C 80 95 74 102 68 107 C 77 116 91 120 102.5 124 C 97 111 95 99 85.5 87 Z"),
+        BodyRegion(muscle: .lats, d: "M 71 113 C 81 121 99 124 104 128 L 108.5 136 C 99 155 92 167 82 176 C 85 155 75 143 71 113 Z"),
+        BodyRegion(muscle: .lowerBack, d: "M 108.8 141 C 100 159 92 172 81 180 C 94 181 102 189 108.8 197 Z"),
+        BodyRegion(muscle: .triceps, d: "M 65.5 108 C 61 111 55 114 50 115 C 44 128 45 144 40.5 156 L 53 155 C 62 140 63 124 65.5 108 Z"),
+        BodyRegion(muscle: .forearms, d: "M 40 159 C 30 173 30 190 25 210 C 29 210 32 207 36 201 C 43 189 51 180 52 158 Z"),
+
+        BodyRegion(muscle: .glutes, d: "M 81 183 C 93 184 104 193 108.8 202 L 108.8 221 C 105 232 87 236 72 224 C 73 210 78 195 81 183 Z"),
+        BodyRegion(muscle: .hamstrings, d: "M 72 227 C 67 259 71 277 77 315 C 86 297 87 258 86 234 C 81 233 76 230 72 227 Z"),
+        BodyRegion(muscle: .hamstrings, d: "M 88.5 234 C 90.5 268 83 298 92 315 C 97 299 102 260 104.5 230.5 C 99 234 94 235 88.5 234 Z"),
+        BodyRegion(muscle: .calves, d: "M 76 330 C 72 343 69 350 72 368 C 73 375 76 381 81 385 C 82 362 86 342 76 330 Z"),
+        BodyRegion(muscle: .calves, d: "M 92 330 C 96 350 97 368 85 388 C 84.5 369 84 344 92 330 Z"),
     ]
 
     // Parsed once — Canvas redraws (size changes, heat updates) reuse the same unit-space paths.
@@ -723,24 +728,84 @@ private struct BodyMapFigure: View {
     let accessibilityName: LocalizedStringKey
     let colorForMuscle: (Muscle) -> Color
 
-    /// Slightly lifted from the card surface so the figure reads as a body, not a hole.
-    private static let bodyFill = Color(red: 0.10, green: 0.115, blue: 0.12)
-
     var body: some View {
+        let bodyFill = Theme.colorScheme == .dark
+            ? Color(red: 0.11, green: 0.125, blue: 0.135)
+            : Color(red: 0.905, green: 0.890, blue: 0.855)
+        let outline = Theme.ink.opacity(0.28)
+        let paper = Theme.background
+
         Canvas { ctx, size in
             let s = min(size.width / BodyMap.unitWidth, size.height / BodyMap.unitHeight)
+            guard s > 0 else { return }
             ctx.translateBy(x: (size.width - BodyMap.unitWidth * s) / 2,
                             y: (size.height - BodyMap.unitHeight * s) / 2)
             ctx.scaleBy(x: s, y: s)
-            ctx.fill(BodyMap.silhouetteFill, with: .color(Self.bodyFill))
-            // Hairline contour: width is specified in unit space, so divide the on-screen width out.
-            ctx.stroke(BodyMap.silhouetteStroke, with: .color(Theme.text.opacity(0.30)), lineWidth: 1.2 / s)
+            ctx.fill(BodyMap.silhouetteFill, with: .color(bodyFill))
+
+            // Keep both strokes in screen points as the card changes size.
+            ctx.stroke(BodyMap.silhouetteStroke, with: .color(outline), lineWidth: 1.1 / s)
+            let seam = StrokeStyle(lineWidth: 0.6 / s, lineJoin: .round)
             for (muscle, path) in regions {
                 ctx.fill(path, with: .color(colorForMuscle(muscle)))
+                ctx.stroke(path, with: .color(paper), style: seam)
             }
         }
         .aspectRatio(BodyMap.unitWidth / BodyMap.unitHeight, contentMode: .fit)
         .accessibilityLabel(Text(accessibilityName))
+    }
+}
+
+private struct BodyMapPair: View {
+    let accessibilityName: LocalizedStringKey
+    let colorForMuscle: (Muscle) -> Color
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 24) {
+            figure(BodyMap.frontPaths, "Front")
+            figure(BodyMap.backPaths, "Back")
+        }
+        .frame(maxWidth: 340)
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 4)
+    }
+
+    private func figure(_ regions: [(Muscle, Path)], _ label: LocalizedStringKey) -> some View {
+        VStack(spacing: 6) {
+            BodyMapFigure(regions: regions, accessibilityName: accessibilityName,
+                          colorForMuscle: colorForMuscle)
+            Text(label)
+                .font(.caption.weight(.medium))
+                .tracking(0.6)
+                .foregroundStyle(Theme.secondaryText)
+        }
+        .frame(maxWidth: .infinity)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+private struct BodyMapLegend: View {
+    let entries: [(Color, LocalizedStringKey)]
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 16) { items }
+            VStack(alignment: .leading, spacing: 6) { items }
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private var items: some View {
+        ForEach(entries.indices, id: \.self) { index in
+            let (color, label) = entries[index]
+            HStack(spacing: 5) {
+                RoundedRectangle(cornerRadius: 3)
+                    .fill(color)
+                    .frame(width: 10, height: 10)
+                    .overlay(RoundedRectangle(cornerRadius: 3).strokeBorder(Theme.cardStroke, lineWidth: 1))
+                Text(label).font(.caption2).foregroundStyle(Theme.secondaryText)
+            }
+        }
     }
 }
 
@@ -757,48 +822,24 @@ private struct MuscleHeatCard: View {
 
     var body: some View {
         CardSection(title: "Muscle heat") {
-            HStack(alignment: .top, spacing: 24) {
-                figure(BodyMap.frontPaths, "Front")
-                figure(BodyMap.backPaths, "Back")
-            }
-            .frame(maxWidth: 340)              // keeps the figures human-scaled on wide screens
-            .frame(maxWidth: .infinity)        // …while centring them in the card
-            .padding(.top, 4)
+            BodyMapPair(accessibilityName: "Muscle recovery map", colorForMuscle: heat.color(for:))
 
             if heat.hasData {
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: 14) {
-                        legendItem(WeeklyMuscleHeat.low, "Low")
-                        legendItem(WeeklyMuscleHeat.onTarget, "On target")
-                        legendItem(WeeklyMuscleHeat.high, "High")
-                        legendItem(WeeklyMuscleHeat.over, "Fatigued")
-                    }
+                VStack(spacing: 8) {
+                    BodyMapLegend(entries: [
+                        (WeeklyMuscleHeat.low, "Low"),
+                        (WeeklyMuscleHeat.onTarget, "On target"),
+                        (WeeklyMuscleHeat.high, "High"),
+                        (WeeklyMuscleHeat.over, "Fatigued")
+                    ])
                     Text("Last 7 days · cools as muscles recover")
                         .font(.caption).foregroundStyle(Theme.secondaryText)
+                        .multilineTextAlignment(.center)
                 }
             } else {
                 Text("No workouts in the last 7 days — complete a session to light this up.")
                     .font(.caption).foregroundStyle(Theme.secondaryText)
             }
-        }
-    }
-
-    private func figure(_ regions: [(Muscle, Path)], _ label: LocalizedStringKey) -> some View {
-        VStack(spacing: 8) {
-            BodyMapFigure(regions: regions, accessibilityName: "Muscle recovery map",
-                          colorForMuscle: heat.color(for:))
-            Text(label).font(.caption2).foregroundStyle(Theme.secondaryText)
-        }
-        .frame(maxWidth: .infinity)
-    }
-
-    private func legendItem(_ color: Color, _ label: LocalizedStringKey) -> some View {
-        HStack(spacing: 5) {
-            RoundedRectangle(cornerRadius: 3)
-                .fill(color)
-                .frame(width: 10, height: 10)
-                .overlay(RoundedRectangle(cornerRadius: 3).strokeBorder(Theme.cardStroke, lineWidth: 1))
-            Text(label).font(.caption2).foregroundStyle(Theme.secondaryText)
         }
     }
 }
@@ -852,21 +893,20 @@ private struct StrengthBalanceCard: View {
         VStack(alignment: .leading, spacing: 22) {
             CardSection(title: "Strength map") {
                 if assessment.hasData {
-                    HStack(alignment: .top, spacing: 24) {
-                        figure(BodyMap.frontPaths, "Front")
-                        figure(BodyMap.backPaths, "Back")
+                    BodyMapPair(accessibilityName: "Muscle strength map") { muscle in
+                        StrengthMuscleScale.color(for: assessment.muscleScores[muscle])
                     }
-                    .frame(maxWidth: 340)
-                    .frame(maxWidth: .infinity)
-                    .padding(.top, 4)
 
-                    HStack(spacing: 14) {
-                        legendItem(StrengthMuscleScale.developing, "Developing")
-                        legendItem(StrengthMuscleScale.atLevel, "At level")
-                        legendItem(StrengthMuscleScale.ahead, "Ahead")
+                    VStack(spacing: 8) {
+                        BodyMapLegend(entries: [
+                            (StrengthMuscleScale.developing, "Developing"),
+                            (StrengthMuscleScale.atLevel, "At level"),
+                            (StrengthMuscleScale.ahead, "Ahead")
+                        ])
+                        Text("100 = your \(experience.display.lowercased()) strength standard · best performances from the last 12 weeks")
+                            .font(.caption).foregroundStyle(Theme.secondaryText)
+                            .multilineTextAlignment(.center)
                     }
-                    Text("100 = your \(experience.display.lowercased()) strength standard · best performances from the last 12 weeks")
-                        .font(.caption).foregroundStyle(Theme.secondaryText)
 
                     if !assessment.ignoredExerciseNames.isEmpty {
                         Label("Not scored: \(shortList(assessment.ignoredExerciseNames)). These movements do not have a comparable Werk strength standard.",
@@ -892,16 +932,6 @@ private struct StrengthBalanceCard: View {
                 }
             }
         }
-    }
-
-    private func figure(_ regions: [(Muscle, Path)], _ label: LocalizedStringKey) -> some View {
-        VStack(spacing: 8) {
-            BodyMapFigure(regions: regions, accessibilityName: "Muscle strength map") { muscle in
-                StrengthMuscleScale.color(for: assessment.muscleScores[muscle])
-            }
-            Text(label).font(.caption2).foregroundStyle(Theme.secondaryText)
-        }
-        .frame(maxWidth: .infinity)
     }
 
     @ViewBuilder private func pairView(_ pair: StrengthBalance.PairAssessment) -> some View {
@@ -1005,15 +1035,6 @@ private struct StrengthBalanceCard: View {
         let unique = Array(Set(names)).sorted()
         guard unique.count > 2 else { return unique.joined(separator: " + ") }
         return unique.prefix(2).joined(separator: " + ") + " +\(unique.count - 2)"
-    }
-
-    private func legendItem(_ color: Color, _ label: LocalizedStringKey) -> some View {
-        HStack(spacing: 5) {
-            RoundedRectangle(cornerRadius: 3)
-                .fill(color).frame(width: 10, height: 10)
-                .overlay(RoundedRectangle(cornerRadius: 3).strokeBorder(Theme.cardStroke, lineWidth: 1))
-            Text(label).font(.caption2).foregroundStyle(Theme.secondaryText)
-        }
     }
 }
 
