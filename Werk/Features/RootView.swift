@@ -83,6 +83,8 @@ struct MainTabView: View {
             HistoryView(programme: programme)
                 .tabItem { Label("Log", systemImage: "list.bullet.rectangle.portrait") }.tag(2)
         }
+        // Keep the same wash behind the native bars during tab changes.
+        .background { if Theme.isBento { ThemeCanvas() } }
         // A scroll in either split pane must not resize the shared tab bar/safe area.
         .tabBarMinimizeBehavior(
             WerkLayout.columnCount(forContainerWidth: containerWidth) == 2 ? .never : .automatic)

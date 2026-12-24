@@ -22,7 +22,7 @@ struct ProgrammeView: View {
 
     var body: some View {
         let schedule = ProgrammeSchedule(programme: programme, sessions: sessions)
-        WerkScreen(title: "Block", chromeProgramme: programme, coachID: "block.coach", titleMode: .inline) {
+        WerkScreen(title: Theme.isBento ? "" : "Block", chromeProgramme: programme, coachID: "block.coach", titleMode: .inline) {
             VStack(alignment: .leading, spacing: 10) {
                 if Theme.isBento { Text("Active programme").microLabel() }
                 Text(CoachCopy.display(programme.title))
@@ -40,7 +40,7 @@ struct ProgrammeView: View {
                           sessions: sessions.filter { $0.week == schedule.week })
                 .werkFullWidth()
 
-            if Theme.isBento { planTiles(schedule).werkFullWidth() }
+            if Theme.isBento { planTiles.werkFullWidth() }
 
             if programme.isRebuild {
                 RebuildRecoveryQueue(programme: programme)
@@ -108,28 +108,37 @@ struct ProgrammeView: View {
         .accessibilityHidden(true)
     }
 
-    private func planTiles(_ schedule: ProgrammeSchedule) -> some View {
-        let days = programme.sortedDays
-        let trained = days.filter { [.completed, .travel].contains(schedule.status(for: $0.dayIndex)) }.count
-        return HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("This week").microLabel()
-                Text("\(trained)/\(days.count) trained")
-                    .font(.headline.monospacedDigit()).foregroundStyle(Theme.ink)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-            .padding(16).bentoCard(glow: Theme.steel)
-            Button { sheet = .details } label: {
-                VStack(alignment: .leading, spacing: 8) {
-                    Image(systemName: "doc.text").foregroundStyle(Theme.secondaryText)
-                    Text("Plan details").font(.headline).foregroundStyle(Theme.ink)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-                .padding(16).bentoCard()
-            }
-            .buttonStyle(WerkPressStyle())
+    private var planTiles: some View {
+        HStack(spacing: 12) {
+            planTile("Plan details", detail: "\(programme.sortedDays.count) days/wk · \(programme.totalWeeks) wks",
+                     icon: "doc.text", glow: Theme.steel, destination: .details)
+            planTile("Edit programme", detail: "Schedule and units",
+                     icon: "slider.horizontal.3", glow: Theme.copper, destination: .edit)
         }
         .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func planTile(_ title: LocalizedStringKey, detail: String, icon: String,
+                          glow: Color, destination: Sheet) -> some View {
+        Button { sheet = destination } label: {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Image(systemName: icon).foregroundStyle(glow)
+                    Spacer()
+                    Image(systemName: "chevron.right").font(.caption.weight(.semibold))
+                }
+                .accessibilityHidden(true)
+                .padding(.bottom, 4)
+                Text(title).font(.subheadline.bold()).foregroundStyle(Theme.ink)
+                Text(detail).font(.caption)
+            }
+            .foregroundStyle(Theme.secondaryText)
+            .multilineTextAlignment(.leading)
+            .minimumScaleFactor(0.85)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .padding(15).bentoCard(glow: glow)
+        }
+        .buttonStyle(WerkPressStyle())
     }
 
     private func progress(_ schedule: ProgrammeSchedule) -> String {
@@ -212,7 +221,7 @@ private struct BlockWorkouts: View {
                         }
                     }
                     .padding(.horizontal, Theme.isBento ? 16 : 0)
-                    .bentoCard(glow: next ? Theme.accent : nil)
+                    .bentoCard(glow: next ? Theme.copper : nil)
                 }
                 if !Theme.isBento { hairline }
             }
@@ -240,11 +249,13 @@ private struct BlockWorkouts: View {
                 $0.dayIndex == day.dayIndex && $0.isComplete && !$0.isSkipped && !$0.isBonus
                     && $0.countsTowardProgrammeWeek && $0.isTravel == (status == .travel)
             }.max { $0.date < $1.date }
-            guard let workout else { return "" }
+            let prefix = status == .travel ? "Covered by travel" : "Completed"
+            guard let workout else { return prefix }
             let date = workout.date.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated))
-            return workout.durationSeconds > 0 ? "\(date) · \(Format.duration(workout.durationSeconds))" : date
+            let minutes = max(1, workout.durationSeconds / 60)
+            return "\(prefix) \(date)" + (workout.durationSeconds > 0 ? " · \(minutes)m" : "")
         }
-        if status == .skipped { return "" }
+        if status == .skipped { return "Skipped" }
         let lifts = day.sortedPrescriptions.filter { !$0.oneOff }
         let sets = lifts.reduce(0) { sum, p in
             sum + (programme.isRebuild
@@ -265,12 +276,22 @@ private struct BlockWorkouts: View {
             }
         } label: {
             HStack(spacing: 14) {
-                Image(systemName: status.symbol)
-                    .font(.title2).foregroundStyle(status == .completed ? completedColour : colour)
-                    .frame(width: 26).accessibilityHidden(true)
+                if !Theme.isBento {
+                    Image(systemName: status.symbol)
+                        .font(.title2).foregroundStyle(status == .completed ? completedColour : colour)
+                        .frame(width: 26).accessibilityHidden(true)
+                }
                 VStack(alignment: .leading, spacing: 5) {
-                    if Theme.isBento { Text(status.title).microLabel(colour) }
-                    Text(day.name).font(.title3.weight(.semibold)).tracking(-0.4)
+                    if Theme.isBento && status == .next { Text(status.title).microLabel(colour) }
+                    HStack(spacing: 7) {
+                        Text(day.name)
+                            .font(Theme.isBento ? Theme.displayFont(size: 19) : .title3.weight(.semibold))
+                            .tracking(-0.4)
+                        if Theme.isBento && (status == .completed || status == .travel) {
+                            Image(systemName: status.symbol).font(.subheadline)
+                                .foregroundStyle(Theme.sage).accessibilityHidden(true)
+                        }
+                    }
                     if Theme.isBento {
                         let detail = summary(day, status: status)
                         if !detail.isEmpty {
@@ -282,13 +303,13 @@ private struct BlockWorkouts: View {
                     }
                 }
                 Spacer(minLength: 0)
-                Image(systemName: isOpen && !wide ? "chevron.up" : wide ? "chevron.right" : "chevron.down")
+                Image(systemName: isOpen && !wide ? "chevron.up" : wide || Theme.isBento ? "chevron.right" : "chevron.down")
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(isOpen ? Theme.ink : Theme.secondaryText)
                     .accessibilityHidden(true)
             }
             .multilineTextAlignment(.leading)
-            .padding(.vertical, 19)
+            .padding(.vertical, Theme.isBento ? 16 : 19)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

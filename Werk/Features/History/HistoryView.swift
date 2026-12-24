@@ -39,11 +39,12 @@ struct HistoryView: View {
     }
 
     var body: some View {
-        WerkScreen(title: "Log", chromeProgramme: programme, coachID: "log.coach") {
+        WerkScreen(title: "Log", chromeProgramme: programme, coachID: "log.coach",
+                   titleMode: Theme.isBento ? .inline : .large) {
             Picker("View", selection: $tab) {
                 ForEach(Tab.allCases.filter { Theme.isBento || $0 != .overview }, id: \.self) { Text($0.rawValue).tag($0) }
             }
-            .pickerStyle(.segmented).controlSize(.large)
+            .pickerStyle(.segmented).controlSize(Theme.isBento ? .regular : .large)
             .werkReadableWidth().werkFullWidth()
 
             if sessions.isEmpty && tab != .overview {
@@ -57,8 +58,7 @@ struct HistoryView: View {
             } else {
                 switch tab {
                 case .overview:
-                    LogOverview(programme: programme, sessions: sessions,
-                                adherence: BlockAdherence(programme: programme, sessions: resolvedSessions),
+                    LogOverview(programme: programme, sessions: resolvedSessions,
                                 experience: profiles.first?.experience ?? .intermediate, displayUnits: displayUnits,
                                 showWorkouts: { tab = .workouts }, showLifts: { tab = .lifts })
                         .werkReadableWidth().werkFullWidth()
@@ -262,7 +262,7 @@ struct HistoryView: View {
 
     private func metric(_ count: Int, _ title: LocalizedStringKey) -> some View {
         VStack(spacing: 8) {
-            Text("\(count)").font(.title.bold()).tracking(-1)
+            Text("\(count)").font(Theme.isBento ? Theme.heroNumberFont(size: 30) : .title.bold()).tracking(-1)
                 .lineLimit(1).minimumScaleFactor(0.7)
             Text(title).font(.subheadline).foregroundStyle(Theme.secondaryText)
         }
@@ -404,7 +404,6 @@ struct HistoryView: View {
 private struct LogOverview: View {
     let programme: Programme
     let sessions: [WorkoutSession]
-    let adherence: BlockAdherence
     let experience: Experience
     let displayUnits: Units
     let showWorkouts: () -> Void
@@ -412,26 +411,42 @@ private struct LogOverview: View {
     @State private var showRecovery = false
     @Environment(\.dynamicTypeSize) private var typeSize
 
+    private var conversion: UnitConvert { UnitConvert(stored: programme.units, display: displayUnits) }
+    private var unit: String { displayUnits.display.lowercased() }
+
     var body: some View {
-        let weekly = WeeklyHardSets.series(in: sessions)
-        let trend = LiftTrend.series(in: sessions).first
-        let heat = WeeklyMuscleHeat(sessions: sessions, programme: programme, experience: experience)
-        VStack(spacing: 12) {
-            weeklyChart(weekly)
-            let columns = Array(repeating: GridItem(.flexible(), spacing: 12), count: typeSize.isAccessibilitySize ? 1 : 2)
-            LazyVGrid(columns: columns, spacing: 12) {
-                Button(action: showWorkouts) { recent }
-                Button(action: showLifts) { progression(trend) }
-                adherenceTile
-                Button { showRecovery = true } label: { recovery(heat) }
+        let now = Date()
+        let metrics = LogMetrics(programme: programme, sessions: sessions, experience: experience, now: now)
+        let workouts = sessions.filter { $0.isComplete && !$0.isSkipped && $0.recoveryActivity.isEmpty && $0.date <= now }
+        let row = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 12)) : AnyLayout(HStackLayout(spacing: 12))
+        VStack(spacing: 14) {
+            weeklyChart(metrics)
+            TrainingArc(readiness: metrics.readiness)
+            VStack(spacing: 6) {
+                Text(metrics.headline).font(Theme.displayFont(size: 24)).tracking(-0.6)
+                    .accessibilityAddTraits(.isHeader)
+                Text(metrics.detail).font(.subheadline).foregroundStyle(Theme.secondaryText)
+                    .lineLimit(typeSize.isAccessibilitySize ? nil : 1).minimumScaleFactor(0.8)
             }
-            .buttonStyle(WerkPressStyle())
+            .multilineTextAlignment(.center)
+            .padding(.bottom, 6)
+            row {
+                Button(action: showWorkouts) { recent(workouts) }
+                Button(action: showLifts) { progression(metrics.trend) }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            row {
+                adherenceTile(metrics.adherence)
+                Button { showRecovery = true } label: { recovery(metrics.muscles) }
+            }
+            .fixedSize(horizontal: false, vertical: true)
         }
+        .buttonStyle(WerkPressStyle())
         .foregroundStyle(Theme.ink)
         .monospacedDigit()
         .sheet(isPresented: $showRecovery) {
             WerkScreen(title: "Muscle recovery", titleMode: .inline) {
-                MuscleHeatCard(sessions: sessions, programme: programme, experience: experience)
+                MuscleHeatCard(sessions: workouts, programme: programme, experience: experience)
                     .werkReadableWidth().werkFullWidth()
             } trailing: {
                 ToolbarItem(id: "recovery.done", placement: .confirmationAction) {
@@ -441,119 +456,263 @@ private struct LogOverview: View {
         }
     }
 
-    private func weeklyChart(_ weeks: [WeeklyHardSets]) -> some View {
+    private func weeklyChart(_ metrics: LogMetrics) -> some View {
+        let weeks = metrics.weeks
         let peak = CGFloat(max(1, weeks.map(\.count).max() ?? 0))
-        return VStack(alignment: .leading, spacing: 14) {
-            Text("Weekly hard sets").microLabel()
-            HStack(alignment: .bottom, spacing: 8) {
+        return VStack(spacing: 0) {
+            HStack(alignment: .bottom, spacing: 10) {
                 ForEach(weeks) { week in
                     let current = week.start == weeks.last?.start
-                    VStack(spacing: 6) {
-                        Text("\(week.count)").font(Theme.metricFont(size: 14))
-                        RoundedRectangle(cornerRadius: 5)
-                            .fill(Theme.steel.opacity(week.count == 0 ? 0.18 : current ? 1 : 0.62))
-                            .frame(maxWidth: 34)
-                            .frame(height: max(2, 72 * CGFloat(week.count) / peak))
-                        Text(week.start, format: .dateTime.day().month(.abbreviated))
-                            .font(.caption2).lineLimit(1).minimumScaleFactor(0.72)
-                            .foregroundStyle(current ? Theme.ink : Theme.secondaryText)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel("Week of \(week.start.formatted(date: .abbreviated, time: .omitted)), \(week.count) hard sets")
+                    let height = week.count > 0 ? max(28, 84 * CGFloat(week.count) / peak) : 3
+                    UnevenRoundedRectangle(topLeadingRadius: 6, topTrailingRadius: 6)
+                        .fill((current ? Theme.amber : Theme.steel).opacity(week.count > 0 ? 1 : 0.28))
+                        .frame(maxWidth: 34)
+                        .frame(height: height)
+                        .overlay(alignment: .top) {
+                            if week.count > 0 {
+                                Text("\(week.count)")
+                                    .font(.system(size: 11, weight: .bold).monospacedDigit())
+                                    .foregroundStyle(Theme.background).lineLimit(1).minimumScaleFactor(0.7)
+                                    .frame(maxWidth: .infinity, minHeight: 18)
+                                    .background(Theme.ink, in: Capsule()).padding(4)
+                            }
+                        }
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("Week of \(week.start.formatted(date: .abbreviated, time: .omitted)), \(week.count) hard sets")
                 }
             }
-            Text(programme.isRebuild
-                 ? "Completed rep sets at confirmed RIR 2 or below."
-                 : "Completed rep sets at RIR 2 or below. New sets use target RIR.")
-                .font(.caption).foregroundStyle(Theme.secondaryText)
+            .frame(minHeight: weeks.contains(where: { $0.count > 0 }) ? 84 : 16, alignment: .bottom)
+            Theme.hairline.frame(height: 1)
+            HStack(spacing: 9) {
+                Circle().fill(Theme.steel).frame(width: 8, height: 8)
+                Text("Weekly hard sets")
+                Text("·").foregroundStyle(Theme.secondaryText)
+                Text("Target \(metrics.target)").foregroundStyle(Theme.amber)
+            }
+            .font(.footnote).lineLimit(1).minimumScaleFactor(0.8).padding(.vertical, 9)
+            Theme.hairline.frame(height: 1)
         }
-        .padding(18)
-        .bentoCard(glow: Theme.steel)
     }
 
-    private func tile<Content: View>(_ title: LocalizedStringKey, icon: String, glow: Color,
+    private func tile<Content: View>(_ title: LocalizedStringKey, glow: Color,
+                                    alignment: UnitPoint = .topLeading,
                                     @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 9) {
-            Image(systemName: icon).font(.headline).foregroundStyle(glow).accessibilityHidden(true)
-            Text(title).font(.subheadline.weight(.semibold))
+        VStack(alignment: .leading, spacing: 10) {
+            Text(title).microLabel(Theme.ink.opacity(0.78)).minimumScaleFactor(0.8)
+                .lineLimit(1)
             content()
         }
         .multilineTextAlignment(.leading)
-        .frame(maxWidth: .infinity, minHeight: 136, alignment: .topLeading)
-        .padding(15)
-        .bentoCard(glow: glow)
+        .frame(maxWidth: .infinity, minHeight: 132, maxHeight: .infinity, alignment: .topLeading)
+        .padding(14)
+        .bentoCard(glow: glow, alignment: alignment)
         .accessibilityElement(children: .combine)
     }
 
-    private var recent: some View {
-        tile("Recent Sessions", icon: "clock", glow: Theme.accent) {
-            if !sessions.isEmpty {
-                ForEach(Array(sessions.suffix(2).reversed()), id: \.persistentModelID) { session in
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(session.dayName).font(.subheadline.weight(.medium)).lineLimit(1)
-                        Text(session.date, format: .dateTime.weekday(.abbreviated).day().month(.abbreviated))
-                            .font(.caption).foregroundStyle(Theme.secondaryText)
-                    }
-                }
-            } else {
+    private func recent(_ workouts: [WorkoutSession]) -> some View {
+        let latest = Array(workouts.suffix(3).reversed())
+        return tile("Recent Sessions", glow: Theme.steel) {
+            if latest.isEmpty {
                 Text("No sessions yet").font(.footnote).foregroundStyle(Theme.secondaryText)
+            }
+            ForEach(latest, id: \.persistentModelID) { session in
+                if session !== latest.first { Theme.hairline.frame(height: 0.75) }
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(session.dayName).font(.subheadline.weight(.semibold)).lineLimit(1)
+                    Text(sessionDetail(session))
+                        .font(.caption).foregroundStyle(Theme.secondaryText)
+                        .lineLimit(1).minimumScaleFactor(0.75)
+                }
             }
         }
     }
 
+    private func sessionDetail(_ session: WorkoutSession) -> String {
+        let weekday = session.date.formatted(.dateTime.weekday(.abbreviated))
+        let duration = session.durationSeconds > 0 ? " · \(max(1, session.durationSeconds / 60))m" : ""
+        let load = conversion.toDisplay(LogMetrics.tonnage(session))
+        let volume = load > 0 ? " · \(load.formatted(.number.precision(.fractionLength(0)))) \(unit)" : ""
+        return weekday + duration + volume
+    }
+
     private func progression(_ trend: LiftTrend?) -> some View {
-        tile("Lift Progression", icon: "chart.line.uptrend.xyaxis", glow: Theme.amber) {
-            if let trend, let latest = trend.points.last {
-                let conversion = UnitConvert(stored: programme.units, display: displayUnits)
-                let value = conversion.toDisplay(latest.e1rm)
-                let estimate = value.formatted(.number.precision(.fractionLength(0...1)))
-                Text("\(estimate) \(displayUnits.display.lowercased()) e1RM")
-                    .font(Theme.metricFont(size: 18)).lineLimit(1).minimumScaleFactor(0.7)
-                Text(trend.exercise).font(.caption).foregroundStyle(Theme.secondaryText).lineLimit(2)
-                if let first = trend.points.first, trend.points.count > 1 {
-                    let delta = conversion.toDisplay(latest.e1rm - first.e1rm)
-                    let change = delta.formatted(.number.precision(.fractionLength(0...1)).sign(strategy: .always()))
-                    Text("\(change) \(displayUnits.display.lowercased()) since first lift")
-                        .font(.caption2).foregroundStyle(Theme.secondaryText)
+        tile("Lift Progression", glow: Theme.copper, alignment: .topTrailing) {
+            if let trend, let first = trend.points.first, let latest = trend.points.last {
+                Text(trend.exercise).font(.subheadline.weight(.semibold)).lineLimit(2)
+                let delta = conversion.toDisplay(latest.e1rm - first.e1rm)
+                let amount = trend.points.count > 1 ? delta : conversion.toDisplay(latest.e1rm)
+                let value = amount.formatted(.number.precision(.fractionLength(0...1)))
+                HStack(alignment: .firstTextBaseline, spacing: 4) {
+                    Text(delta > 0 ? "+\(value)" : value).font(Theme.heroNumberFont(size: 26))
+                    Text("\(unit) e1RM").font(.caption).foregroundStyle(Theme.secondaryText)
                 }
+                .lineLimit(1).minimumScaleFactor(0.75)
+                LiftSparkline(points: trend.points)
+                    .frame(minHeight: 54, maxHeight: .infinity)
+                    .accessibilityHidden(true)
             } else {
                 Text("Log a lift to see its trend").font(.footnote).foregroundStyle(Theme.secondaryText)
             }
         }
     }
 
-    private var adherenceTile: some View {
-        tile("Block Adherence", icon: "calendar", glow: Theme.steel) {
-            HStack(spacing: 10) {
-                ZStack {
-                    ForEach(0..<20, id: \.self) { index in
-                        Circle().trim(from: CGFloat(index) / 20, to: (CGFloat(index) + 0.76) / 20)
-                            .stroke(Double(index) < ((adherence.fraction ?? 0) * 20).rounded()
-                                    ? Theme.steel : Theme.hairline, lineWidth: 4)
+    private func adherenceTile(_ adherence: BlockAdherence) -> some View {
+        tile("Block Adherence", glow: Theme.steel) {
+            HStack(alignment: .firstTextBaseline, spacing: 5) {
+                Text("\(adherence.trained) / \(adherence.resolved)").font(Theme.heroNumberFont(size: 30))
+                Text("sessions").font(.caption).foregroundStyle(Theme.secondaryText)
+            }
+            .lineLimit(1).minimumScaleFactor(0.7)
+            if let fraction = adherence.fraction {
+                Text("\(fraction.formatted(.percent.precision(.fractionLength(0)))) on-plan")
+                    .font(.subheadline)
+            } else {
+                Text("No sessions due yet").font(.caption).foregroundStyle(Theme.secondaryText)
+            }
+            Spacer(minLength: 0)
+            GeometryReader { proxy in
+                let step = proxy.size.width / CGFloat(max(1, adherence.slots.count))
+                HStack(spacing: 0) {
+                    ForEach(adherence.slots.indices, id: \.self) { index in
+                        let slot = adherence.slots[index]
+                        Circle().fill(slot == .trained ? Theme.steel : slot == .skipped ? Theme.amber : Theme.actionStroke)
+                            .frame(width: min(9, step * 0.76), height: 9)
+                            .frame(width: step)
                     }
                 }
-                .rotationEffect(.degrees(-90)).frame(width: 30, height: 30)
-                .accessibilityHidden(true)
-                Text(adherence.fraction.map { $0.formatted(.percent.precision(.fractionLength(0))) } ?? "—")
-                    .font(Theme.metricFont(size: 22)).lineLimit(1).minimumScaleFactor(0.75)
             }
-            Text("\(adherence.trained) trained · \(adherence.resolved - adherence.trained) skipped")
-                .font(.caption).foregroundStyle(Theme.secondaryText)
+            .frame(height: 10)
+            .accessibilityHidden(true)
         }
     }
 
-    private func recovery(_ heat: WeeklyMuscleHeat) -> some View {
-        let high = heat.volume.credits.filter { muscle, credit in
-            credit >= MuscleFatigue.bands(for: muscle, experience: experience).mav
-        }.count
-        let fresh = heat.hasData && high == 0 && heat.volume.credits.allSatisfy { muscle, credit in
-            credit < MuscleFatigue.bands(for: muscle, experience: experience).mev
+    private func recovery(_ muscles: [LogMetrics.Recovery]) -> some View {
+        tile("Muscle Recovery", glow: Theme.copper, alignment: .bottom) {
+            if muscles.isEmpty {
+                Text("No sets in the last 7 days").font(.footnote).foregroundStyle(Theme.secondaryText)
+            }
+            ForEach(muscles) { muscle in
+                VStack(spacing: 5) {
+                    HStack {
+                        Text(muscle.muscle.display)
+                        Spacer(minLength: 2)
+                        Text(muscle.fraction, format: .percent.precision(.fractionLength(0)))
+                            .foregroundStyle(Theme.secondaryText)
+                    }
+                    .font(.footnote).lineLimit(1).minimumScaleFactor(0.75)
+                    GeometryReader { proxy in
+                        Capsule().fill(Theme.actionStroke)
+                        Capsule().fill(muscle.fraction < 0.4 ? Theme.amber : Theme.sage)
+                            .frame(width: proxy.size.width * CGFloat(muscle.fraction))
+                    }
+                    .frame(height: 5)
+                }
+            }
         }
-        return tile("Muscle Recovery", icon: "figure.strengthtraining.traditional", glow: Theme.steel) {
-            Text(!heat.hasData ? "No data" : fresh ? "Fresh" : high > 0 ? "High load" : "On target")
-                .font(.headline).foregroundStyle(fresh ? Theme.sage : high > 0 ? Theme.amber : Theme.ink)
-            Text("7-day muscle map").font(.caption).foregroundStyle(Theme.secondaryText)
+    }
+}
+
+private struct TrainingArc: View {
+    let readiness: TrainingReadiness
+
+    var body: some View {
+        ZStack(alignment: .bottom) {
+            GeometryReader { proxy in
+                // Keep the crown and end caps level as the available width changes.
+                let halfWidth = max(1, proxy.size.width / 2 - 14)
+                let rise = min(halfWidth, 112)
+                let radius = (halfWidth * halfWidth + rise * rise) / (2 * rise)
+                let centre = CGPoint(x: proxy.size.width / 2, y: radius + 48)
+                let sweep = 2 * atan(rise / halfWidth)
+                let third = 2 * sweep / 3
+                let gap = 16 / radius
+                segment(centre, radius, -third, third - gap, readiness.volume, Theme.sage, "dumbbell.fill")
+                segment(centre, radius, 0, third - gap, readiness.recovery, Theme.amber, "moon.fill")
+                segment(centre, radius, third, third - gap, readiness.consistency, Theme.steel, "checkmark")
+            }
+            VStack(spacing: 1) {
+                Text(readiness.score.map(String.init) ?? "—")
+                    .font(Theme.heroNumberFont(size: 54)).tracking(-1.8)
+                Text(readiness.status).microLabel(Theme.ink.opacity(0.76))
+            }
+        }
+        .frame(maxWidth: 440).frame(height: 170)
+        .accessibilityElement(children: .combine)
+        .accessibilityHint("Training score based on weekly hard sets, recent muscle load and block adherence")
+    }
+
+    private func segment(_ centre: CGPoint, _ radius: CGFloat, _ angle: CGFloat, _ length: CGFloat,
+                         _ fraction: Double, _ colour: Color, _ icon: String) -> some View {
+        let start = Double(angle - length / 2) - .pi / 2
+        let stroke = StrokeStyle(lineWidth: 7, lineCap: .round)
+        // On compact displays move the side badges along the outer arc,
+        // keeping their edges within the chart without touching the stroke.
+        let badgeRadius = radius + 30
+        let limit = max(0, centre.x - 18)
+        let x = min(limit, max(-limit, badgeRadius * sin(angle)))
+        let y = sqrt(max(0, badgeRadius * badgeRadius - x * x))
+        let arc = Path { path in
+            path.addArc(center: centre, radius: radius, startAngle: .radians(start),
+                        endAngle: .radians(start + Double(length)), clockwise: false)
+        }
+        return ZStack(alignment: .topLeading) {
+            arc.stroke(Color.white.opacity(0.14), style: stroke)
+            if fraction > 0 {
+                arc.trimmedPath(from: 0, to: CGFloat(fraction)).stroke(colour, style: stroke)
+            }
+            Image(systemName: icon)
+                .font(.system(size: 14, weight: .semibold))
+                .frame(width: 34, height: 34)
+                .background(Theme.elevated.opacity(0.88), in: Circle())
+                .overlay(Circle().strokeBorder(Theme.actionStroke))
+                .position(x: centre.x + x, y: centre.y - y)
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+private struct LiftSparkline: View {
+    let points: [LiftTrend.Point]
+
+    var body: some View {
+        GeometryReader { proxy in
+            let samples = coordinates(in: proxy.size)
+            if let start = samples.first, let end = samples.last {
+                let curve = makeCurve(through: samples)
+                Path { area in
+                    area.addPath(curve)
+                    area.addLine(to: CGPoint(x: end.x, y: proxy.size.height))
+                    area.addLine(to: CGPoint(x: start.x, y: proxy.size.height))
+                    area.closeSubpath()
+                }
+                .fill(LinearGradient(colors: [Theme.amber.opacity(0.32), .clear],
+                                     startPoint: .top, endPoint: .bottom))
+                curve.stroke(Theme.amber, style: StrokeStyle(lineWidth: 2.3, lineCap: .round))
+                Circle().fill(Theme.amber).frame(width: 8, height: 8)
+                    .shadow(color: Theme.amber, radius: 5).position(end)
+            }
+        }
+    }
+
+    private func coordinates(in size: CGSize) -> [CGPoint] {
+        let values = points.map(\.e1rm)
+        guard let low = values.min(), let high = values.max() else { return [] }
+        return values.enumerated().map { index, value in
+            let progress = values.count > 1 ? CGFloat(index) / CGFloat(values.count - 1) : 0.5
+            let level = high > low ? CGFloat((high - value) / (high - low)) : 0.5
+            return CGPoint(x: 5 + progress * max(0, size.width - 10), y: 6 + level * max(0, size.height - 14))
+        }
+    }
+
+    // Horizontal tangents keep the line inside the measured range even at local peaks.
+    private func makeCurve(through samples: [CGPoint]) -> Path {
+        Path { path in
+            guard let first = samples.first else { return }
+            path.move(to: first)
+            for (a, b) in zip(samples, samples.dropFirst()) {
+                let mid = (a.x + b.x) / 2
+                path.addCurve(to: b, control1: CGPoint(x: mid, y: a.y), control2: CGPoint(x: mid, y: b.y))
+            }
         }
     }
 }
@@ -616,8 +775,9 @@ struct LiftOverview: View {
                 if let latest = points.last {
                     HStack(alignment: .firstTextBaseline, spacing: 7) {
                         Text(conversion.toDisplay(latest.e1rm), format: .number.precision(.fractionLength(1)))
-                            .font(.largeTitle.bold()).tracking(-1.4)
+                            .font(Theme.isBento ? Theme.heroNumberFont(size: 36) : .largeTitle.bold()).tracking(-1.4)
                         Text("\(displayUnits.display.lowercased()) e1RM").font(.subheadline)
+                            .foregroundStyle(Theme.isBento ? Theme.secondaryText : Theme.ink)
                         if latest.hasRecord { RecordTag() }
                     }
                     LiftTrendChart(points: points, conversion: conversion)

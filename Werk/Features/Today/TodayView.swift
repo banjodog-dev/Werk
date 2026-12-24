@@ -121,7 +121,7 @@ struct TodayView: View {
     private var isLive: Bool { session?.startedAt != nil }
 
     private var navigationTitle: String {
-        if Theme.isBento { return "Train" }
+        if Theme.isBento { return "" }
         return isLive ? DayNaming.sanitized(session?.dayName ?? "Werk") : "Werk"
     }
 
@@ -206,7 +206,8 @@ struct TodayView: View {
             // keeps the bar height fixed so each pane scrolls on its own.
             .navigationBarTitleDisplayMode(isSplit || isLive || Theme.isBento ? .inline : .large)
             .toolbarColorScheme(Theme.colorScheme, for: .navigationBar)
-            .toolbarBackgroundVisibility(isSplit || isLive ? .visible : .automatic, for: .navigationBar)
+            .toolbarBackground(Theme.isBento ? .hidden : isSplit || isLive ? .visible : .automatic,
+                               for: .navigationBar)
             .toolbarBackgroundVisibility(isSplit ? .visible : .automatic, for: .tabBar)
             .modifier(FixedNavigationBarBehavior(fixed: isSplit || isLive))
             .toolbar {
@@ -776,6 +777,7 @@ private struct SessionScroll: View {
             }
             // Fixed bars in the split: no per-pane scroll edge effect.
             .scrollEdgeEffectHidden(split)
+            .scrollEdgeEffectHidden(split || Theme.isBento, for: .top)
             .frame(maxHeight: .infinity, alignment: .top)
             .werkReadableWidth(split ? WerkLayout.maxTwoColumnWidth : .infinity)
         }
@@ -866,8 +868,8 @@ private struct SessionScroll: View {
 
     private func sessionContent(proxy: ScrollViewProxy, barInCompanion: Bool = false) -> some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 24) {
-                sessionHeader
+            VStack(alignment: .leading, spacing: Theme.isBento ? 14 : 24) {
+                sessionHeader.id("workout-header")
 
                 if session.isBonus {
                     Text("Keep three reps in reserve. Your programme and loads stay the same.")
@@ -886,7 +888,7 @@ private struct SessionScroll: View {
                 if !previewInCompanion { exerciseList }
                 // Only offer completion once the workout is under way — prevents completing (and
                 // progressing on) a freshly-loaded session that was never started.
-                if session.startedAt != nil {
+                if !Theme.isBento && session.startedAt != nil {
                     Button { showCompleteConfirm = true } label: {
                         Text("Complete session").font(.headline)
                             .frame(maxWidth: .infinity).padding(.vertical, 15)
@@ -898,8 +900,8 @@ private struct SessionScroll: View {
                 }
             }
             .padding(.horizontal, 20)
-            .padding(.top, 16)
-            .padding(.bottom, 40)
+            .padding(.top, Theme.isBento ? 6 : 16)
+            .padding(.bottom, Theme.isBento ? 12 : 40)
             .werkReadableWidth()
         }
         // Report unexpected remounts on device.
@@ -922,11 +924,16 @@ private struct SessionScroll: View {
             }
         }
         .safeAreaInset(edge: .bottom) {
-            if !barInCompanion {
-                workoutBar(proxy: proxy)
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-                    .werkReadableWidth()
+            VStack(spacing: 0) {
+                if !barInCompanion {
+                    workoutBar(proxy: proxy)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                }
+                if Theme.isBento {
+                    bottomActions
+                }
             }
+            .werkReadableWidth()
         }
         // Re-sync the timer when returning to the app — the user may have hit ±15s/Skip on the lock
         // screen — and reconcile the workout Live Activity (recreate it if a force-quit orphan was swept).
@@ -940,7 +947,11 @@ private struct SessionScroll: View {
         }
         // Start the workout-scoped Live Activity the moment the workout begins…
         .onChange(of: session.startedAt) { _, started in
-            if started != nil { syncWorkoutActivity() }
+            if started != nil {
+                syncWorkoutActivity()
+                // Start is reachable even after scrolling to the final preview row.
+                if Theme.isBento { proxy.scrollTo("workout-header", anchor: .top) }
+            }
         }
         .onChange(of: session.pausedAt) { _, _ in
             continuationCue = nil
@@ -1028,6 +1039,11 @@ private struct SessionScroll: View {
         let sequence = logsByOrder.keys.sorted()
         let prescriptions = prescriptionsByOrder
         let currentSet = session.startedAt == nil ? nil : WorkoutFlow.nextSet(in: session)
+        let nextOrder = currentSet.flatMap { current in
+            sequence.first { order in
+                order > current.order && logsByOrder[order]?.contains { !$0.isWarmup && !$0.completed } == true
+            }
+        }
         return VStack(alignment: .leading, spacing: 0) {
             if previewInCompanion {
                 AtelierSectionHeader(title: "Exercises").padding(.vertical, 16)
@@ -1049,7 +1065,7 @@ private struct SessionScroll: View {
                                              loggedEarlier: earlier)
                             } else {
                                 exerciseCard(p, order: order, logs: part, number: position + 1,
-                                             currentSet: currentSet, noteLog: noteLog,
+                                             currentSet: currentSet, isNextLift: order == nextOrder, noteLog: noteLog,
                                              loggedEarlier: earlier)
                             }
                         }
@@ -1097,7 +1113,7 @@ private struct SessionScroll: View {
     /// of the slot's sets sit on such cards above, so the live card's set-count control only covers
     /// its own sets.
     private func exerciseCard(_ p: ExercisePrescription, order: Int, logs: [SetLog], number: Int,
-                              currentSet: SetLog?,
+                              currentSet: SetLog?, isNextLift: Bool = false,
                               replacedBy: String? = nil, noteLog: SetLog? = nil,
                               loggedEarlier: Int = 0) -> some View {
         let exerciseID = logs.first(where: { !$0.isWarmup })?.exerciseID ?? logs.first?.exerciseID ?? p.exerciseID
@@ -1109,7 +1125,8 @@ private struct SessionScroll: View {
                             units: programme.units,
                             displayUnits: displayUnits,
                             isActive: session.startedAt != nil,
-                            number: number, currentSet: currentSet, loggedEarlier: loggedEarlier,
+                            number: number, currentSet: currentSet, isNextLift: isNextLift,
+                            loggedEarlier: loggedEarlier,
                             replacedBy: replacedBy,
                             onSwap: { swapTarget = p },
                             onSetCompleted: { log in completedSet(log, restSeconds: p.restSeconds) },
@@ -1143,7 +1160,7 @@ private struct SessionScroll: View {
     /// Shared cue slot: inline above the companion content in book pose, inset otherwise.
     @ViewBuilder private func workoutBar(proxy: ScrollViewProxy, inline: Bool = false) -> some View {
         // Set completion dismisses the keyboard. A late keyboard notification must never hide a cue.
-        if session.isPaused {
+        if session.isPaused && !Theme.isBento {
             HStack {
                 Label("Workout paused", systemImage: "pause.fill")
                     .font(.subheadline.weight(.medium))
@@ -1159,7 +1176,7 @@ private struct SessionScroll: View {
             .padding(.horizontal, 20).padding(.vertical, 12)
             .background(Theme.card, in: RoundedRectangle(cornerRadius: inline ? 16 : 0))
             .padding(.horizontal, inline ? 16 : 0)
-        } else if timer.isActive {
+        } else if timer.isActive && !session.isPaused {
             if !outerRestRail || restPresented {
                 RestTimerBar(timer: timer, contentsVisible: !outerRestRail || restContentsVisible,
                              onCollapse: outerRestRail ? { collapseRestCard() } : nil) {
@@ -1191,23 +1208,82 @@ private struct SessionScroll: View {
         }
     }
 
+    private var startButton: some View {
+        Button { WorkoutService.start(session, context: context) } label: {
+            HStack {
+                Text("Start Workout").font(.headline).tracking(-0.3)
+                Image(systemName: "arrow.right").font(.title3.weight(.semibold))
+            }
+            .frame(maxWidth: .infinity, minHeight: 52)
+            .modifier(WorkoutActionPill(primary: true))
+        }
+        .buttonStyle(WerkPressStyle())
+        .disabled(!RebuildService.canStart(session))
+    }
+
+    // Use the same next-set decision as the highlighted row and Live Activity,
+    // including out-of-order work, session-only substitutions and stopped lifts.
+    private var activeSwapTarget: ExercisePrescription? {
+        guard !session.isPaused, let next = WorkoutFlow.nextSet(in: session) else { return nil }
+        if session.isRebuild && !session.isTravel &&
+            session.sortedLogs.contains(where: { $0.order == next.order && $0.completed }) { return nil }
+        return prescriptionsByOrder[next.order]
+    }
+
+    private var bottomActions: some View {
+        Group {
+            if session.startedAt == nil {
+                startButton
+            } else {
+                let target = activeSwapTarget
+                let canFinish = WorkoutService.canComplete(session)
+                HStack(spacing: 10) {
+                    Button {
+                        if session.isPaused { WorkoutService.resume(session, context: context) }
+                        else { WorkoutService.pause(session, context: context) }
+                    } label: {
+                        Text(session.isPaused ? "Resume" : "Pause")
+                            .frame(maxWidth: .infinity, minHeight: 48)
+                            .modifier(WorkoutActionPill())
+                    }
+                    Button { swapTarget = target } label: {
+                        Text("Swap").frame(maxWidth: .infinity, minHeight: 48)
+                            .modifier(WorkoutActionPill())
+                    }
+                    .disabled(target == nil)
+                    .accessibilityHint("Swap the current exercise")
+                    Button { showCompleteConfirm = true } label: {
+                        Text("Finish")
+                            .foregroundStyle(canFinish ? Theme.inkForeground : Theme.secondaryText)
+                            .frame(maxWidth: .infinity, minHeight: 48)
+                            .modifier(WorkoutActionPill(primary: canFinish))
+                    }
+                    .buttonStyle(WerkPressStyle(dimsWhenDisabled: false))
+                    .disabled(!canFinish)
+                }
+                .buttonStyle(WerkPressStyle())
+                .font(.subheadline.weight(.semibold))
+                .lineLimit(1).minimumScaleFactor(0.75)
+            }
+        }
+        .padding(.horizontal, 20)
+        .padding(.trailing, outerRestRail ? 44 : 0)
+        .padding(.top, 12).padding(.bottom, 8)
+        .background {
+            LinearGradient(colors: [.clear, Theme.background.opacity(0.85), Theme.background],
+                           startPoint: .top, endPoint: .bottom)
+                .padding(.top, -18).ignoresSafeArea(edges: .bottom)
+                .allowsHitTesting(false)
+        }
+    }
+
     private var sessionHeader: some View {
         VStack(alignment: .leading, spacing: session.startedAt == nil ? (Theme.isBento ? 16 : 22) : 10) {
             if session.startedAt == nil {
                 hero
                 if !plan.days.isEmpty || !programme.isRebuild { daySwitcher }
                 if programme.isRebuild && !session.isTravel { recoveryChecks }
-                if Theme.isBento { previewSummary }
-                Button { WorkoutService.start(session, context: context) } label: {
-                    HStack {
-                        Text("Start Workout").font(.headline).tracking(-0.3)
-                        Image(systemName: "arrow.right").font(.title3.weight(.semibold))
-                    }
-                    .frame(maxWidth: .infinity, minHeight: 52)
-                    .modifier(WorkoutActionPill(primary: true))
-                }
-                .buttonStyle(WerkPressStyle())
-                .disabled(!RebuildService.canStart(session))
+                if Theme.isBento { previewSummary } else { startButton }
             } else {
                 WorkoutTimerRow(session: session,
                                 onPause: { WorkoutService.pause(session, context: context) },
@@ -1230,24 +1306,35 @@ private struct SessionScroll: View {
     private var previewSummary: some View {
         let metrics = WorkoutPreviewMetrics(logs: session.sortedLogs, prescriptions: prescriptionsByOrder)
         return HStack(spacing: 10) {
-            summaryTile("Target effort", value: metrics.effort, detail: "Est. \(metrics.minutes) min",
-                        glow: Theme.steel)
-            summaryTile("Planned volume", value: metrics.sets == 1 ? "1 set" : "\(metrics.sets) sets",
-                        detail: metrics.lifts == 1 ? "1 lift" : "\(metrics.lifts) lifts", glow: Theme.accent)
+            summaryTile("Target effort", value: metrics.effort,
+                        detail: "Est. \(metrics.minutes)m", glow: Theme.steel, alignment: .topTrailing)
+            summaryTile("Planned volume", value: "\(metrics.sets)", unit: metrics.sets == 1 ? "set" : "sets",
+                        detail: metrics.lifts == 1 ? "1 lift" : "\(metrics.lifts) lifts",
+                        glow: Theme.copper, alignment: .topLeading)
         }
         .fixedSize(horizontal: false, vertical: true)
     }
 
-    private func summaryTile(_ title: LocalizedStringKey, value: String, detail: String, glow: Color) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+    private func summaryTile(_ title: LocalizedStringKey, value: String, unit: String? = nil,
+                             detail: String, glow: Color, alignment: UnitPoint) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
             Text(title).microLabel().lineLimit(1).minimumScaleFactor(0.78)
-            Text(value).font(Theme.metricFont(size: 26)).tracking(-0.6)
-                .lineLimit(1).minimumScaleFactor(0.75).foregroundStyle(Theme.ink)
+            HStack(alignment: .firstTextBaseline, spacing: 7) {
+                Text(value).font(Theme.heroNumberFont(size: 36)).tracking(-0.8)
+                    .foregroundStyle(Theme.ink)
+                if let unit {
+                    Text(unit).font(.body).foregroundStyle(Theme.secondaryText)
+                } else {
+                    Circle().fill(Theme.steel).frame(width: 7, height: 7)
+                        .offset(y: -9).accessibilityHidden(true)
+                }
+            }
+            .lineLimit(1).minimumScaleFactor(0.72)
             Text(detail).font(.footnote.monospacedDigit()).foregroundStyle(Theme.secondaryText)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .padding(14)
-        .bentoCard(glow: glow)
+        .bentoCard(glow: glow, alignment: alignment)
         .accessibilityElement(children: .combine)
     }
 
@@ -1356,8 +1443,8 @@ private struct SessionScroll: View {
                                           @ViewBuilder label: () -> Label) -> some View {
         let selected = choice == selectedWorkout
         let shape = RoundedRectangle(cornerRadius: Theme.isBento ? 24 : 12, style: .continuous)
-        let fill = Theme.isBento ? (selected ? Theme.elevated : Theme.card) : (selected ? Theme.ink : .clear)
-        let stroke = selected ? (Theme.isBento ? Color.white.opacity(0.20) : .clear) : Theme.hairline
+        let fill = Theme.isBento ? (selected ? Theme.elevated.opacity(0.88) : Theme.card.opacity(0.62)) : (selected ? Theme.ink : .clear)
+        let stroke = selected ? (Theme.isBento ? Color.white.opacity(0.36) : .clear) : Theme.hairline
         return Button(action: action) {
             HStack(spacing: 8) { label() }
                 .font(.subheadline.weight(.semibold)).lineLimit(1)
@@ -1365,7 +1452,7 @@ private struct SessionScroll: View {
                 .frame(minHeight: 46, maxHeight: .infinity)
                 .foregroundStyle(selected && !Theme.isBento ? Theme.inkForeground : Theme.ink)
                 .background(fill, in: shape)
-                .overlay(shape.strokeBorder(stroke, lineWidth: 1 / displayScale))
+                .overlay(shape.strokeBorder(stroke, lineWidth: Theme.isBento ? 1 : 1 / displayScale))
                 .contentShape(shape)
         }
         .buttonStyle(WerkPressStyle())
@@ -1408,7 +1495,7 @@ struct WorkoutActionPill: ViewModifier {
             .background(primary ? Theme.ink : Theme.actionFill, in: Capsule())
             .overlay {
                 if !primary {
-                    Capsule().strokeBorder(Theme.actionStroke, lineWidth: 1 / displayScale)
+                    Capsule().strokeBorder(Theme.actionStroke, lineWidth: Theme.isBento ? 1 : 1 / displayScale)
                 }
             }
             .contentShape(Capsule())
@@ -1423,8 +1510,9 @@ private struct ElapsedTimeText: View {
         TimelineView(.periodic(from: .now, by: 1)) { context in
             let elapsed = session.elapsedSeconds(at: context.date)
             Text(Format.duration(elapsed))
-                .font(Theme.metricFont(size: Theme.isBento ? 20 : elapsed >= 3600 ? 26 : 33))
-                .tracking(-0.6)
+                .font(Theme.isBento ? Theme.microLabelFont.monospacedDigit()
+                      : Theme.displayFont(size: elapsed >= 3600 ? 26 : 33).monospacedDigit())
+                .tracking(Theme.isBento ? 0.6 : -0.6)
                 .lineLimit(1).minimumScaleFactor(0.55)
                 .transaction { $0.animation = nil }
         }
@@ -1441,22 +1529,13 @@ private struct WorkoutTimerRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             if Theme.isBento {
-                HStack(spacing: 8) {
-                    Text(DayNaming.compactTitle(session.dayName))
-                        .microLabel(Theme.ink).lineLimit(1)
-                    clock
+                HStack(spacing: 7) {
+                    Text(DayNaming.compactTitle(session.dayName)).microLabel(Theme.ink)
+                    clock.fixedSize()
+                    Spacer(minLength: 0)
+                    liftProgress.layoutPriority(1)
                 }
-                ViewThatFits(in: .horizontal) {
-                    HStack {
-                        liftProgress
-                        Spacer(minLength: 8)
-                        controls
-                    }
-                    VStack(alignment: .leading, spacing: 10) {
-                        liftProgress
-                        controls
-                    }
-                }
+                .lineLimit(1).minimumScaleFactor(0.78)
             } else {
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 10) {
@@ -1481,12 +1560,12 @@ private struct WorkoutTimerRow: View {
         let current = WorkoutFlow.nextSet(in: session).flatMap { orders.firstIndex(of: $0.order) }
         return Group {
             if let current {
-                Text("Lift \(current + 1) of \(orders.count)")
+                Text("\(current + 1) of \(orders.count) lifts")
             } else {
                 Text("No lifts remaining")
             }
         }
-        .monospacedDigit().foregroundStyle(Theme.secondaryText)
+        .microLabel()
     }
 
     private var clock: some View {
@@ -1506,7 +1585,6 @@ private struct WorkoutTimerRow: View {
 
     private var controls: some View {
         let canFinish = WorkoutService.canComplete(session)
-        let mutedFinish = Theme.isBento && !canFinish
         return HStack(spacing: 8) {
             Button(action: session.isPaused ? onResume : onPause) {
                 HStack(spacing: 4) {
@@ -1518,17 +1596,8 @@ private struct WorkoutTimerRow: View {
             }
             .accessibilityLabel(session.isPaused ? "Resume workout" : "Pause workout")
             Button(action: onFinish) {
-                let label = Text("Finish").padding(.horizontal, 13)
-                if mutedFinish {
-                    label.frame(minHeight: 44)
-                        .foregroundStyle(Color.white.opacity(0.38))
-                        .background(Color.white.opacity(0.06), in: Capsule())
-                        .overlay(Capsule().strokeBorder(Color.white.opacity(0.12), lineWidth: 1))
-                } else {
-                    label.modifier(WorkoutActionPill(primary: true))
-                }
+                Text("Finish").padding(.horizontal, 13).modifier(WorkoutActionPill(primary: true))
             }
-            .buttonStyle(WerkPressStyle(dimsWhenDisabled: !mutedFinish))
             .disabled(!canFinish)
         }
     }
@@ -1549,6 +1618,7 @@ private struct ExerciseCard: View {
     let isActive: Bool
     let number: Int
     let currentSet: SetLog?
+    let isNextLift: Bool
     let loggedEarlier: Int
     /// Set on the card holding a replaced lift's logged sets after a mid-session swap: the name of
     /// the lift the remaining sets moved to. Such a card is a record of what was done, so it offers
@@ -1578,6 +1648,7 @@ private struct ExerciseCard: View {
     @State private var showNotes = false
     @State private var showHowTo = false
     @State private var showHistory = false
+    @State private var expanded = false
 
     private var displayName: String {
         performedTarget?.exerciseName ?? logs.first?.exerciseName ?? prescription.exerciseName
@@ -1774,7 +1845,8 @@ private struct ExerciseCard: View {
         } label: {
             HStack(spacing: 5) {
                 Text(displayName)
-                    .font(isActive ? Theme.displayFont(size: isCurrentLift ? 27 : 22) : .body.weight(.semibold))
+                    .font(isActive ? Theme.displayFont(size: isCurrentLift ? 27 : 22)
+                          : Theme.isBento ? Theme.displayFont(size: 17) : .body.weight(.semibold))
                     .tracking(isActive ? -0.6 : -0.25)
                     .foregroundStyle(Theme.ink)
                     .lineLimit(nil)
@@ -1887,6 +1959,53 @@ private struct ExerciseCard: View {
             .fixedSize()
     }
 
+    @ViewBuilder private var targetText: some View {
+        Text(prescriptionLine).foregroundStyle(Theme.ink)
+            .fixedSize(horizontal: false, vertical: true)
+        if !isActive && targetProgressed {
+            Image(systemName: "arrow.up.right").foregroundStyle(Theme.vermilion)
+                .accessibilityLabel("Increased target")
+        }
+    }
+
+    private var targetLine: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 4) {
+            targetText
+            if performedUnitCount > 1 && replacedBy == nil {
+                Spacer(minLength: 2)
+                Text("Weight per hand").font(.caption2)
+                    .foregroundStyle(Theme.secondaryText).fixedSize()
+            }
+        }
+        .font(.system(size: isActive ? 14 : 13, weight: .medium))
+        .tracking(-0.2)
+    }
+
+    // A tap brings an untouched lift into focus for out-of-order training.
+    // Keep its ledger mounted afterwards, even while alternating exercises.
+    private var upcomingLift: some View {
+        Button {
+            expanded = true
+            if let performedTarget { onSetInteracted(performedTarget) }
+        } label: {
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    let index = String(format: "%02d", number)
+                    Text(isNextLift ? "Next · \(index)" : index).microLabel().fixedSize()
+                    Text(displayName).font(.subheadline.bold()).foregroundStyle(Theme.ink)
+                }
+                targetLine
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .multilineTextAlignment(.leading)
+            .padding(14)
+            .bentoCard()
+        }
+        .buttonStyle(WerkPressStyle())
+        .accessibilityHint("Show sets and switch to this lift")
+        .padding(.bottom, 12)
+    }
+
     private var exerciseHeader: some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
             if !isActive { exerciseNumber }
@@ -1895,22 +2014,21 @@ private struct ExerciseCard: View {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         exerciseNumber
                         cardMenu
-                        if replacedBy == nil { swapButton }
+                        if !Theme.isBento && replacedBy == nil { swapButton }
                     }
                 } else {
                     cardMenu
                 }
-                HStack(alignment: .firstTextBaseline, spacing: 5) {
-                    Text(prescriptionLine).foregroundStyle(Theme.ink)
-                        .fixedSize(horizontal: false, vertical: true)
-                    if !isActive && targetProgressed {
-                        Image(systemName: "arrow.up.right").foregroundStyle(Theme.vermilion)
-                            .accessibilityLabel("Increased target")
+                if Theme.isBento {
+                    targetLine
+                } else {
+                    HStack(alignment: .firstTextBaseline, spacing: 5) {
+                        targetText
                     }
-                }
-                .font(.subheadline.weight(.medium))
-                if replacedBy == nil {
-                    Text(prescriptionNotes).font(.footnote).foregroundStyle(Theme.secondaryText)
+                    .font(.subheadline.weight(.medium))
+                    if replacedBy == nil {
+                        Text(prescriptionNotes).font(.footnote).foregroundStyle(Theme.secondaryText)
+                    }
                 }
                 if let lastLine {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -1920,7 +2038,7 @@ private struct ExerciseCard: View {
                     .foregroundStyle(Theme.secondaryText)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(Theme.isBento && isActive ? 10 : 0)
-                    .background(Theme.isBento && isActive ? Theme.background : .clear,
+                    .background(Theme.isBento && isActive ? Color.black.opacity(0.28) : .clear,
                                 in: RoundedRectangle(cornerRadius: 10))
                     .padding(.top, 5)
                     .accessibilityElement(children: .ignore)
@@ -1939,12 +2057,24 @@ private struct ExerciseCard: View {
                         .font(.footnote).foregroundStyle(Theme.secondaryText)
                 }
             }
-            .lineSpacing(3)
+            .lineSpacing(Theme.isBento ? 1 : 3)
         }
         .monospacedDigit()
     }
 
     var body: some View {
+        if Theme.isBento && isActive && !isRebuild && !isCurrentLift && !expanded
+            && replacedBy == nil && !logs.contains(where: \.completed) {
+            upcomingLift
+        } else {
+            fullCard
+                .onChange(of: isCurrentLift, initial: true) {
+                    if isCurrentLift { expanded = true }
+                }
+        }
+    }
+
+    private var fullCard: some View {
         VStack(alignment: .leading, spacing: 12) {
             exerciseHeader
 
@@ -1980,7 +2110,7 @@ private struct ExerciseCard: View {
         }
         .padding(.vertical, 16)
         .padding(.horizontal, Theme.isBento && isActive ? 16 : 0)
-        .bentoCard(glow: isCurrentLift ? Theme.accent : nil, enabled: isActive)
+        .bentoCard(glow: isCurrentLift ? Theme.copper : nil, alignment: .top, enabled: isActive)
         .overlay(alignment: .top) {
             if !Theme.isBento || (!isActive && number > 1) {
                 Theme.hairline.frame(height: 1 / displayScale)
@@ -1991,7 +2121,7 @@ private struct ExerciseCard: View {
 
     private var setTable: some View {
         VStack(spacing: 0) {
-            Theme.hairline.frame(height: 1 / displayScale)
+            if !Theme.isBento { Theme.hairline.frame(height: 1 / displayScale) }
             SetColumns.header(timed: performedMetric == .duration, units: displayUnits)
             ForEach(Array(logs.enumerated()), id: \.element.id) { index, log in
                 let joinsPrevious = index > 0 && log.continuesDropCluster(after: logs[index - 1])
@@ -2019,7 +2149,7 @@ private struct ExerciseCard: View {
                         if joinsPrevious || joinsNext {
                             GeometryReader { proxy in
                                 let half = proxy.size.height / 2
-                                Capsule().fill(Theme.secondaryText.opacity(0.45))
+                                Rectangle().fill(Theme.isBento ? Theme.copper.opacity(0.64) : Theme.secondaryText.opacity(0.45))
                                     .frame(width: 1.5, height: joinsPrevious && joinsNext ? 2 * half : half)
                                     .offset(y: joinsPrevious ? 0 : half)
                             }
@@ -2146,7 +2276,7 @@ private struct SetColumns: Layout {
             Text("Set #")
             Text("Weight (\(units.display.lowercased()))")
             Text(timed ? "Hold" : "Reps")
-            Image(systemName: "checkmark").accessibilityLabel("Completed")
+            Image(systemName: "checkmark").opacity(Theme.isBento ? 0 : 1).accessibilityLabel("Completed")
         }
         .font(.caption.weight(.medium))
         .lineLimit(1).minimumScaleFactor(0.7)
@@ -2362,15 +2492,22 @@ private struct SetRow: View {
         }
     }
 
-    private var inputFill: Color {
-        guard Theme.isBento, !log.completed, !log.isWarmup else { return .clear }
-        return isCurrent ? Theme.accent.opacity(0.13) : Theme.elevated
+    private func ledgerField<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        let outlined = Theme.isBento && !log.completed && !log.isWarmup
+        let shape = RoundedRectangle(cornerRadius: 11, style: .continuous)
+        let fill = isCurrent ? Color(red: 0.14, green: 0.11, blue: 0.10).opacity(0.75) : Color.white.opacity(0.04)
+        let border = isCurrent ? Theme.accent.opacity(0.55) : Color.white.opacity(0.11)
+        return content()
+            .frame(maxWidth: .infinity, minHeight: 40)
+            .background { if outlined { shape.fill(fill) } }
+            .overlay { if outlined { shape.strokeBorder(border, lineWidth: 1).allowsHitTesting(false) } }
+            .padding(.horizontal, Theme.isBento ? 7 : 4)
     }
 
     private var completionButton: some View {
         Button { toggle() } label: {
             Image(systemName: log.completed ? "checkmark.circle.fill" : "circle")
-                .font(.system(size: isCurrent ? 31 : log.isWarmup ? 19 : 24,
+                .font(.system(size: isCurrent ? (Theme.isBento ? 25 : 31) : log.isWarmup ? 19 : 24,
                               weight: log.completed || isCurrent ? .semibold : .light))
                 .foregroundStyle(log.completed && Theme.isBento ? Theme.sage : isCurrent ? Theme.vermilion : rowColour)
                 .symbolEffect(.bounce, options: .speed(1.5), value: reduceMotion ? 0 : completionPulse)
@@ -2387,32 +2524,30 @@ private struct SetRow: View {
     var body: some View {
         SetColumns {
             setLabel
-            loadEntry
-                .frame(maxWidth: .infinity, minHeight: 40)
-                .background(inputFill, in: Capsule())
-                .padding(.horizontal, 4)
-            Group {
+            ledgerField { loadEntry }
+            ledgerField {
                 if log.metric == .duration {
                     durationControl
                 } else {
                     repsEntry
                         .overlay(alignment: .bottom) {
-                            if log.needsDropReps {
+                            if log.needsDropReps && !Theme.isBento {
                                 Theme.secondaryText.frame(width: 28, height: 1).padding(.bottom, 5)
                                     .allowsHitTesting(false)
                             }
                         }
                 }
             }
-            .frame(maxWidth: .infinity, minHeight: 40)
-            .background(inputFill, in: Capsule())
-            .padding(.horizontal, 4)
             completionButton
         }
         .font(.system(size: digitSize, weight: isCurrent ? .bold : .medium)).monospacedDigit()
         .foregroundStyle(rowColour)
-        .frame(minHeight: isCurrent ? 60 : 52)
-        .background(Theme.vermilion.opacity(rowFlash ? 0.13 : isCurrent && !Theme.isBento ? 0.06 : 0))
+        .frame(minHeight: isCurrent ? 60 : Theme.isBento && log.isWarmup ? 44 : 52)
+        .background {
+            RoundedRectangle(cornerRadius: Theme.isBento ? 12 : 0)
+                .fill(Theme.accent.opacity(rowFlash ? 0.13 : isCurrent ? 0.06 : 0))
+                .padding(.vertical, Theme.isBento ? 4 : 0)
+        }
         .overlay(alignment: .leading) {
             if isCurrent && !Theme.isBento { Theme.vermilion.frame(width: 2.5).allowsHitTesting(false) }
         }
@@ -2822,7 +2957,7 @@ private struct RestTimerBar: View {
                             .multilineTextAlignment(.leading).lineLimit(2)
                         Spacer(minLength: 0)
                         Text(timer.label)
-                            .font(.display(26, .bold)).monospacedDigit().tracking(-0.8)
+                            .font(Theme.isBento ? Theme.heroNumberFont(size: 26) : .display(26, .bold)).monospacedDigit().tracking(-0.8)
                             .foregroundStyle(Theme.vermilion).fixedSize()
                             .contentTransition(reduceMotion ? .identity : .numericText())
                     }
@@ -3307,6 +3442,7 @@ struct SelectAllNumberField: UIViewRepresentable {
         }
         context.coordinator.value = $value
         context.coordinator.blankWhenZero = blankWhenZero
+        field.placeholder = blankWhenZero && Theme.isBento ? "—" : nil
         if context.coordinator.focusRequest != focusRequest {
             context.coordinator.focusRequest = focusRequest
             DispatchQueue.main.async { field.becomeFirstResponder() }

@@ -24,9 +24,15 @@ enum NavBarStyle {
         let scrollEdge = UINavigationBarAppearance()
         scrollEdge.configureWithTransparentBackground()
         let standard = UINavigationBarAppearance()
-        standard.configureWithDefaultBackground()
-        if Theme.isAtelier || Theme.isBento {
-            standard.backgroundColor = UIColor(Theme.background).withAlphaComponent(Theme.isBento ? 0.88 : 0.72)
+        if Theme.isBento {
+            standard.configureWithTransparentBackground()
+            standard.shadowColor = .clear
+            scrollEdge.shadowColor = .clear
+        } else {
+            standard.configureWithDefaultBackground()
+        }
+        if Theme.isAtelier {
+            standard.backgroundColor = UIColor(Theme.background).withAlphaComponent(0.72)
             standard.shadowColor = .clear
         }
         func style(_ bar: UINavigationBar) {

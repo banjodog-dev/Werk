@@ -28,7 +28,7 @@ enum AppTheme: String, CaseIterable, Identifiable, Sendable {
     }
     var background: Color {
         switch self {
-        case .bento: Color(red: 0.043, green: 0.051, blue: 0.063)
+        case .bento: Color(red: 0.035, green: 0.047, blue: 0.059)
         case .atelier: Color(red: 0.961, green: 0.949, blue: 0.922)
         case .classic: Color(red: 0.035, green: 0.045, blue: 0.05)
         case .slate: Color(red: 0.97, green: 0.965, blue: 0.95)
@@ -85,6 +85,7 @@ enum Theme {
     static var isBento: Bool { selected == .bento }
     static let steel = Color(red: 0.42, green: 0.61, blue: 0.82)
     static let amber = Color(red: 0.85, green: 0.64, blue: 0.25)
+    static let copper = Color(red: 0.84, green: 0.43, blue: 0.24)
     static let sage = Color(red: 0.357, green: 0.725, blue: 0.549)
     static var elevated: Color { isBento ? Color(red: 0.102, green: 0.118, blue: 0.145) : card }
     static var actionFill: Color { isBento ? Color(red: 0.086, green: 0.102, blue: 0.125) : .clear }
@@ -94,7 +95,9 @@ enum Theme {
         .system(size: size, weight: .bold, design: .default)
     }
     static var microLabelFont: Font { .system(size: 11, weight: .semibold) }
-    static func metricFont(size: CGFloat) -> Font { displayFont(size: size).monospacedDigit() }
+    static func heroNumberFont(size: CGFloat) -> Font {
+        .system(size: size, weight: .light, design: .default).monospacedDigit()
+    }
 
     static var isAtelier: Bool { selected == .atelier }
     static var colorScheme: ColorScheme { selected.colorScheme }
@@ -110,7 +113,7 @@ enum Theme {
     static var background: Color { selected.background }
     static var card: Color {
         switch selected {
-        case .bento: Color(red: 0.075, green: 0.086, blue: 0.106)
+        case .bento: Color(red: 0.082, green: 0.098, blue: 0.118)
         case .atelier: Color(red: 0.984, green: 0.976, blue: 0.961)
         case .classic: Color(red: 0.078, green: 0.088, blue: 0.093)
         default: .white
@@ -189,10 +192,15 @@ struct ThemeCanvas: View {
             if Theme.isBento {
                 GeometryReader { proxy in
                     let radius = max(proxy.size.width, proxy.size.height)
-                    RadialGradient(colors: [Color(red: 0.12, green: 0.20, blue: 0.32).opacity(0.42), .clear],
-                                   center: .topLeading, startRadius: 0, endRadius: radius * 0.74)
-                    RadialGradient(colors: [Color(red: 0.28, green: 0.14, blue: 0.08).opacity(0.24), .clear],
-                                   center: .bottomTrailing, startRadius: 0, endRadius: radius * 0.62)
+                    LinearGradient(stops: [
+                        .init(color: Color(red: 0.085, green: 0.145, blue: 0.185), location: 0),
+                        .init(color: Color(red: 0.050, green: 0.075, blue: 0.100), location: 0.38),
+                        .init(color: Theme.background, location: 1)
+                    ], startPoint: .top, endPoint: .bottom)
+                    RadialGradient(colors: [Color(red: 0.14, green: 0.28, blue: 0.36).opacity(0.45), .clear],
+                                   center: .topLeading, startRadius: 0, endRadius: radius * 0.76)
+                    RadialGradient(colors: [Color(red: 0.34, green: 0.16, blue: 0.09).opacity(0.38), .clear],
+                                   center: .bottomTrailing, startRadius: 0, endRadius: radius * 0.67)
                 }
             } else if Theme.selected == .prism {
                 GeometryReader { proxy in
@@ -215,6 +223,7 @@ private struct WerkSurface: ViewModifier {
     let cornerRadius: CGFloat?
     let outlined: Bool
     var glow: Color? = nil
+    var glowAlignment: UnitPoint = .topLeading
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.displayScale) private var displayScale
 
@@ -232,20 +241,26 @@ private struct WerkSurface: ViewModifier {
                 .overlay(shape.strokeBorder(
                     LinearGradient(colors: [.white.opacity(0.95), .white.opacity(0.25), Color.white.opacity(0.7)],
                                    startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 1))
-        } else {
+        } else if Theme.isBento {
             content
                 .background {
-                    shape.fill(Theme.card)
-                    if Theme.isBento, let glow {
+                    shape.fill(Theme.card.opacity(reduceTransparency ? 1 : 0.78))
+                    if let glow {
                         GeometryReader { proxy in
-                            shape.fill(RadialGradient(colors: [glow.opacity(0.16), .clear],
-                                                      center: .topLeading, startRadius: 0,
-                                                      endRadius: min(300, proxy.size.width)))
+                            shape.fill(RadialGradient(
+                                colors: [glow.opacity(0.24), glow.opacity(0.08), .clear],
+                                center: glowAlignment, startRadius: 0, endRadius: min(320, proxy.size.width)))
                         }
                     }
                 }
+                .overlay(shape.strokeBorder(
+                    LinearGradient(colors: [.white.opacity(0.15), .white.opacity(0.07), .white.opacity(0.05)],
+                                   startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 1))
+        } else {
+            content
+                .background(shape.fill(Theme.card))
                 .overlay(shape.strokeBorder(outlined ? Theme.cardStroke : .clear,
-                                            lineWidth: Theme.isBento || Theme.isAtelier ? 1 / displayScale : 1))
+                                            lineWidth: Theme.isAtelier ? 1 / displayScale : 1))
         }
     }
 }
@@ -253,9 +268,11 @@ private struct WerkSurface: ViewModifier {
 extension View {
     /// Opt into a module on Bento while leaving the other themes’ flat lists intact.
     @MainActor @ViewBuilder
-    func bentoCard(glow: Color? = nil, cornerRadius: CGFloat = 18, enabled: Bool = true) -> some View {
+    func bentoCard(glow: Color? = nil, alignment glowAlignment: UnitPoint = .topLeading,
+                   cornerRadius: CGFloat = 18, enabled: Bool = true) -> some View {
         if Theme.isBento && enabled {
-            modifier(WerkSurface(cornerRadius: cornerRadius, outlined: true, glow: glow))
+            modifier(WerkSurface(cornerRadius: cornerRadius, outlined: true, glow: glow,
+                                 glowAlignment: glowAlignment))
         } else {
             self
         }

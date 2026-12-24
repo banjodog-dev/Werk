@@ -97,6 +97,109 @@ final class ProgrammeInsightsTests: XCTestCase {
         XCTAssertEqual(adherence.fraction, 2.0 / 3.0)
     }
 
+    func testOverviewUsesTheScheduledBlockAndExcludesHoldsAndOneOffsFromTarget() throws {
+        let programme = makeProgramme(dayCount: 3)
+        let days = programme.sortedDays
+        let first = try XCTUnwrap(days[0].sortedPrescriptions.first)
+        first.sets = 4
+        days[1].sortedPrescriptions.first?.metricRaw = SetMetric.duration.rawValue
+        days[2].sortedPrescriptions.first?.oneOff = true
+        let sessions = days.map { session(programme: programme, week: 1, dayIndex: $0.dayIndex, dateOffsetDays: -9) }
+        let recent = session(programme: programme, week: 2, dayIndex: 0, load: 110)
+        let skipped = session(programme: programme, week: 2, dayIndex: 1, complete: false, skipped: true)
+        let metrics = LogMetrics(programme: programme, sessions: sessions + [recent, skipped],
+                                 experience: .intermediate, now: now)
+        XCTAssertEqual(metrics.target, 4)
+        XCTAssertEqual(metrics.weeks.last?.count, 1)
+        XCTAssertEqual(metrics.adherence.slots.count, 18)
+        XCTAssertEqual(Array(metrics.adherence.slots.prefix(6)), [.trained, .trained, .trained, .trained, .skipped, .remaining])
+        XCTAssertEqual(metrics.adherence.fraction, 0.8)
+        XCTAssertEqual(metrics.trend?.points.count, 2)
+        XCTAssertTrue(metrics.headline.contains(first.exerciseName))
+        XCTAssertTrue(metrics.headline.contains("10"))
+    }
+
+    func testOverviewDoesNotAwardReadinessForFutureOrRecoverySessions() {
+        let programme = makeProgramme()
+        let future = session(programme: programme, week: 1, dayIndex: 0, dateOffsetDays: 1)
+        let activity = session(programme: programme, week: 1, dayIndex: 1)
+        activity.recoveryActivity = "Walk"
+        let metrics = LogMetrics(programme: programme, sessions: [activity, future], experience: .beginner, now: now)
+        XCTAssertNil(metrics.readiness.score)
+        XCTAssertNil(metrics.trend)
+        XCTAssertTrue(metrics.muscles.isEmpty)
+        XCTAssertEqual(metrics.adherence.resolved, 0)
+        XCTAssertEqual(metrics.target, 0, "Opening week prescribes RIR 3")
+    }
+
+    func testOverviewRecoverySharesTheMuscleMapDecayAndExpiresAfterSevenDays() throws {
+        let programme = makeProgramme()
+        let workout = session(programme: programme, week: 1, dayIndex: 0)
+        func metrics(hours: Double) -> LogMetrics {
+            LogMetrics(programme: programme, sessions: [workout], experience: .intermediate,
+                       now: now.addingTimeInterval(hours * 3600))
+        }
+        let initial = try XCTUnwrap(metrics(hours: 0).muscles.first)
+        XCTAssertEqual(initial.muscle, .chest)
+        let later = try XCTUnwrap(metrics(hours: 48).muscles.first)
+        XCTAssertGreaterThan(later.fraction, initial.fraction)
+        XCTAssertTrue(metrics(hours: 192).muscles.isEmpty)
+    }
+
+    func testTrainingScoreRespondsToAllThreeInputsAndCapsExcessVolume() {
+        func summary(_ adherence: Double, _ sets: Int, _ recovery: Double) -> TrainingReadiness {
+            TrainingReadiness(adherence: adherence, hardSets: sets, target: 60,
+                              recovery: [recovery], hasWorkouts: true)
+        }
+        XCTAssertEqual(summary(1, 60, 1).score, 100)
+        XCTAssertEqual(summary(1, 60, 1).status, "Ready")
+        XCTAssertEqual(summary(0.5, 60, 1).score, 80)
+        XCTAssertEqual(summary(1, 30, 1).score, 85)
+        XCTAssertEqual(summary(1, 60, 0.5).score, 85)
+        XCTAssertEqual(summary(0.5, 30, 0.5).status, "Building")
+        XCTAssertEqual(summary(1, 60, 0.1).status, "High load")
+        XCTAssertEqual(summary(1, 100, 1).volume, 1)
+        XCTAssertEqual(summary(1, 100, 1).status, "High load")
+    }
+
+    func testRecentTonnageUsesBothImplementsAndExcludesWarmupsHoldsAndUntickedRows() throws {
+        let programme = makeProgramme()
+        let workout = session(programme: programme, week: 1, dayIndex: 0, load: 25)
+        let working = try XCTUnwrap(workout.sortedLogs.first)
+        working.unitCount = 2
+        for index in 0..<3 {
+            let log = SetLog()
+            log.isWarmup = index == 0
+            log.metricRaw = index == 1 ? SetMetric.duration.rawValue : SetMetric.reps.rawValue
+            log.completed = index != 2
+            log.actualLoad = 50
+            log.actualReps = 10
+            workout.setLogs?.append(log)
+        }
+        XCTAssertEqual(LogMetrics.tonnage(workout), 400)
+    }
+
+    #if DEBUG
+    func testDemoTimelineProducesMultipleWeeksAndPreservesActiveDuration() throws {
+        let programme = makeProgramme(dayCount: 4)
+        let workouts = (0..<6).map { index in
+            session(programme: programme, week: index / 4 + 1, dayIndex: index % 4)
+        }
+        for workout in workouts { workout.durationSeconds = 2700 }
+        DebugSeed.backdateDemo(workouts, programme: programme, now: now)
+        XCTAssertEqual(programme.startDate, workouts[0].date)
+        let metrics = LogMetrics(programme: programme, sessions: workouts, experience: .intermediate, now: now)
+        XCTAssertGreaterThanOrEqual(metrics.weeks.count { $0.count > 0 }, 4)
+        XCTAssertEqual(metrics.weeks.map(\.count).reduce(0, +), 6)
+        let points = try XCTUnwrap(metrics.trend?.points)
+        XCTAssertGreaterThan(try XCTUnwrap(points.last?.date), try XCTUnwrap(points.first?.date))
+        for workout in workouts {
+            XCTAssertEqual(workout.startedAt, workout.date)
+            XCTAssertEqual(try XCTUnwrap(workout.endedAt).timeIntervalSince(workout.date), 2700)
+        }
+    }
+    #endif
+
     func testPartialFinalBlockAndContinuousPlans() {
         let programme = makeProgramme()
         programme.totalWeeks = 8

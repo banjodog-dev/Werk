@@ -13,6 +13,7 @@ struct WerkScreen<Content: View, Trailing: ToolbarContent>: View {
     @State private var width: CGFloat = 0
 
     var body: some View {
+        let bentoRoot = Theme.isBento && chromeProgramme != nil
         NavigationStack {
             ScrollView {
                 WerkColumns(columns: WerkLayout.columnCount(forContainerWidth: width), spacing: Theme.isBento ? 20 : 32) {
@@ -20,13 +21,15 @@ struct WerkScreen<Content: View, Trailing: ToolbarContent>: View {
                 }
                 .environment(\.werkColumnCount, WerkLayout.columnCount(forContainerWidth: width))
                 .padding(.horizontal, WerkLayout.horizontalPadding(forContainerWidth: width))
-                .padding(.top, 16)
+                .padding(.top, bentoRoot ? 6 : 16)
                 .padding(.bottom, 40)
                 .werkReadableWidth(WerkLayout.columnCount(forContainerWidth: width) == 1
                     ? WerkLayout.readableWidth : WerkLayout.maxTwoColumnWidth)
             }
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
             .background { ThemeCanvas() }
+            .scrollEdgeEffectHidden(bentoRoot, for: .top)
+            .toolbarBackground(bentoRoot ? .hidden : .automatic, for: .navigationBar)
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(titleMode)
             // Toolbar preferences belong to the navigation root, outside the scrolling columns.

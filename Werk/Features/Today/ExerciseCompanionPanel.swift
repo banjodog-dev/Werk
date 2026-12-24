@@ -70,7 +70,7 @@ struct ExerciseCompanionPanel: View {
                 }
             }
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(summary(best)).font(.display(30, .bold)).tracking(-1)
+                Text(summary(best)).font(Theme.isBento ? Theme.heroNumberFont(size: 30) : .display(30, .bold)).tracking(-1)
                     .lineLimit(1).minimumScaleFactor(0.65)
                 Spacer(minLength: 0)
                 Text("e1RM").font(.caption).foregroundStyle(Theme.secondaryText)

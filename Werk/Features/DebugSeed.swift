@@ -73,7 +73,8 @@ enum DebugSeed {
         }
 
         // Log a handful of sessions so Progress has a trend to draw.
-        for _ in 0..<6 {
+        var demoSessions: [WorkoutSession] = []
+        for _ in demoDaysAgo {
             let next = WorkoutService.nextUp(for: programme, context: context)
             guard next.week <= programme.totalWeeks,
                   let session = WorkoutService.session(for: programme, week: next.week, dayIndex: next.dayIndex, context: context)
@@ -87,6 +88,7 @@ enum DebugSeed {
                 log.completed = true
             }
             WorkoutService.complete(session, programme: programme, context: context)
+            demoSessions.append(session)
         }
 
         // `--gap`: backdate completed sessions to simulate returning from a trip (triggers re-entry).
@@ -96,6 +98,9 @@ enum DebugSeed {
                 FetchDescriptor<WorkoutSession>(predicate: #Predicate { $0.programmeID == id && $0.isComplete })
             )) ?? []
             for s in completed { s.date = Date().addingTimeInterval(-15 * 86_400) }
+            try? context.save()
+        } else {
+            backdateDemo(demoSessions, programme: programme)
             try? context.save()
         }
 
@@ -109,6 +114,20 @@ enum DebugSeed {
                 }
             }
         }
+    }
+
+    private static let demoDaysAgo = [24, 20, 16, 12, 7, 2]
+
+    // Shift the timeline after progression so no intermediate session appears
+    // to follow a long break. As in WorkoutService.start, date is the start.
+    static func backdateDemo(_ sessions: [WorkoutSession], programme: Programme, now: Date = .now) {
+        for (session, days) in zip(sessions, demoDaysAgo) {
+            guard let start = Calendar.current.date(byAdding: .day, value: -days, to: now) else { continue }
+            session.date = start
+            session.startedAt = start
+            session.endedAt = start.addingTimeInterval(Double(session.durationSeconds))
+        }
+        if let first = sessions.first { programme.startDate = first.date }
     }
 }
 #endif
