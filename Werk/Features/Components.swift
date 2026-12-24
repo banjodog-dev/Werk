@@ -62,16 +62,24 @@ struct WerkChrome: ViewModifier {
         return { lift in chat = Chat(lift: lift) }
     }
 
+    private var coachButton: some View {
+        WerkToolbarButton(title: "Coach", icon: "bubble.left") { chat = Chat(lift: nil) }
+    }
+
     func body(content: Content) -> some View {
         if let programme {
             content
                 .environment(\.askCoachAboutLift, liftAction)
                 .toolbar {
                     if showCoachChat {
-                        ToolbarItem(id: coachID, placement: .topBarTrailing) {
-                            WerkToolbarButton(title: "Coach", icon: "bubble.left") { chat = Chat(lift: nil) }
+                        if #available(iOS 27.1, *) {
+                            ToolbarItem(id: coachID, placement: .topBarTrailing) { coachButton }
+                                .sharedBackgroundVisibility(.hidden)
+                                .axisBehavior(.verticalPreferred)
+                        } else {
+                            ToolbarItem(id: coachID, placement: .topBarTrailing) { coachButton }
+                                .sharedBackgroundVisibility(.hidden)
                         }
-                        .sharedBackgroundVisibility(.hidden)
                     }
                 }
                 .sheet(item: $chat) { request in
@@ -123,6 +131,7 @@ struct WerkOptionsMenu<Actions: View>: ToolbarContent {
         if #available(iOS 27.1, *) {
             ToolbarItem(id: itemID, placement: .topBarTrailing) { menu }
                 .sharedBackgroundVisibility(.hidden)
+                .axisBehavior(.verticalPreferred)
                 .visibilityPriority(.high)
         } else {
             ToolbarItem(id: itemID, placement: .topBarTrailing) { menu }
