@@ -47,6 +47,7 @@ targets:
       path: Werk/Info.plist
       properties:
         UIBackgroundModes: [audio]   # rest chime: playback session keeps the app alive while locked
+        UIAppFonts: [Fraunces72pt-SemiBold.ttf]   # Bento display-serif headers (Fraunces, OFL; see Werk/Fonts/Fraunces-OFL.txt)
         CFBundleURLTypes:
           - CFBundleURLName: com.banjodog.werk.workout
             CFBundleURLSchemes: [werk]

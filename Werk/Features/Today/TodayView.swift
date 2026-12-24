@@ -1328,7 +1328,7 @@ private struct SessionScroll: View {
                 }
                 Text(DayNaming.sanitized(session.dayName)).accessibilityAddTraits(.isHeader)
             }
-            .font(Theme.displayFont(size: Theme.isBento ? 38 : 42)).tracking(Theme.isBento ? -0.6 : -1.5)
+            .font(Theme.headerFont(size: Theme.isBento ? 38 : 42)).tracking(Theme.isBento ? -0.2 : -1.5)
             .lineLimit(2).minimumScaleFactor(0.55)
             .fixedSize(horizontal: false, vertical: true)
         }
@@ -1489,7 +1489,7 @@ private struct WorkoutTimerRow: View {
                 }
                 VStack(alignment: .leading, spacing: 8) {
                     Text(DayNaming.sanitized(session.dayName))
-                        .font(Theme.displayFont(size: 34)).tracking(-0.6)
+                        .font(Theme.headerFont(size: 34)).tracking(-0.2)
                         .lineLimit(2).minimumScaleFactor(0.6)
                         .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1820,11 +1820,13 @@ private struct ExerciseCard: View {
                 .disabled(!canConvertTechnique || isRebuild)
             }
         } label: {
+            let isActiveLift = isActive && isCurrentLift
             HStack(spacing: 5) {
                 Text(displayName)
-                    .font(isActive ? Theme.displayFont(size: isCurrentLift ? 27 : 22)
+                    .font(isActiveLift ? Theme.headerFont(size: 27)
+                          : isActive ? Theme.displayFont(size: 22)
                           : Theme.isBento ? Theme.displayFont(size: 17) : .body.weight(.semibold))
-                    .tracking(isActive ? -0.6 : -0.25)
+                    .tracking(isActiveLift && Theme.isBento ? -0.2 : isActive ? -0.6 : -0.25)
                     .foregroundStyle(Theme.ink)
                     .lineLimit(nil)
                     .multilineTextAlignment(.leading)

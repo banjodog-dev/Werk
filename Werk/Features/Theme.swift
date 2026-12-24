@@ -94,6 +94,12 @@ enum Theme {
     static func displayFont(size: CGFloat) -> Font {
         .system(size: size, weight: .bold, design: .default)
     }
+
+    static func headerFont(size: CGFloat) -> Font {
+        guard isBento else { return displayFont(size: size) }
+        return .custom("Fraunces72pt-SemiBold", size: size, relativeTo: .title)
+    }
+
     static var microLabelFont: Font { .system(size: 11, weight: .semibold) }
     static func heroNumberFont(size: CGFloat) -> Font {
         .system(size: size, weight: .light, design: .default).monospacedDigit()

@@ -26,7 +26,8 @@ struct ProgrammeView: View {
             VStack(alignment: .leading, spacing: 10) {
                 if Theme.isBento { Text("Active programme").microLabel() }
                 Text(CoachCopy.display(programme.title))
-                    .font(Theme.isBento ? Theme.displayFont(size: 32) : .title.bold()).tracking(-0.6)
+                    .font(Theme.isBento ? Theme.headerFont(size: 32) : .title.bold())
+                    .tracking(Theme.isBento ? -0.2 : -0.6)
                     .foregroundStyle(Theme.ink)
                     .accessibilityAddTraits(.isHeader)
                 if Theme.isBento { weekBar(schedule) }

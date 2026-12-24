@@ -423,7 +423,7 @@ private struct LogOverview: View {
             weeklyChart(metrics)
             TrainingArc(readiness: metrics.readiness)
             VStack(spacing: 6) {
-                Text(metrics.headline).font(Theme.displayFont(size: 24)).tracking(-0.6)
+                Text(metrics.headline).font(Theme.headerFont(size: 24)).tracking(Theme.isBento ? -0.2 : -0.6)
                     .accessibilityAddTraits(.isHeader)
                 Text(metrics.detail).font(.subheadline).foregroundStyle(Theme.secondaryText)
                     .lineLimit(typeSize.isAccessibilitySize ? nil : 1).minimumScaleFactor(0.8)
