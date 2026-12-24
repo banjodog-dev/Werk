@@ -24,6 +24,8 @@ final class WorkoutSession {
     /// Completed breaks, retained for the active clock and Apple Health pause/resume events.
     /// Default-valued storage keeps existing SwiftData/CloudKit sessions compatible.
     var pauseIntervalsJSON: String = ""
+    /// Display sequence for this workout only. Log and prescription orders remain stable slot IDs.
+    var exerciseOrderJSON: String = ""
     /// Last lift the user actually worked on; persists out-of-order navigation across relaunches.
     var focusedExerciseOrder: Int? = nil
     var focusedSetIndex: Int? = nil
@@ -67,6 +69,35 @@ final class WorkoutSession {
     init() {}
 
     var isPaused: Bool { pausedAt != nil && !isComplete && !isSkipped }
+
+    var canReorderExercises: Bool {
+        startedAt != nil && !isPaused && !isComplete && !isSkipped
+    }
+
+    var exerciseSequence: [Int] { displayOrder(for: (setLogs ?? []).map(\.order)) }
+
+    /// Ignore removed or duplicate slots and append any new exercises in programme order.
+    func displayOrder(for slots: [Int]) -> [Int] {
+        var remaining = Set(slots)
+        guard !exerciseOrderJSON.isEmpty,
+              let stored = try? JSONDecoder().decode([Int].self, from: Data(exerciseOrderJSON.utf8))
+        else { return remaining.sorted() }
+        let known = stored.filter { remaining.remove($0) != nil }
+        return known + remaining.sorted()
+    }
+
+    /// Both indices are zero-based positions in the displayed list, including the final destination.
+    @discardableResult
+    func moveExercise(from source: Int, to destination: Int) -> Bool {
+        guard canReorderExercises, source != destination else { return false }
+        var sequence = exerciseSequence
+        guard sequence.indices.contains(source), sequence.indices.contains(destination) else { return false }
+        let slot = sequence.remove(at: source)
+        sequence.insert(slot, at: destination)
+        guard let data = try? JSONEncoder().encode(sequence) else { return false }
+        exerciseOrderJSON = String(decoding: data, as: UTF8.self)
+        return true
+    }
 
     var pauseIntervals: [DateInterval] {
         get { (try? JSONDecoder().decode([DateInterval].self, from: Data(pauseIntervalsJSON.utf8))) ?? [] }

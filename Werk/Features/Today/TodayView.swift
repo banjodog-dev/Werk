@@ -605,6 +605,7 @@ private struct SessionScroll: View {
     @State private var showAddExercise = false
     @State private var showCompleteConfirm = false
     @State private var showTravel = false
+    @State private var reorder = ExerciseReorder()
     @Environment(\.displayScale) private var displayScale
     @State private var continuationCue: String?      // "drop set" / "myo-reps" / "rest-pause" cue to show now
     /// Per-exercise "last time" sets + best-ever e1RM, loaded ONCE per session (see `.task` below)
@@ -942,6 +943,7 @@ private struct SessionScroll: View {
             if phase == .active {
                 syncWorkoutActivity(); updateWorkoutActivity()
             } else {
+                reorder.cancel()
                 try? context.save()
             }
         }
@@ -954,6 +956,7 @@ private struct SessionScroll: View {
             }
         }
         .onChange(of: session.pausedAt) { _, _ in
+            reorder.cancel()
             continuationCue = nil
             #if canImport(UIKit)
             if session.isPaused {
@@ -1036,14 +1039,10 @@ private struct SessionScroll: View {
     /// Keep the preview and its menus on the same session bindings in either pane.
     private var exerciseList: some View {
         let logsByOrder = Dictionary(grouping: session.sortedLogs, by: \.order)
-        let sequence = logsByOrder.keys.sorted()
+        let sequence = session.displayOrder(for: Array(logsByOrder.keys))
         let prescriptions = prescriptionsByOrder
-        let currentSet = session.startedAt == nil ? nil : WorkoutFlow.nextSet(in: session)
-        let nextOrder = currentSet.flatMap { current in
-            sequence.first { order in
-                order > current.order && logsByOrder[order]?.contains { !$0.isWarmup && !$0.completed } == true
-            }
-        }
+        let upcoming = session.startedAt == nil ? nil
+            : WorkoutFlow.upcoming(in: session, sequence: sequence, logs: logsByOrder)
         return VStack(alignment: .leading, spacing: 0) {
             if previewInCompanion {
                 AtelierSectionHeader(title: "Exercises").padding(.vertical, 16)
@@ -1060,18 +1059,19 @@ private struct SessionScroll: View {
                             let earlier = WorkoutService.primarySetCount(in: parts.prefix(index).flatMap { $0 })
                             if index < parts.count - 1 {
                                 exerciseCard(p, order: order, logs: part, number: position + 1,
-                                             currentSet: currentSet,
+                                             currentSet: upcoming?.current,
                                              replacedBy: parts[index + 1].first?.exerciseName ?? p.exerciseName,
                                              loggedEarlier: earlier)
                             } else {
                                 exerciseCard(p, order: order, logs: part, number: position + 1,
-                                             currentSet: currentSet, isNextLift: order == nextOrder, noteLog: noteLog,
-                                             loggedEarlier: earlier)
+                                             currentSet: upcoming?.current, isNextLift: order == upcoming?.nextOrder,
+                                             noteLog: noteLog, loggedEarlier: earlier)
                             }
                         }
                     }
                     .disabled(session.isPaused)
                     .id(order)   // scroll anchor for tap-the-rest-bar-to-return
+                    .modifier(ExerciseSlotMotion(order: order, reorder: reorder))
                 }
             }
 
@@ -1089,6 +1089,7 @@ private struct SessionScroll: View {
         }
         .padding(.horizontal, Theme.isBento && session.startedAt == nil ? 16 : 0)
         .bentoCard(enabled: session.startedAt == nil)
+        .onDisappear { reorder.cancel() }
         // Reset row editors without remounting either scroll view. Travel shares its day's slot.
         .id(workoutKey)
     }
@@ -1124,7 +1125,7 @@ private struct SessionScroll: View {
                             history: history[exerciseID],
                             units: programme.units,
                             displayUnits: displayUnits,
-                            isActive: session.startedAt != nil,
+                            session: session, reorder: reorder,
                             number: number, currentSet: currentSet, isNextLift: isNextLift,
                             loggedEarlier: loggedEarlier,
                             replacedBy: replacedBy,
@@ -1529,7 +1530,7 @@ private struct WorkoutTimerRow: View {
     }
 
     private var liftProgress: some View {
-        let orders = Set(session.sortedLogs.filter { !$0.isWarmup }.map(\.order)).sorted()
+        let orders = session.displayOrder(for: session.sortedLogs.filter { !$0.isWarmup }.map(\.order))
         let current = WorkoutFlow.nextSet(in: session).flatMap { orders.firstIndex(of: $0.order) }
         return Group {
             if let current {
@@ -1592,7 +1593,8 @@ private struct ExerciseCard: View {
     let history: WorkoutService.ExerciseHistory?
     let units: Units
     let displayUnits: Units
-    let isActive: Bool
+    let session: WorkoutSession
+    let reorder: ExerciseReorder
     let number: Int
     let currentSet: SetLog?
     let isNextLift: Bool
@@ -1618,14 +1620,23 @@ private struct ExerciseCard: View {
     var workingSetCount: Int = 0
     var minimumSetCount: Int = 1
 
-    private var isRebuild: Bool { logs.first?.session?.isRebuild == true && logs.first?.session?.isTravel != true }
-    private var isStopped: Bool { isRebuild && (logs.first?.session?.recovery.stoppedOrders.contains(prescription.order) == true) }
+    private var isRebuild: Bool { session.isRebuild && !session.isTravel }
+    private var isStopped: Bool { isRebuild && session.recovery.stoppedOrders.contains(prescription.order) }
 
     @Environment(\.displayScale) private var displayScale
     @State private var showNotes = false
     @State private var showHowTo = false
     @State private var showHistory = false
-    @State private var expanded = false
+    // The ForEach is keyed by slot, so this override travels with the lift through a reorder.
+    // nil keeps the original automatic layout until the lifter chooses or focuses this card.
+    @State private var expansionOverride: Bool?
+
+    private var isActive: Bool { session.startedAt != nil }
+    private var hasHandle: Bool { isActive && replacedBy == nil }
+    private var expanded: Bool {
+        guard hasHandle else { return true }
+        return expansionOverride ?? (!Theme.isBento || isRebuild || isCurrentLift || logs.contains(where: \.completed))
+    }
 
     private var displayName: String {
         performedTarget?.exerciseName ?? logs.first?.exerciseName ?? prescription.exerciseName
@@ -1757,6 +1768,13 @@ private struct ExerciseCard: View {
         return "\(sets)\(drops)\(rir) · \(SessionScroll.relativeDay(history.lastDate))"
     }
 
+    private var titleFont: Font {
+        if !expanded { return .subheadline.bold() }
+        if isActive && isCurrentLift { return Theme.headerFont(size: Theme.isBento ? 22 : 27) }
+        if isActive { return Theme.displayFont(size: 22) }
+        return Theme.isBento ? Theme.displayFont(size: 17) : .body.weight(.semibold)
+    }
+
     /// The title remains the menu for technique, sets, rest, notes, history and demo.
     private var cardMenu: some View {
         Menu {
@@ -1823,10 +1841,8 @@ private struct ExerciseCard: View {
             let isActiveLift = isActive && isCurrentLift
             HStack(spacing: 5) {
                 Text(displayName)
-                    .font(isActiveLift ? Theme.headerFont(size: Theme.isBento ? 22 : 27)
-                          : isActive ? Theme.displayFont(size: 22)
-                          : Theme.isBento ? Theme.displayFont(size: 17) : .body.weight(.semibold))
-                    .tracking(isActiveLift && Theme.isBento ? -0.2 : isActive ? -0.6 : -0.25)
+                    .font(titleFont)
+                    .tracking(!expanded ? 0 : isActiveLift && Theme.isBento ? -0.2 : isActive ? -0.6 : -0.25)
                     .foregroundStyle(Theme.ink)
                     .lineLimit(nil)
                     .multilineTextAlignment(.leading)
@@ -1834,7 +1850,7 @@ private struct ExerciseCard: View {
                 Image(systemName: "chevron.down")
                     .font(.system(size: 10, weight: .semibold)).foregroundStyle(Theme.secondaryText)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(maxWidth: expanded ? .infinity : nil, alignment: .leading)
             .contentShape(Rectangle())
         }
         .buttonStyle(WerkPressStyle())
@@ -1875,7 +1891,7 @@ private struct ExerciseCard: View {
     private var setCountChoices: [Int] {
         let floor = max(1, minimumSetCount)
         let limit: Int
-        if isRebuild, let session = logs.first?.session {
+        if isRebuild {
             limit = RebuildService.workingSetCount(exerciseID: performedExerciseID, role: prescription.role,
                 week: session.week, recoveryLimit: prescription.rebuildSetLimit, readiness: session.recovery.readiness)
         } else {
@@ -1953,133 +1969,163 @@ private struct ExerciseCard: View {
         .tracking(-0.2)
     }
 
-    // A tap brings an untouched lift into focus for out-of-order training.
-    // Keep its ledger mounted afterwards, even while alternating exercises.
-    private var upcomingLift: some View {
-        Button {
-            expanded = true
-            if let performedTarget { onSetInteracted(performedTarget) }
-        } label: {
-            VStack(alignment: .leading, spacing: 5) {
-                HStack(alignment: .firstTextBaseline, spacing: 10) {
-                    if isNextLift { Text("Next").microLabel().fixedSize() }
-                    Text(displayName).font(.subheadline.bold()).foregroundStyle(Theme.ink)
-                }
-                targetLine
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .multilineTextAlignment(.leading)
-            .padding(14)
-            .bentoCard()
+    private func toggleExpansion() {
+        if expanded && isCurrentLift {
+            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         }
-        .buttonStyle(WerkPressStyle())
-        .accessibilityHint("Show sets and switch to this lift")
-        .padding(.bottom, 12)
+        withAnimation(.spring(duration: 0.32, bounce: 0.08)) {
+            expansionOverride = !expanded
+        }
+    }
+
+    private var compactSummary: some View {
+        let done = WorkoutService.primarySetCount(in: logs.filter(\.completed))
+        let perHand = performedUnitCount > 1 ? " · Weight per hand" : ""
+        let next = isNextLift ? "Next · " : ""
+        let summary = done > 0
+            ? "\(next)\(done)/\(workingSetCount) sets · \(targetLoad)\(perHand)"
+            : "\(next)\(prescriptionLine)\(perHand)"
+        return Text(isStopped ? "Stopped for today" : summary)
+            .font(.system(size: 13, weight: .medium))
+            .foregroundStyle(isStopped ? Color.red : Theme.secondaryText)
+            .fixedSize(horizontal: false, vertical: true)
+            .allowsHitTesting(false)
     }
 
     private var exerciseHeader: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                cardMenu
-                if isActive && !Theme.isBento && replacedBy == nil { swapButton }
-            }
-            if Theme.isBento {
-                targetLine
-            } else {
-                HStack(alignment: .firstTextBaseline, spacing: 5) {
-                    targetText
+        VStack(alignment: .leading, spacing: hasHandle ? 4 : 6) {
+            HStack(spacing: 4) {
+                VStack(alignment: .leading, spacing: 5) {
+                    cardMenu
+                    if !expanded { compactSummary }
                 }
-                .font(.subheadline.weight(.medium))
-                if replacedBy == nil {
-                    Text(prescriptionNotes).font(.footnote).foregroundStyle(Theme.secondaryText)
-                }
-            }
-            if let lastLine {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text("Last").microLabel().fixedSize()
-                    Text(lastLine).font(.footnote)
-                }
-                .foregroundStyle(Theme.secondaryText)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(Theme.isBento && isActive ? 10 : 0)
-                .background(Theme.isBento && isActive ? Color.black.opacity(0.28) : .clear,
-                            in: RoundedRectangle(cornerRadius: 10))
-                .padding(.top, 5)
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel("Last: \(lastLine)")
+                if hasHandle {
+                    ExerciseHandle(name: displayName, expanded: expanded, order: prescription.order,
+                                   session: session, reorder: reorder, toggle: toggleExpansion)
+                }
             }
-            if performedExerciseID == prescription.exerciseID && !prescription.setupNotes.isEmpty {
-                Label(prescription.setupNotes, systemImage: "wrench.and.screwdriver")
-                    .font(.footnote).foregroundStyle(Theme.rir)
-            }
-            if logs.first?.session?.isExtraSession != true, logs.contains(where: \.excludesProgrammeProgression) {
-                Label("Temporary equipment adjustment", systemImage: "suitcase.rolling")
-                    .font(.footnote).foregroundStyle(Theme.rir)
-            }
-            if !sessionNote.wrappedValue.isEmpty {
-                Label(sessionNote.wrappedValue, systemImage: "text.bubble")
-                    .font(.footnote).foregroundStyle(Theme.secondaryText)
-            }
+            if expanded { headerDetails }
         }
         .lineSpacing(Theme.isBento ? 1 : 3)
         .monospacedDigit()
     }
 
-    var body: some View {
-        if Theme.isBento && isActive && !isRebuild && !isCurrentLift && !expanded
-            && replacedBy == nil && !logs.contains(where: \.completed) {
-            upcomingLift
+    @ViewBuilder private var headerDetails: some View {
+        if Theme.isBento {
+            targetLine
         } else {
-            fullCard
-                .onChange(of: isCurrentLift, initial: true) {
-                    if isCurrentLift { expanded = true }
+            HStack(alignment: .firstTextBaseline, spacing: 5) {
+                targetText
+            }
+            .font(.subheadline.weight(.medium))
+            if replacedBy == nil {
+                HStack {
+                    Text(prescriptionNotes).font(.footnote).foregroundStyle(Theme.secondaryText)
+                    if isActive {
+                        Spacer(minLength: 0)
+                        swapButton
+                    }
                 }
+            }
+        }
+        if let lastLine {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text("Last").microLabel().fixedSize()
+                Text(lastLine).font(.footnote)
+            }
+            .foregroundStyle(Theme.secondaryText)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(Theme.isBento && isActive ? 10 : 0)
+            .background(Theme.isBento && isActive ? Color.black.opacity(0.28) : .clear,
+                        in: RoundedRectangle(cornerRadius: 10))
+            .padding(.top, 5)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Last: \(lastLine)")
+        }
+        if performedExerciseID == prescription.exerciseID && !prescription.setupNotes.isEmpty {
+            Label(prescription.setupNotes, systemImage: "wrench.and.screwdriver")
+                .font(.footnote).foregroundStyle(Theme.rir)
+        }
+        if !session.isExtraSession, logs.contains(where: \.excludesProgrammeProgression) {
+            Label("Temporary equipment adjustment", systemImage: "suitcase.rolling")
+                .font(.footnote).foregroundStyle(Theme.rir)
+        }
+        if !sessionNote.wrappedValue.isEmpty {
+            Label(sessionNote.wrappedValue, systemImage: "text.bubble")
+                .font(.footnote).foregroundStyle(Theme.secondaryText)
         }
     }
 
-    private var fullCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
+    var body: some View {
+        VStack(alignment: .leading, spacing: expanded ? 12 : 0) {
             exerciseHeader
-
-            if isRebuild, performedTarget != nil {
-                HStack {
-                    Text("Record actual RIR and pain for each set")
-                        .font(.caption).foregroundStyle(Theme.rir)
-                    if !isActive && replacedBy == nil { swapButton }
-                }
-                if logs.contains(where: \.completed) {
-                    Text("Swap before logging sets so your completed work stays intact.")
-                        .font(.caption).foregroundStyle(Theme.secondaryText)
-                }
-            }
-            if isStopped {
-                Label("Stop this exercise for today. Sharp pain or pain ≥4 takes priority over reps.", systemImage: "hand.raised.fill")
-                    .font(.subheadline).foregroundStyle(.red)
-                if !logs.contains(where: \.completed) {
-                    Button(action: onSwap) {
-                        Text("Choose a substitute").font(.subheadline.weight(.semibold))
-                            .padding(.horizontal, 14)
-                            .modifier(WorkoutActionPill())
-                    }
-                    .buttonStyle(WerkPressStyle())
-                } else {
-                    Text("Your logged sets are saved. Leave the remaining sets uncompleted and move on.")
-                        .font(.caption).foregroundStyle(Theme.secondaryText)
-                }
-            }
-            if isActive {
+            if expanded { rebuildDetails }
+            // A timed row owns its countdown. Keep it mounted when explicitly collapsed
+            // so a running hold can still finish and start rest.
+            if isActive && (expanded || (expansionOverride == false && performedMetric == .duration)) {
                 setTable
+                    .frame(height: expanded ? nil : 0)
+                    .opacity(expanded ? 1 : 0)
+                    .allowsHitTesting(expanded)
+                    .accessibilityHidden(!expanded)
             }
         }
-        .padding(.vertical, 16)
-        .padding(.horizontal, Theme.isBento && isActive ? 16 : 0)
+        .padding(.top, hasHandle ? (expanded ? 10 : 14) : 16)
+        .padding(.bottom, expanded ? 16 : 14)
+        .padding(.horizontal, Theme.isBento && isActive ? (expanded ? 16 : 14) : 0)
+        .background {
+            // Sibling hit areas keep menu taps and holds off the compact card's background.
+            if !expanded {
+                Color.clear.contentShape(Rectangle())
+                    .onTapGesture {
+                        toggleExpansion()
+                        if let target = logs.first(where: { !$0.isWarmup && !$0.completed }), !isStopped {
+                            onSetInteracted(target)
+                        }
+                    }
+                    .accessibilityHidden(true)
+            }
+        }
         .bentoCard(glow: isCurrentLift ? Theme.copper : nil, alignment: .top, enabled: isActive)
         .overlay(alignment: .top) {
             if !Theme.isBento || (!isActive && number > 1) {
                 Theme.hairline.frame(height: 1 / displayScale)
             }
         }
-        .padding(.bottom, Theme.isBento && isActive ? 14 : 0)
+        .padding(.bottom, Theme.isBento && isActive ? (expanded ? 14 : 12) : 0)
+        .onChange(of: isCurrentLift, initial: true) { wasCurrent, current in
+            if current && (!wasCurrent || expansionOverride == nil) { expansionOverride = true }
+        }
+    }
+
+    @ViewBuilder private var rebuildDetails: some View {
+        if isRebuild, performedTarget != nil {
+            HStack {
+                Text("Record actual RIR and pain for each set")
+                    .font(.caption).foregroundStyle(Theme.rir)
+                if !isActive && replacedBy == nil { swapButton }
+            }
+            if logs.contains(where: \.completed) {
+                Text("Swap before logging sets so your completed work stays intact.")
+                    .font(.caption).foregroundStyle(Theme.secondaryText)
+            }
+        }
+        if isStopped {
+            Label("Stop this exercise for today. Sharp pain or pain ≥4 takes priority over reps.", systemImage: "hand.raised.fill")
+                .font(.subheadline).foregroundStyle(.red)
+            if !logs.contains(where: \.completed) {
+                Button(action: onSwap) {
+                    Text("Choose a substitute").font(.subheadline.weight(.semibold))
+                        .padding(.horizontal, 14)
+                        .modifier(WorkoutActionPill())
+                }
+                .buttonStyle(WerkPressStyle())
+            } else {
+                Text("Your logged sets are saved. Leave the remaining sets uncompleted and move on.")
+                    .font(.caption).foregroundStyle(Theme.secondaryText)
+            }
+        }
     }
 
     private var setTable: some View {

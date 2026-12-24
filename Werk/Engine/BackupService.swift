@@ -87,6 +87,7 @@ enum BackupService {
         var pausedAt: Date?
         var endedAt: Date?
         var pauseIntervalsJSON: String?
+        var exerciseOrderJSON: String?
     }
 
     struct SetLogDTO: Codable {
@@ -228,7 +229,8 @@ enum BackupService {
                    setLogs: s.sortedLogs.map(setLogDTO), isRebuild: s.isRebuild,
                    recoveryJSON: s.recoveryJSON, recoveryActivity: s.recoveryActivity,
                    focusedExerciseOrder: s.focusedExerciseOrder, focusedSetIndex: s.focusedSetIndex,
-                   pausedAt: s.pausedAt, endedAt: s.endedAt, pauseIntervalsJSON: s.pauseIntervalsJSON)
+                   pausedAt: s.pausedAt, endedAt: s.endedAt, pauseIntervalsJSON: s.pauseIntervalsJSON,
+                   exerciseOrderJSON: s.exerciseOrderJSON)
     }
 
     private static func setLogDTO(_ l: SetLog) -> SetLogDTO {
@@ -329,6 +331,7 @@ enum BackupService {
         s.pausedAt = d.pausedAt
         s.endedAt = d.endedAt
         s.pauseIntervalsJSON = d.pauseIntervalsJSON ?? ""
+        s.exerciseOrderJSON = d.exerciseOrderJSON ?? ""
         s.isBonus = d.isBonus ?? false
         s.isTravel = d.isTravel ?? false
         s.countsTowardProgrammeWeek = d.countsTowardProgrammeWeek ?? true

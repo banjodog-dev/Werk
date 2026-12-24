@@ -275,20 +275,25 @@ final class WorkoutFlowTests: XCTestCase {
     func testFocusSurvivesBackupAndOlderBackupsDefaultToProgrammeOrder() throws {
         let schema = Schema([TrainingProfile.self, Programme.self, TrainingDay.self, ExercisePrescription.self, WorkoutSession.self, SetLog.self])
         let c = ModelContext(try ModelContainer(for: schema, configurations: [ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)]))
-        let s = session(); s.focusedExerciseOrder = 2; s.focusedSetIndex = 1; c.insert(s); try c.save()
+        let s = session(); s.focusedExerciseOrder = 2; s.focusedSetIndex = 1
+        XCTAssertTrue(s.moveExercise(from: 1, to: 0))
+        c.insert(s); try c.save()
         let backup = try XCTUnwrap(BackupService.export(context: c))
         try BackupService.restore(from: backup, context: c)
         var restored = try XCTUnwrap(c.fetch(FetchDescriptor<WorkoutSession>()).first)
         XCTAssertEqual(restored.focusedExerciseOrder, 2)
         XCTAssertEqual(restored.focusedSetIndex, 1)
+        XCTAssertEqual(restored.exerciseSequence, [1, 0, 2])
         XCTAssertEqual(WorkoutFlow.nextSet(in: restored)?.order, 2)
         var json = try XCTUnwrap(JSONSerialization.jsonObject(with: backup) as? [String: Any])
         var sessions = try XCTUnwrap(json["sessions"] as? [[String: Any]])
         sessions[0].removeValue(forKey: "focusedExerciseOrder")
+        sessions[0].removeValue(forKey: "exerciseOrderJSON")
         sessions[0].removeValue(forKey: "focusedSetIndex"); json["sessions"] = sessions
         try BackupService.restore(from: JSONSerialization.data(withJSONObject: json), context: c)
         restored = try XCTUnwrap(c.fetch(FetchDescriptor<WorkoutSession>()).first)
         XCTAssertNil(restored.focusedExerciseOrder)
+        XCTAssertEqual(restored.exerciseSequence, [0, 1, 2])
         XCTAssertEqual(WorkoutFlow.nextSet(in: restored)?.order, 0)
     }
 }
