@@ -885,23 +885,8 @@ private struct SessionScroll: View {
             }
             .padding(.horizontal, horizontalPadding)
             .padding(.top, 6)
-            .padding(.bottom, session.startedAt == nil ? 96 : 32)
+            .padding(.bottom, 32)
             .werkReadableWidth()
-        }
-        .overlay(alignment: .bottom) {
-            if session.startedAt == nil {
-                startButton
-                    .padding(.horizontal, horizontalPadding)
-                    .padding(.top, 24)
-                    .padding(.bottom, 8)
-                    .werkReadableWidth()
-                    .background {
-                        LinearGradient(colors: [.clear, Theme.background.opacity(0.6), Theme.background.opacity(0.85)],
-                                       startPoint: .top, endPoint: .bottom)
-                            .ignoresSafeArea(edges: [.bottom, .horizontal])
-                            .allowsHitTesting(false)
-                    }
-            }
         }
         // Report unexpected remounts on device.
         .onAppear { LifecycleLog.log("workout list appear (\(arrangement))") }
@@ -944,7 +929,6 @@ private struct SessionScroll: View {
         .onChange(of: session.startedAt) { _, started in
             if started != nil {
                 syncWorkoutActivity()
-                // Start is reachable even after scrolling to the final preview row.
                 proxy.scrollTo("workout-header", anchor: .top)
             }
         }
@@ -1197,6 +1181,7 @@ private struct SessionScroll: View {
         }
         .buttonStyle(WerkPressStyle())
         .disabled(!RebuildService.canStart(session))
+        .accessibilityIdentifier("startWorkoutButton")
     }
 
     private var completeButton: some View {
@@ -1213,7 +1198,7 @@ private struct SessionScroll: View {
     }
 
     private var sessionHeader: some View {
-        VStack(alignment: .leading, spacing: session.startedAt == nil ? 16 : 10) {
+        VStack(alignment: .leading, spacing: session.startedAt == nil ? 14 : 10) {
             if session.startedAt == nil {
                 hero
                 if !plan.days.isEmpty || !programme.isRebuild { daySwitcher }
@@ -1234,6 +1219,7 @@ private struct SessionScroll: View {
                       systemImage: "arrow.uturn.backward.circle")
                     .font(.footnote).foregroundStyle(Theme.rir).lineSpacing(6)
             }
+            if session.startedAt == nil { startButton }
         }
     }
 
