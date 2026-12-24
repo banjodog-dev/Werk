@@ -1823,7 +1823,7 @@ private struct ExerciseCard: View {
             let isActiveLift = isActive && isCurrentLift
             HStack(spacing: 5) {
                 Text(displayName)
-                    .font(isActiveLift ? Theme.headerFont(size: 27)
+                    .font(isActiveLift ? Theme.headerFont(size: Theme.isBento ? 22 : 27)
                           : isActive ? Theme.displayFont(size: 22)
                           : Theme.isBento ? Theme.displayFont(size: 17) : .body.weight(.semibold))
                     .tracking(isActiveLift && Theme.isBento ? -0.2 : isActive ? -0.6 : -0.25)
