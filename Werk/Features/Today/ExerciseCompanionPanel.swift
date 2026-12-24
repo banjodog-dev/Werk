@@ -44,8 +44,8 @@ struct ExerciseCompanionPanel: View {
                     Button { askCoach(exercise.exerciseName) } label: {
                         Label("Ask Coach about this lift", systemImage: "bubble.left")
                             .font(.subheadline.weight(.semibold))
-                            .padding(.horizontal, 18).frame(minHeight: 44)
-                            .werkGlassPill(interactive: true)
+                            .padding(.horizontal, 18)
+                            .modifier(WorkoutActionPill())
                     }
                     .buttonStyle(WerkPressStyle())
                     .frame(maxWidth: .infinity)

@@ -597,7 +597,6 @@ private struct SessionScroll: View {
     @State private var showAddExercise = false
     @State private var showCompleteConfirm = false
     @State private var showTravel = false
-    @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.displayScale) private var displayScale
     @State private var continuationCue: String?      // "drop set" / "myo-reps" / "rest-pause" cue to show now
     /// Per-exercise "last time" sets + best-ever e1RM, loaded ONCE per session (see `.task` below)
@@ -885,11 +884,10 @@ private struct SessionScroll: View {
                     Button { showCompleteConfirm = true } label: {
                         Text("Complete session").font(.headline)
                             .frame(maxWidth: .infinity).padding(.vertical, 15)
-                            .background(Theme.primaryFill, in: RoundedRectangle(cornerRadius: 14))
-                            .foregroundStyle(Theme.primaryForeground)
+                            .modifier(WorkoutActionPill(primary: true))
                     }
+                    .buttonStyle(WerkPressStyle())
                     .disabled(!WorkoutService.canComplete(session))
-                    .opacity(WorkoutService.canComplete(session) ? 1 : 0.5)
                     .padding(.top, 4)
                 }
             }
@@ -1237,10 +1235,9 @@ private struct SessionScroll: View {
         let week = programme.isRebuild ? session.week : pos.weekInBlock
         let remaining = programme.totalWeeks - session.week + week
         let length = programme.isRebuild ? programme.totalWeeks : min(remaining, pos.accumulationWeeksInBlock + 1)
-        let ruler = CadenceRuler(week: week, weeks: max(1, week, length), lifts: orders.count,
-                                 minutes: estimatedMinutes)
-        let intro = VStack(alignment: .leading, spacing: 8) {
-            Text(phase).font(.subheadline.weight(.medium))
+        return VStack(alignment: .leading, spacing: 8) {
+            Text("\(phase) · Week \(week) of \(max(1, week, length))")
+                .font(.subheadline.weight(.medium))
                 .foregroundStyle(Theme.secondaryText).monospacedDigit()
             // Measure the longest scheduled title too, so a wrap never moves the controls.
             ZStack(alignment: .topLeading) {
@@ -1253,33 +1250,8 @@ private struct SessionScroll: View {
             .lineLimit(2).minimumScaleFactor(0.55)
             .fixedSize(horizontal: false, vertical: true)
         }
-        let compact = containerSize.width < 276 || typeSize.isAccessibilitySize
-        let layout = compact ? AnyLayout(VStackLayout(alignment: .leading, spacing: 16))
-                             : AnyLayout(HStackLayout(spacing: 16))
-        return layout {
-            intro.frame(maxWidth: .infinity, alignment: .leading)
-            ruler.frame(width: compact ? nil : (previewInCompanion ? 138 : 120))
-        }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .foregroundStyle(Theme.ink)
-    }
-
-    /// Approximate a minute for setup per lift, then the actual hold targets, rep work
-    /// and prescribed rests. Drop and rest-pause continuations follow the live cues.
-    private var estimatedMinutes: Int {
-        let logs = session.sortedLogs
-        let working = logs.filter { !$0.isWarmup }
-        let prescriptions = prescriptionsByOrder
-        var seconds = orders.count * 60 + (logs.count - working.count) * 45
-        for (index, log) in working.enumerated() {
-            seconds += log.metric == .duration ? log.prescribedReps : 40
-            let next = index + 1 < working.count ? working[index + 1] : nil
-            switch WorkoutFlow.restCue(after: log, next: next) {
-            case .full: seconds += prescriptions[log.order]?.restSeconds ?? 0
-            case .fixed(let rest): seconds += rest
-            case .finished, .none: break
-            }
-        }
-        return (seconds + 30) / 60
     }
 
     private enum WorkoutChoice: Hashable {
@@ -1370,44 +1342,22 @@ private struct SessionScroll: View {
     }
 }
 
-private struct CadenceRuler: View {
-    let week: Int
-    let weeks: Int
-    let lifts: Int
-    let minutes: Int
+/// Flat actions shared by the workout and its companion pane.
+struct WorkoutActionPill: ViewModifier {
+    var primary = false
     @Environment(\.displayScale) private var displayScale
 
-    var body: some View {
-        VStack(alignment: .trailing, spacing: 8) {
-            Text("Week \(week) of \(weeks)")
-                .font(.subheadline.weight(.medium))
-            GeometryReader { proxy in
-                let width = max(0, proxy.size.width - 3)
-                let stride = width / CGFloat(max(1, weeks - 1))
-                ZStack(alignment: .bottomLeading) {
-                    Theme.hairline.frame(height: 1 / displayScale)
-                    ForEach(0..<weeks, id: \.self) { index in
-                        let x = weeks == 1 ? width / 2 : CGFloat(index) * stride
-                        Theme.ink.frame(width: 1 / displayScale, height: 17).offset(x: x)
-                        if index < weeks - 1 && stride >= 12 {
-                            ForEach(1...3, id: \.self) { division in
-                                Theme.hairline.frame(width: 1 / displayScale, height: 6)
-                                    .offset(x: x + stride * CGFloat(division) / 4)
-                            }
-                        }
-                        if index + 1 == week {
-                            Theme.vermilion.frame(width: 2.5, height: 29).offset(x: x - 1, y: 3)
-                        }
-                    }
+    func body(content: Content) -> some View {
+        content
+            .frame(minHeight: 44)
+            .foregroundStyle(primary ? Theme.inkForeground : Theme.ink)
+            .background(primary ? Theme.ink : Color.clear, in: Capsule())
+            .overlay {
+                if !primary {
+                    Capsule().strokeBorder(Theme.hairline, lineWidth: 1 / displayScale)
                 }
-                .padding(.horizontal, 1.5)
             }
-            .frame(height: 32).accessibilityHidden(true)
-            Text("\(lifts) \(lifts == 1 ? "lift" : "lifts") · ~\(minutes) min")
-                .font(.caption).foregroundStyle(Theme.secondaryText)
-                .lineLimit(1).minimumScaleFactor(0.75)
-        }
-        .monospacedDigit()
+            .contentShape(Capsule())
     }
 }
 
@@ -1467,13 +1417,13 @@ private struct WorkoutTimerRow: View {
                     Image(systemName: session.isPaused ? "play.fill" : "pause.fill").font(.caption)
                     Text(session.isPaused ? "Resume" : "Pause")
                 }
-                .padding(.horizontal, 12).frame(minHeight: 44)
-                .werkGlassPill(interactive: true)
+                .padding(.horizontal, 12)
+                .modifier(WorkoutActionPill())
             }
             .accessibilityLabel(session.isPaused ? "Resume workout" : "Pause workout")
             Button(action: onFinish) {
-                Text("Finish").padding(.horizontal, 13).frame(minHeight: 44)
-                    .werkGlassPill(interactive: true)
+                Text("Finish").padding(.horizontal, 13)
+                    .modifier(WorkoutActionPill(primary: true))
             }
             .disabled(!WorkoutService.canComplete(session))
         }
@@ -1531,7 +1481,7 @@ private struct ExerciseCard: View {
 
     /// The exercise actually being performed (its id survives a this-session swap, where the logs'
     /// exerciseID differs from the still-original prescription) — the key the history sheet queries by,
-    /// matching the "Last:" caption and the pre-fetched history map.
+    /// matching the "Last" caption and the pre-fetched history map.
     private var performedExerciseID: String {
         performedTarget?.exerciseID ?? logs.first?.exerciseID ?? prescription.exerciseID
     }
@@ -1622,7 +1572,7 @@ private struct ExerciseCard: View {
         return details.joined(separator: " · ")
     }
 
-    /// One-line recap of the previous performance, e.g. "Last: 80 kg × 8, 8, 8 · RIR 2 · 3 days ago".
+    /// Previous performance values, e.g. "80 kg × 8, 8, 8 · RIR 2 · 3 days ago".
     /// Compact grammar: a single shared load is shown once with the rep list after it; mixed loads
     /// fall back to load×reps pairs. Capped at 4 sets ("…" marks the rest). Loads run through the
     /// same `Format.load` display-unit/plate-rounding path as the rows below, so a kg programme
@@ -1639,7 +1589,7 @@ private struct ExerciseCard: View {
         if performedMetric == .duration {
             let holds = shown.map { Format.hold($0.reps) }.joined(separator: ", ") + more
             let load = history.lastSets[0].load > 0 ? "\(fmt(history.lastSets[0].load)) · " : ""
-            return "Last: \(load)\(holds) · \(SessionScroll.relativeDay(history.lastDate))"
+            return "\(load)\(holds) · \(SessionScroll.relativeDay(history.lastDate))"
         }
         let sameLoad = Set(history.lastSets.map(\.load)).count == 1
         let sets = sameLoad
@@ -1650,7 +1600,7 @@ private struct ExerciseCard: View {
         let drops = history.lastDrops > 0
             ? " · +\(history.lastDrops) drop\(history.lastDrops == 1 ? "" : "s")" : ""
         let rir = history.lastSets.last.map { $0.rirIsRecorded ? " · \(Format.rir($0.rir))" : "" } ?? ""
-        return "Last: \(sets)\(drops)\(rir) · \(SessionScroll.relativeDay(history.lastDate))"
+        return "\(sets)\(drops)\(rir) · \(SessionScroll.relativeDay(history.lastDate))"
     }
 
     /// The title remains the menu for technique, sets, rest, notes, history and demo.
@@ -1815,10 +1765,9 @@ private struct ExerciseCard: View {
                 Image(systemName: "arrow.left.arrow.right")
                 Text("Swap")
             }
-            .font(.footnote.weight(.semibold)).foregroundStyle(Theme.ink)
-            .fixedSize().padding(.horizontal, 11).frame(minHeight: 34)
-            .werkGlassPill(interactive: true)
-            .frame(minHeight: 44).contentShape(Capsule())
+            .font(.footnote.weight(.semibold))
+            .fixedSize().padding(.horizontal, 11)
+            .modifier(WorkoutActionPill())
         }
         .buttonStyle(WerkPressStyle())
         .disabled(isRebuild && logs.contains(where: \.completed))
@@ -1846,16 +1795,24 @@ private struct ExerciseCard: View {
                     }
                 }
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text(prescriptionLine)
-                        .foregroundStyle(isActive ? Theme.ink : Theme.secondaryText)
+                    Text(prescriptionLine).foregroundStyle(Theme.ink)
                     if !isActive && targetProgressed {
                         Image(systemName: "arrow.up.right").foregroundStyle(Theme.vermilion)
                             .accessibilityLabel("Increased target")
                     }
                 }
-                .font(isActive ? .subheadline.weight(.medium) : .footnote)
+                .font(.subheadline.weight(.medium))
                 if let lastLine {
-                    Text(lastLine).font(.footnote).foregroundStyle(Theme.secondaryText)
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text("Last").textCase(.uppercase)
+                            .font(.caption2.weight(.semibold)).tracking(0.8)
+                            .fixedSize()
+                        Text(lastLine).font(.footnote)
+                    }
+                    .foregroundStyle(Theme.secondaryText)
+                    .padding(.top, 5)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("Last: \(lastLine)")
                 }
                 if performedUnitCount > 1 {
                     Text("Weight per hand").font(.footnote).foregroundStyle(Theme.secondaryText)
@@ -1897,7 +1854,12 @@ private struct ExerciseCard: View {
                 Label("Stop this exercise for today. Sharp pain or pain ≥4 takes priority over reps.", systemImage: "hand.raised.fill")
                     .font(.subheadline).foregroundStyle(.red)
                 if !logs.contains(where: \.completed) {
-                    Button("Choose a substitute") { onSwap() }.buttonStyle(.bordered)
+                    Button(action: onSwap) {
+                        Text("Choose a substitute").font(.subheadline.weight(.semibold))
+                            .padding(.horizontal, 14)
+                            .modifier(WorkoutActionPill())
+                    }
+                    .buttonStyle(WerkPressStyle())
                 } else {
                     Text("Your logged sets are saved. Leave the remaining sets uncompleted and move on.")
                         .font(.caption).foregroundStyle(Theme.secondaryText)
