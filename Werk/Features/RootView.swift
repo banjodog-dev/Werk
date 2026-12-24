@@ -19,7 +19,7 @@ struct RootView: View {
             }
         }
         .monospacedDigit()
-        .tint(Theme.isAtelier ? Theme.ink : Theme.accent)
+        .tint(Theme.accent)
         .onChange(of: Theme.selected) { NavBarStyle.apply() }
         .preferredColorScheme(Theme.colorScheme)
         .background { RebuildReminderCoordinator() }
@@ -84,7 +84,7 @@ struct MainTabView: View {
                 .tabItem { Label("Log", systemImage: "list.bullet.rectangle.portrait") }.tag(2)
         }
         // Keep the same wash behind the native bars during tab changes.
-        .background { if Theme.isBento { ThemeCanvas() } }
+        .background { ThemeCanvas() }
         // A scroll in either split pane must not resize the shared tab bar/safe area.
         .tabBarMinimizeBehavior(
             WerkLayout.columnCount(forContainerWidth: containerWidth) == 2 ? .never : .automatic)

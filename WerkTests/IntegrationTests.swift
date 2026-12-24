@@ -1463,6 +1463,54 @@ final class IntegrationTests: XCTestCase {
 
 @MainActor
 final class ThemePreferenceTests: XCTestCase {
+    func testEveryPaletteUsesTheSameTypographyAndLegibleColours() {
+        let preferences = ThemePreferences.shared
+        let original = preferences.selection
+        let stored = UserDefaults.standard.object(forKey: ThemePreferences.storageKey)
+        defer {
+            preferences.selection = original
+            UserDefaults.standard.set(stored, forKey: ThemePreferences.storageKey)
+        }
+
+        let header = Font.custom("Fraunces72pt-SemiBold", size: 32, relativeTo: .title)
+        let number = Font.system(size: 30, weight: .light, design: .default).monospacedDigit()
+        XCTAssertEqual(Set(AppTheme.allCases.map(\.rawValue)),
+                       ["bento", "atelier", "classic", "slate", "spice", "prism"])
+        for theme in AppTheme.allCases {
+            preferences.selection = theme
+            XCTAssertEqual(AppTheme(rawValue: theme.rawValue), theme)
+            XCTAssertFalse(theme.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            XCTAssertEqual(Theme.headerFont(size: 32), header, theme.name)
+            XCTAssertEqual(Theme.heroNumberFont(size: 30), number, theme.name)
+
+            let palette = theme.palette
+            XCTAssertEqual(Theme.colorScheme, theme == .atelier ? .light : .dark)
+            XCTAssertEqual(Theme.accent, palette.accent)
+            XCTAssertEqual(Theme.card, palette.card)
+            XCTAssertEqual(Theme.record, palette.amber)
+            XCTAssertNotEqual(palette.canvasTop, palette.background)
+            XCTAssertNotEqual(palette.card, palette.background)
+            XCTAssertGreaterThan(palette.glowOpacity, palette.glowFade)
+            XCTAssertGreaterThan(palette.glowFade, 0)
+
+            for surface in [Theme.background, Theme.card] {
+                for colour in [Theme.ink, Theme.secondaryText, Theme.accent, Theme.steel, Theme.record, Theme.sage] {
+                    XCTAssertGreaterThanOrEqual(contrast(colour, surface), 4.5,
+                                                "\(theme.name) · \(colour) on \(surface)")
+                }
+            }
+        }
+    }
+
+    private func contrast(_ first: Color, _ second: Color) -> Double {
+        func luminance(_ colour: Color) -> Double {
+            let rgb = colour.resolve(in: EnvironmentValues())
+            return 0.2126 * Double(rgb.linearRed) + 0.7152 * Double(rgb.linearGreen) + 0.0722 * Double(rgb.linearBlue)
+        }
+        let a = luminance(first), b = luminance(second)
+        return (max(a, b) + 0.05) / (min(a, b) + 0.05)
+    }
+
     func testThemeSelectionPersistsAcrossInstances() throws {
         let suite = "ThemePreferenceTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

@@ -176,7 +176,7 @@ private struct EditSetRow: View {
             Button { toggle() } label: {
                 Image(systemName: log.completed ? "checkmark.circle.fill" : "circle")
                     .font(.title3)
-                    .foregroundStyle(log.completed ? AnyShapeStyle(Theme.isBento ? Theme.sage : Theme.accent) : AnyShapeStyle(Theme.secondaryText))
+                    .foregroundStyle(log.completed ? Theme.sage : Theme.secondaryText)
             }
             .buttonStyle(.plain)
             .accessibilityLabel("\(log.exerciseName), \(label) \(log.setIndex + 1)")

@@ -54,7 +54,7 @@ struct ExerciseCompanionPanel: View {
             .foregroundStyle(Theme.ink).monospacedDigit()
             .padding(.horizontal, 20).padding(.vertical, 14)
             .bentoCard(glow: Theme.steel)
-            .padding(Theme.isBento ? 12 : 0)
+            .padding(12)
         }
         .task(id: "\(exerciseKey)-\(currentSession.persistentModelID)") { await loadHistory() }
     }
@@ -66,11 +66,11 @@ struct ExerciseCompanionPanel: View {
                 Spacer()
                 // A high estimated 1RM alone doesn't establish a strength record.
                 if hasLiveRecord {
-                    Text("PR today").font(.caption.bold()).foregroundStyle(Theme.isBento ? Theme.record : Theme.vermilion)
+                    Text("PR today").font(.caption.bold()).foregroundStyle(Theme.record)
                 }
             }
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(summary(best)).font(Theme.isBento ? Theme.heroNumberFont(size: 30) : .display(30, .bold)).tracking(-1)
+                Text(summary(best)).font(Theme.heroNumberFont(size: 30)).tracking(-1)
                     .lineLimit(1).minimumScaleFactor(0.65)
                 Spacer(minLength: 0)
                 Text("e1RM").font(.caption).foregroundStyle(Theme.secondaryText)
@@ -118,7 +118,7 @@ struct ExerciseCompanionPanel: View {
                 let highlighted = point.id == history.sessions.first?.id || point.best.id == history.best?.id
                 LineMark(x: .value("Date", point.date), y: .value("e1RM", value))
                     .lineStyle(StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
-                    .foregroundStyle(Theme.isBento ? Theme.steel : Theme.ink)
+                    .foregroundStyle(Theme.steel)
                 PointMark(x: .value("Date", point.date), y: .value("e1RM", value))
                     .symbolSize(highlighted ? 60 : 20)
                     .foregroundStyle(highlighted ? Theme.vermilion : Theme.ink)

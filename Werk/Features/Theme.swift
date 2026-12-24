@@ -15,47 +15,21 @@ enum AppTheme: String, CaseIterable, Identifiable, Sendable {
         case .prism: "Prism"
         }
     }
-    var colorScheme: ColorScheme { self == .bento || self == .classic ? .dark : .light }
-    var accent: Color {
+    var palette: ThemePalette {
         switch self {
-        case .bento: Color(red: 0.910, green: 0.365, blue: 0.247)
-        case .atelier: Color(red: 0.839, green: 0.271, blue: 0.153)
-        case .classic: Color(red: 0.44, green: 0.86, blue: 0.51)
-        case .slate: Color(red: 0.19, green: 0.35, blue: 0.51)
-        case .spice: Color(red: 0.76, green: 0.22, blue: 0.10)
-        case .prism: Color(red: 0.36, green: 0.24, blue: 0.67)
+        case .bento: .bento
+        case .atelier: .atelier
+        case .classic: .classic
+        case .slate: .slate
+        case .spice: .spice
+        case .prism: .prism
         }
     }
-    var background: Color {
-        switch self {
-        case .bento: Color(red: 0.035, green: 0.047, blue: 0.059)
-        case .atelier: Color(red: 0.961, green: 0.949, blue: 0.922)
-        case .classic: Color(red: 0.035, green: 0.045, blue: 0.05)
-        case .slate: Color(red: 0.97, green: 0.965, blue: 0.95)
-        case .spice: Color(red: 0.99, green: 0.975, blue: 0.97)
-        case .prism: Color(red: 0.95, green: 0.95, blue: 0.99)
-        }
-    }
-    var text: Color {
-        switch self {
-        case .bento: Color(red: 0.949, green: 0.941, blue: 0.922)
-        case .atelier: Color(red: 0.078, green: 0.078, blue: 0.075)
-        case .classic: .white
-        case .slate: Color(red: 0.16, green: 0.18, blue: 0.20)
-        case .spice: Color(red: 0.29, green: 0.10, blue: 0.17)
-        case .prism: Color(red: 0.16, green: 0.15, blue: 0.29)
-        }
-    }
-    var secondaryText: Color {
-        switch self {
-        case .bento: Color(red: 0.557, green: 0.584, blue: 0.635)
-        case .atelier: Color(red: 0.392, green: 0.380, blue: 0.353)
-        case .classic: .white.opacity(0.55)
-        case .slate: Color(red: 0.43, green: 0.45, blue: 0.46)
-        case .spice: Color(red: 0.46, green: 0.37, blue: 0.39)
-        case .prism: Color(red: 0.39, green: 0.38, blue: 0.49)
-        }
-    }
+    var colorScheme: ColorScheme { palette.colorScheme }
+    var accent: Color { palette.accent }
+    var background: Color { palette.background }
+    var text: Color { palette.ink }
+    var secondaryText: Color { palette.secondaryText }
 }
 
 /// Observation updates colour consumers in place, preserving workout and navigation state.
@@ -67,7 +41,7 @@ final class ThemePreferences {
     var selection: AppTheme {
         didSet { defaults.set(selection.rawValue, forKey: Self.storageKey) }
     }
-    // Start the app on Bento even if a previous build saved a different theme.
+
     convenience init() {
         self.init(defaults: .standard, fallback: .bento)
     }
@@ -82,70 +56,43 @@ final class ThemePreferences {
 @MainActor
 enum Theme {
     static var selected: AppTheme { ThemePreferences.shared.selection }
-    static var isBento: Bool { selected == .bento }
-    static let steel = Color(red: 0.42, green: 0.61, blue: 0.82)
-    static let amber = Color(red: 0.85, green: 0.64, blue: 0.25)
-    static let copper = Color(red: 0.84, green: 0.43, blue: 0.24)
-    static let sage = Color(red: 0.357, green: 0.725, blue: 0.549)
-    static var elevated: Color { isBento ? Color(red: 0.102, green: 0.118, blue: 0.145) : card }
-    static var actionFill: Color { isBento ? Color(red: 0.086, green: 0.102, blue: 0.125) : .clear }
-    static var actionStroke: Color { isBento ? .white.opacity(0.14) : hairline }
+    static var palette: ThemePalette { selected.palette }
+    static var colorScheme: ColorScheme { selected.colorScheme }
+    static var accent: Color { selected.accent }
+    static var steel: Color { palette.steel }
+    static var amber: Color { palette.amber }
+    static var copper: Color { palette.copper }
+    static var sage: Color { palette.sage }
+    static var record: Color { amber }
+    static var background: Color { selected.background }
+    static var card: Color { palette.card }
+    static var cardSolid: Color { card }
+    static var elevated: Color { palette.elevated }
+    static var actionFill: Color { palette.actionFill }
+    static var actionStroke: Color { palette.actionStroke }
+    static var hairline: Color { palette.hairline }
+    static var cardStroke: Color { hairline }
+    static var ink: Color { selected.text }
+    static var text: Color { ink }
+    static var secondaryText: Color { selected.secondaryText }
+    static var inkForeground: Color { background }
+    static var vermilion: Color { accent }
+    static var rir: Color { accent }
+    static var primaryFill: AnyShapeStyle { AnyShapeStyle(ink) }
+    static var primaryForeground: Color { background }
+    static var accentFill: AnyShapeStyle { AnyShapeStyle(accent) }
 
     static func displayFont(size: CGFloat) -> Font {
         .system(size: size, weight: .bold, design: .default)
     }
 
     static func headerFont(size: CGFloat) -> Font {
-        guard isBento else { return displayFont(size: size) }
-        return .custom("Fraunces72pt-SemiBold", size: size, relativeTo: .title)
+        .custom("Fraunces72pt-SemiBold", size: size, relativeTo: .title)
     }
 
     static var microLabelFont: Font { .system(size: 11, weight: .semibold) }
     static func heroNumberFont(size: CGFloat) -> Font {
         .system(size: size, weight: .light, design: .default).monospacedDigit()
-    }
-
-    static var isAtelier: Bool { selected == .atelier }
-    static var colorScheme: ColorScheme { selected.colorScheme }
-    static var accent: Color { selected.accent }
-    static var record: Color {
-        switch selected {
-        case .bento: amber
-        case .atelier: vermilion
-        case .classic: .cyan
-        default: Color(red: 0.55, green: 0.36, blue: 0.16)
-        }
-    }
-    static var background: Color { selected.background }
-    static var card: Color {
-        switch selected {
-        case .bento: Color(red: 0.082, green: 0.098, blue: 0.118)
-        case .atelier: Color(red: 0.984, green: 0.976, blue: 0.961)
-        case .classic: Color(red: 0.078, green: 0.088, blue: 0.093)
-        default: .white
-        }
-    }
-    static var cardSolid: Color { card }
-    static var text: Color { selected.text }
-    static var cardStroke: Color { isBento || isAtelier ? hairline : text.opacity(0.08) }
-    static var rir: Color { accent }
-    static var secondaryText: Color { selected.secondaryText }
-    static var hairline: Color {
-        if isBento { return .white.opacity(0.09) }
-        return isAtelier ? Color(red: 0.788, green: 0.773, blue: 0.729) : text.opacity(0.12)
-    }
-    static var ink: Color { text }
-    static var inkForeground: Color { isAtelier || colorScheme == .dark ? background : .white }
-    static var vermilion: Color { accent }
-
-    static var primaryFill: AnyShapeStyle { isBento || isAtelier ? AnyShapeStyle(ink) : accentFill }
-    static var primaryForeground: Color { isAtelier ? inkForeground : background }
-
-    static var accentFill: AnyShapeStyle {
-        selected == .prism
-            ? AnyShapeStyle(LinearGradient(colors: [accent, Color(red: 0.19, green: 0.37, blue: 0.57)],
-                                           startPoint: .topLeading, endPoint: .bottomTrailing))
-            : AnyShapeStyle(accent)
     }
 
     /// The subtle pride keyline — six-stripe flag, reads as a hairline unless you look closely.
@@ -194,90 +141,88 @@ struct Keyline: View {
 /// Keep the atmosphere behind scrolling content and native bars.
 struct ThemeCanvas: View {
     var body: some View {
-        Theme.background.overlay {
-            if Theme.isBento {
-                GeometryReader { proxy in
-                    let radius = max(proxy.size.width, proxy.size.height)
-                    LinearGradient(stops: [
-                        .init(color: Color(red: 0.085, green: 0.145, blue: 0.185), location: 0),
-                        .init(color: Color(red: 0.050, green: 0.075, blue: 0.100), location: 0.38),
-                        .init(color: Theme.background, location: 1)
-                    ], startPoint: .top, endPoint: .bottom)
-                    RadialGradient(colors: [Color(red: 0.14, green: 0.28, blue: 0.36).opacity(0.45), .clear],
-                                   center: .topLeading, startRadius: 0, endRadius: radius * 0.76)
-                    RadialGradient(colors: [Color(red: 0.34, green: 0.16, blue: 0.09).opacity(0.38), .clear],
-                                   center: .bottomTrailing, startRadius: 0, endRadius: radius * 0.67)
-                }
-            } else if Theme.selected == .prism {
-                GeometryReader { proxy in
-                    RadialGradient(colors: [Color(red: 0.77, green: 0.68, blue: 0.98).opacity(0.65), .clear],
-                                   center: .topLeading, startRadius: 0, endRadius: proxy.size.height * 0.72)
-                    RadialGradient(colors: [Color(red: 0.60, green: 0.86, blue: 0.92).opacity(0.62), .clear],
-                                   center: .trailing, startRadius: 0, endRadius: proxy.size.height * 0.6)
-                    RadialGradient(colors: [Color(red: 0.98, green: 0.76, blue: 0.86).opacity(0.52), .clear],
-                                   center: .bottomLeading, startRadius: 0, endRadius: proxy.size.height * 0.5)
-                }
+        PaletteCanvas(palette: Theme.palette)
+            .ignoresSafeArea()
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+}
+
+private struct PaletteCanvas: View {
+    let palette: ThemePalette
+
+    var body: some View {
+        palette.background.overlay {
+            GeometryReader { proxy in
+                let radius = max(proxy.size.width, proxy.size.height)
+                LinearGradient(stops: [
+                    .init(color: palette.canvasTop, location: 0),
+                    .init(color: palette.canvasMiddle, location: 0.38),
+                    .init(color: palette.background, location: 1)
+                ], startPoint: .top, endPoint: .bottom)
+                RadialGradient(colors: [palette.topGlow, .clear],
+                               center: .topLeading, startRadius: 0, endRadius: radius * 0.76)
+                RadialGradient(colors: [palette.bottomGlow, .clear],
+                               center: .bottomTrailing, startRadius: 0, endRadius: radius * 0.67)
             }
         }
-        .ignoresSafeArea()
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
     }
 }
 
 private struct WerkSurface: ViewModifier {
-    let cornerRadius: CGFloat?
-    let outlined: Bool
+    let palette: ThemePalette
+    let cornerRadius: CGFloat
     var glow: Color? = nil
     var glowAlignment: UnitPoint = .topLeading
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @Environment(\.displayScale) private var displayScale
 
     func body(content: Content) -> some View {
-        let shape = RoundedRectangle(cornerRadius: cornerRadius ?? (Theme.isBento ? 18 : Theme.isAtelier ? 14 : 16))
-        if Theme.selected == .prism && !reduceTransparency {
-            content
-                // The canvas is already a soft gradient. A translucent fill keeps its colour
-                // without a live backdrop blur for every scrolling card. Keep shadows off the
-                // content subtree too: large cards contain text, charts and native input fields.
-                .background {
-                    shape.fill(LinearGradient(colors: [.white.opacity(0.64), .white.opacity(0.44)],
-                                              startPoint: .topLeading, endPoint: .bottomTrailing))
-                }
-                .overlay(shape.strokeBorder(
-                    LinearGradient(colors: [.white.opacity(0.95), .white.opacity(0.25), Color.white.opacity(0.7)],
-                                   startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 1))
-        } else if Theme.isBento {
-            content
-                .background {
-                    shape.fill(Theme.card.opacity(reduceTransparency ? 1 : 0.78))
-                    if let glow {
-                        GeometryReader { proxy in
-                            shape.fill(RadialGradient(
-                                colors: [glow.opacity(0.24), glow.opacity(0.08), .clear],
-                                center: glowAlignment, startRadius: 0, endRadius: min(320, proxy.size.width)))
-                        }
+        let shape = RoundedRectangle(cornerRadius: cornerRadius)
+        let edge = palette.edge
+        content
+            .background {
+                shape.fill(palette.card.opacity(reduceTransparency ? 1 : 0.78))
+                if let glow {
+                    GeometryReader { proxy in
+                        shape.fill(RadialGradient(
+                            colors: [glow.opacity(palette.glowOpacity), glow.opacity(palette.glowFade), .clear],
+                            center: glowAlignment, startRadius: 0, endRadius: min(320, proxy.size.width)))
                     }
                 }
-                .overlay(shape.strokeBorder(
-                    LinearGradient(colors: [.white.opacity(0.15), .white.opacity(0.07), .white.opacity(0.05)],
-                                   startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 1))
-        } else {
-            content
-                .background(shape.fill(Theme.card))
-                .overlay(shape.strokeBorder(outlined ? Theme.cardStroke : .clear,
-                                            lineWidth: Theme.isAtelier ? 1 / displayScale : 1))
+            }
+            .overlay(shape.strokeBorder(
+                LinearGradient(colors: [edge.opacity(0.15), edge.opacity(0.07), edge.opacity(0.05)],
+                               startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 1))
+    }
+}
+
+struct ThemeSwatch: View {
+    let palette: ThemePalette
+
+    var body: some View {
+        let tile = RoundedRectangle(cornerRadius: 9)
+        HStack(spacing: 4) {
+            Circle().fill(palette.ink)
+            Circle().fill(palette.accent)
+            Circle().fill(palette.amber)
         }
+        .frame(width: 35, height: 9)
+        .padding(6)
+        .modifier(WerkSurface(palette: palette, cornerRadius: 6, glow: palette.steel))
+        .frame(width: 61, height: 35)
+        .background { PaletteCanvas(palette: palette) }
+        .clipShape(tile)
+        .overlay(tile.strokeBorder(palette.hairline))
+        .accessibilityHidden(true)
     }
 }
 
 extension View {
-    /// Opt into a module on Bento while leaving the other themes’ flat lists intact.
     @MainActor @ViewBuilder
     func bentoCard(glow: Color? = nil, alignment glowAlignment: UnitPoint = .topLeading,
                    cornerRadius: CGFloat = 18, enabled: Bool = true) -> some View {
-        if Theme.isBento && enabled {
-            modifier(WerkSurface(cornerRadius: cornerRadius, outlined: true, glow: glow,
+        if enabled {
+            modifier(WerkSurface(palette: Theme.palette, cornerRadius: cornerRadius, glow: glow,
                                  glowAlignment: glowAlignment))
         } else {
             self
@@ -290,11 +235,14 @@ extension View {
             .monospacedDigit().foregroundStyle(colour)
     }
 
-    func werkCard(cornerRadius: CGFloat? = nil) -> some View {
-        modifier(WerkSurface(cornerRadius: cornerRadius, outlined: true))
+    @MainActor
+    func werkCard(cornerRadius: CGFloat = 18) -> some View {
+        modifier(WerkSurface(palette: Theme.palette, cornerRadius: cornerRadius))
     }
+
+    @MainActor
     func werkSurface(cornerRadius: CGFloat = 14) -> some View {
-        modifier(WerkSurface(cornerRadius: cornerRadius, outlined: false))
+        werkCard(cornerRadius: cornerRadius)
     }
 
     func werkGlassSurface(cornerRadius: CGFloat, interactive: Bool = false) -> some View {

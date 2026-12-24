@@ -18,7 +18,7 @@ struct HistoryView: View {
     @State private var sessionToEdit: WorkoutSession?
     @State private var expanded: Set<PersistentIdentifier> = []
     @State private var expandedLifts: Set<String> = []
-    @State private var tab: Tab = Theme.isBento ? .overview : .workouts
+    @State private var tab: Tab = .overview
     @State private var bodyInsight: BodyInsight = .recovery
 
     private enum Tab: String, CaseIterable {
@@ -40,11 +40,11 @@ struct HistoryView: View {
 
     var body: some View {
         WerkScreen(title: "Log", chromeProgramme: programme, coachID: "log.coach",
-                   titleMode: Theme.isBento ? .inline : .large) {
+                   titleMode: .inline) {
             Picker("View", selection: $tab) {
-                ForEach(Tab.allCases.filter { Theme.isBento || $0 != .overview }, id: \.self) { Text($0.rawValue).tag($0) }
+                ForEach(Tab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
             }
-            .pickerStyle(.segmented).controlSize(Theme.isBento ? .regular : .large)
+            .pickerStyle(.segmented).controlSize(.regular)
             .werkReadableWidth().werkFullWidth()
 
             if sessions.isEmpty && tab != .overview {
@@ -76,10 +76,6 @@ struct HistoryView: View {
                 ToolbarItem(id: "log.settings", placement: .topBarTrailing) { settingsButton }
                     .sharedBackgroundVisibility(.hidden)
             }
-        }
-        .onChange(of: Theme.isBento) { _, bento in
-            if bento { tab = .overview }
-            else if tab == .overview { tab = .workouts }
         }
         .confirmationDialog("Delete this workout?",
                             isPresented: Binding(get: { sessionToDelete != nil },
@@ -114,7 +110,7 @@ struct HistoryView: View {
                 .font(.subheadline).foregroundStyle(Theme.secondaryText)
         } else {
             LiftOverview(trends: trends, units: programme.units, displayUnits: displayUnits)
-                .padding(Theme.isBento ? 16 : 0)
+                .padding(16)
                 .bentoCard(glow: Theme.steel)
         }
 
@@ -137,7 +133,7 @@ struct HistoryView: View {
                 }
             }
             .monospacedDigit()
-            .padding(Theme.isBento ? 16 : 0)
+            .padding(16)
             .bentoCard()
         }
     }
@@ -255,14 +251,14 @@ struct HistoryView: View {
             }
         }
         .foregroundStyle(Theme.ink).monospacedDigit()
-        .padding(Theme.isBento ? 16 : 0)
+        .padding(16)
         .bentoCard(glow: Theme.steel)
         .werkReadableWidth().werkFullWidth()
     }
 
     private func metric(_ count: Int, _ title: LocalizedStringKey) -> some View {
         VStack(spacing: 8) {
-            Text("\(count)").font(Theme.isBento ? Theme.heroNumberFont(size: 30) : .title.bold()).tracking(-1)
+            Text("\(count)").font(Theme.heroNumberFont(size: 30)).tracking(-1)
                 .lineLimit(1).minimumScaleFactor(0.7)
             Text(title).font(.subheadline).foregroundStyle(Theme.secondaryText)
         }
@@ -423,7 +419,7 @@ private struct LogOverview: View {
             weeklyChart(metrics)
             TrainingArc(readiness: metrics.readiness)
             VStack(spacing: 6) {
-                Text(metrics.headline).font(Theme.headerFont(size: 24)).tracking(Theme.isBento ? -0.2 : -0.6)
+                Text(metrics.headline).font(Theme.headerFont(size: 24)).tracking(-0.2)
                     .accessibilityAddTraits(.isHeader)
                 Text(metrics.detail).font(.subheadline).foregroundStyle(Theme.secondaryText)
                     .lineLimit(typeSize.isAccessibilitySize ? nil : 1).minimumScaleFactor(0.8)
@@ -677,7 +673,7 @@ private struct TrainingArc: View {
                         endAngle: .radians(start + Double(length)), clockwise: false)
         }
         return ZStack(alignment: .topLeading) {
-            arc.stroke(Color.white.opacity(0.14), style: stroke)
+            arc.stroke(Theme.actionStroke, style: stroke)
             if fraction > 0 {
                 arc.trimmedPath(from: 0, to: CGFloat(fraction)).stroke(colour, style: stroke)
             }
@@ -752,8 +748,8 @@ struct RecordTag: View {
             .labelStyle(.titleAndIcon)
             .font(.caption2.bold()).fixedSize()
             .padding(.horizontal, 6).padding(.vertical, 3)
-            .foregroundStyle(Theme.colorScheme == .dark ? Theme.background : Color.white)
-            .background(Theme.isBento ? Theme.record : Theme.vermilion, in: RoundedRectangle(cornerRadius: 4))
+            .foregroundStyle(Theme.inkForeground)
+            .background(Theme.record, in: RoundedRectangle(cornerRadius: 4))
             .accessibilityLabel("Personal record")
     }
 }
@@ -802,15 +798,15 @@ struct LiftOverview: View {
                 if let latest = points.last {
                     HStack(alignment: .firstTextBaseline, spacing: 7) {
                         Text(conversion.toDisplay(latest.e1rm), format: .number.precision(.fractionLength(1)))
-                            .font(Theme.isBento ? Theme.heroNumberFont(size: 36) : .largeTitle.bold()).tracking(-1.4)
+                            .font(Theme.heroNumberFont(size: 36)).tracking(-1.4)
                         Text("\(displayUnits.display.lowercased()) e1RM").font(.subheadline)
-                            .foregroundStyle(Theme.isBento ? Theme.secondaryText : Theme.ink)
+                            .foregroundStyle(Theme.secondaryText)
                         if latest.hasRecord { RecordTag() }
                     }
                     LiftTrendChart(points: points, conversion: conversion)
                     if points.contains(where: \.hasRecord) {
                         HStack(spacing: 6) {
-                            Circle().fill(Theme.isBento ? Theme.record : Theme.vermilion).frame(width: 7, height: 7)
+                            Circle().fill(Theme.record).frame(width: 7, height: 7)
                             Text("Personal record session")
                                 .font(.caption).foregroundStyle(Theme.secondaryText)
                         }
@@ -842,10 +838,10 @@ private struct LiftTrendChart: View {
             let value = conversion.toDisplay(point.e1rm)
             LineMark(x: .value("Date", point.date), y: .value("e1RM", value))
                 .lineStyle(StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
-                .foregroundStyle(Theme.isBento ? Theme.steel : Theme.ink)
+                .foregroundStyle(Theme.steel)
             PointMark(x: .value("Date", point.date), y: .value("e1RM", value))
                 .symbolSize(point.hasRecord ? 65 : 18)
-                .foregroundStyle(point.hasRecord ? (Theme.isBento ? Theme.record : Theme.vermilion) : Theme.ink)
+                .foregroundStyle(point.hasRecord ? Theme.record : Theme.ink)
                 .accessibilityLabel(Text(point.hasRecord ? "Personal record session" : "Estimated 1RM"))
         }
         .chartYScale(domain: .automatic(includesZero: false))
@@ -890,13 +886,13 @@ private struct WeeklyMuscleHeat {
     private let fill: [Muscle: Color]
 
     /// Barely-there neutral for untrained muscles and structural pieces (head, hands, …).
-    static var dim: Color { Theme.text.opacity(Theme.isBento ? 0.21 : 0.07) }
+    static var dim: Color { Theme.text.opacity(0.21) }
     // Legend anchors — mid-band representatives of the four ramps below.
-    static var low: Color { Theme.text.opacity(Theme.isBento ? 0.35 : 0.16) }
-    // Recovery colours stay distinct from the warm brand accent and amber warning band.
-    static var onTarget: Color { Theme.isBento ? Theme.steel : Color(red: 0.19, green: 0.35, blue: 0.51) }
-    static var high: Color { Theme.isBento ? Theme.amber : Color(red: 0.99, green: 0.63, blue: 0.19) }
-    static var over: Color { Theme.isBento ? Theme.accent : Color(red: 0.96, green: 0.28, blue: 0.26) }
+    static var low: Color { Theme.text.opacity(0.35) }
+    // Keep overload distinct even when the selected accent is green or blue.
+    static var onTarget: Color { Theme.steel }
+    static var high: Color { Theme.amber }
+    static var over: Color { Theme.palette.overload }
 
     func color(for muscle: Muscle?) -> Color {
         guard let muscle else { return Self.dim }
@@ -923,27 +919,17 @@ private struct WeeklyMuscleHeat {
         let (mev, mav, mrv) = MuscleFatigue.bands(for: muscle, experience: experience)
         guard sets > 0 else { return dim }
         if sets < mev {   // never entered with mev == 0 (core), so the division is safe
-            return Theme.text.opacity((Theme.isBento ? 0.26 : 0.07) + 0.11 * (sets / mev))
+            return Theme.text.opacity(0.26 + 0.11 * (sets / mev))
         }
         if sets < mav {
             let f = (sets - mev) / max(mav - mev, 0.5)
-            if Theme.isBento { return onTarget.opacity(0.8 + 0.2 * f) }
-            return lerp((0.50, 0.65, 0.77), (0.19, 0.35, 0.51), f)   // pale blue → onTarget
+            return onTarget.opacity(0.8 + 0.2 * f)
         }
         if sets < mrv {
             let f = (sets - mav) / max(mrv - mav, 0.5)
-            if Theme.isBento { return high.opacity(0.85 + 0.15 * f) }
-            return lerp((0.98, 0.73, 0.22), (0.99, 0.52, 0.16), f)   // amber → orange
+            return high.opacity(0.85 + 0.15 * f)
         }
         return over
-    }
-
-    private static func lerp(_ from: (r: Double, g: Double, b: Double),
-                             _ to: (r: Double, g: Double, b: Double), _ f: Double) -> Color {
-        let t = min(max(f, 0), 1)
-        return Color(red: from.r + (to.r - from.r) * t,
-                     green: from.g + (to.g - from.g) * t,
-                     blue: from.b + (to.b - from.b) * t)
     }
 }
 
@@ -1097,11 +1083,9 @@ private struct BodyMapFigure: View {
     let colorForMuscle: (Muscle) -> Color
 
     var body: some View {
-        let bodyFill = Theme.colorScheme == .dark
-            ? Color(red: 0.11, green: 0.125, blue: 0.135)
-            : Color(red: 0.905, green: 0.890, blue: 0.855)
-        let outline = Theme.ink.opacity(Theme.isBento ? 0.56 : 0.28)
-        let seamWidth: CGFloat = Theme.isBento ? 0.85 : 0.6
+        let bodyFill = Theme.palette.bodyFill
+        let outline = Theme.ink.opacity(0.56)
+        let seamWidth: CGFloat = 0.85
         let paper = Theme.background
 
         Canvas { ctx, size in
@@ -1252,7 +1236,7 @@ private struct MuscleHeatCard: View {
             }
             GeometryReader { proxy in
                 Theme.hairline.overlay(alignment: .leading) {
-                    (Theme.isBento ? Theme.steel : Theme.ink).frame(width: proxy.size.width * min(1, credit / bands.mrv))
+                    Theme.steel.frame(width: proxy.size.width * min(1, credit / bands.mrv))
                 }
             }
             .frame(height: 3).accessibilityHidden(true)
@@ -1461,10 +1445,10 @@ private struct StrengthBalanceCard: View {
 /// selected experience standard, not fatigue or injury risk.
 @MainActor
 private enum StrengthMuscleScale {
-    static var dim: Color { Theme.text.opacity(Theme.isBento ? 0.21 : 0.07) }
-    static let developing = Color(red: 0.30, green: 0.48, blue: 0.94)
-    static var atLevel: Color { Theme.isBento ? Theme.steel : Color(red: 0.20, green: 0.74, blue: 0.90) }
-    static let ahead = Color(red: 0.68, green: 0.42, blue: 0.96)
+    static var dim: Color { Theme.text.opacity(0.21) }
+    static var developing: Color { Theme.palette.developing }
+    static var atLevel: Color { Theme.steel }
+    static var ahead: Color { Theme.palette.ahead }
 
     static func color(for score: StrengthBalance.MuscleScore?) -> Color {
         guard let score else { return dim }

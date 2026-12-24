@@ -22,15 +22,15 @@ struct ProgrammeView: View {
 
     var body: some View {
         let schedule = ProgrammeSchedule(programme: programme, sessions: sessions)
-        WerkScreen(title: Theme.isBento ? "" : "Block", chromeProgramme: programme, coachID: "block.coach", titleMode: .inline) {
+        WerkScreen(title: "", chromeProgramme: programme, coachID: "block.coach", titleMode: .inline) {
             VStack(alignment: .leading, spacing: 10) {
-                if Theme.isBento { Text("Active programme").microLabel() }
+                Text("Active programme").microLabel()
                 Text(CoachCopy.display(programme.title))
-                    .font(Theme.isBento ? Theme.headerFont(size: 32) : .title.bold())
-                    .tracking(Theme.isBento ? -0.2 : -0.6)
+                    .font(Theme.headerFont(size: 32))
+                    .tracking(-0.2)
                     .foregroundStyle(Theme.ink)
                     .accessibilityAddTraits(.isHeader)
-                if Theme.isBento { weekBar(schedule) }
+                weekBar(schedule)
                 Text(progress(schedule))
                     .font(.body.monospacedDigit()).foregroundStyle(Theme.secondaryText)
             }
@@ -41,7 +41,7 @@ struct ProgrammeView: View {
                           sessions: sessions.filter { $0.week == schedule.week })
                 .werkFullWidth()
 
-            if Theme.isBento { planTiles.werkFullWidth() }
+            planTiles.werkFullWidth()
 
             if programme.isRebuild {
                 RebuildRecoveryQueue(programme: programme)
@@ -144,21 +144,10 @@ struct ProgrammeView: View {
 
     private func progress(_ schedule: ProgrammeSchedule) -> String {
         if schedule.isComplete { return programme.isRebuild ? "Rebuild complete" : "Programme complete" }
-        if Theme.isBento {
-            let block = TrainingBlock(programme: programme, week: schedule.week)
-            let phase = programme.isRebuild ? RebuildPhase.at(week: schedule.week).name
-                : programme.isEssentials ? "Steady" : programme.position(week: schedule.week).isDeload ? "Deload" : "Build"
-            return "Week \(block.week) of \(block.length) · \(phase)"
-        }
-        if programme.isRebuild || programme.isEssentials {
-            return "Week \(schedule.week) of \(programme.totalWeeks)"
-        }
-        let position = programme.position(week: schedule.week)
-        let length = position.accumulationWeeksInBlock + 1
-        let weeks = min(length, programme.totalWeeks - schedule.week + position.weekInBlock)
-        let block = programme.totalWeeks > length ? "Block \(position.blockNumber) · " : ""
-        let phase = position.isDeload ? " · Deload" : ""
-        return "\(block)Week \(position.weekInBlock) of \(weeks)\(phase)"
+        let block = TrainingBlock(programme: programme, week: schedule.week)
+        let phase = programme.isRebuild ? RebuildPhase.at(week: schedule.week).name
+            : programme.isEssentials ? "Steady" : programme.position(week: schedule.week).isDeload ? "Deload" : "Build"
+        return "Week \(block.week) of \(block.length) · \(phase)"
     }
 }
 
@@ -206,7 +195,7 @@ private struct BlockWorkouts: View {
         let recommended = days.first { $0.dayIndex == schedule.nextDayIndex } ?? days.first
         let active = wide ? selection ?? recommended : selection
         HStack(alignment: .top, spacing: 32) {
-            VStack(spacing: Theme.isBento ? 12 : 0) {
+            VStack(spacing: 12) {
                 if days.isEmpty {
                     Text("No workouts in this programme.").foregroundStyle(Theme.secondaryText)
                         .padding(.vertical, 20)
@@ -214,28 +203,25 @@ private struct BlockWorkouts: View {
                 ForEach(days) { day in
                     let isOpen = active?.dayIndex == day.dayIndex
                     let next = schedule.status(for: day.dayIndex) == .next
-                    if !Theme.isBento { hairline }
                     VStack(spacing: 0) {
                         workoutButton(day, isOpen: isOpen)
                         if isOpen && !wide {
                             exercises(day).padding(.bottom, 18)
                         }
                     }
-                    .padding(.horizontal, Theme.isBento ? 16 : 0)
+                    .padding(.horizontal, 16)
                     .bentoCard(glow: next ? Theme.copper : nil)
                 }
-                if !Theme.isBento { hairline }
             }
             .frame(maxWidth: .infinity)
             if wide, let active {
                 VStack(alignment: .leading, spacing: 0) {
-                    if !Theme.isBento { hairline }
                     Text(active.name).font(.title2.bold()).tracking(-0.5)
                         .padding(.vertical, 18).accessibilityAddTraits(.isHeader)
                     exercises(active)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, Theme.isBento ? 16 : 0)
+                .padding(.horizontal, 16)
                 .bentoCard()
             }
         }
@@ -269,48 +255,36 @@ private struct BlockWorkouts: View {
 
     private func workoutButton(_ day: TrainingDay, isOpen: Bool) -> some View {
         let status = schedule.status(for: day.dayIndex)
-        let colour = status == .next ? Theme.vermilion : Theme.secondaryText
-        let completedColour = Theme.isBento ? Theme.sage : Theme.ink
         return Button {
             withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) {
                 selected = isOpen && !wide ? nil : day.dayIndex
             }
         } label: {
             HStack(spacing: 14) {
-                if !Theme.isBento {
-                    Image(systemName: status.symbol)
-                        .font(.title2).foregroundStyle(status == .completed ? completedColour : colour)
-                        .frame(width: 26).accessibilityHidden(true)
-                }
                 VStack(alignment: .leading, spacing: 5) {
-                    if Theme.isBento && status == .next { Text(status.title).microLabel(colour) }
+                    if status == .next { Text(status.title).microLabel(Theme.vermilion) }
                     HStack(spacing: 7) {
                         Text(day.name)
-                            .font(Theme.isBento ? Theme.displayFont(size: 19) : .title3.weight(.semibold))
+                            .font(Theme.displayFont(size: 19))
                             .tracking(-0.4)
-                        if Theme.isBento && (status == .completed || status == .travel) {
+                        if status == .completed || status == .travel {
                             Image(systemName: status.symbol).font(.subheadline)
                                 .foregroundStyle(Theme.sage).accessibilityHidden(true)
                         }
                     }
-                    if Theme.isBento {
-                        let detail = summary(day, status: status)
-                        if !detail.isEmpty {
-                            Text(detail).font(.subheadline.monospacedDigit()).foregroundStyle(Theme.secondaryText)
-                        }
-                    } else {
-                        Text(status.title).font(.subheadline.weight(status == .next ? .semibold : .regular))
-                            .foregroundStyle(colour)
+                    let detail = summary(day, status: status)
+                    if !detail.isEmpty {
+                        Text(detail).font(.subheadline.monospacedDigit()).foregroundStyle(Theme.secondaryText)
                     }
                 }
                 Spacer(minLength: 0)
-                Image(systemName: isOpen && !wide ? "chevron.up" : wide || Theme.isBento ? "chevron.right" : "chevron.down")
+                Image(systemName: isOpen && !wide ? "chevron.up" : "chevron.right")
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(isOpen ? Theme.ink : Theme.secondaryText)
                     .accessibilityHidden(true)
             }
             .multilineTextAlignment(.leading)
-            .padding(.vertical, Theme.isBento ? 16 : 19)
+            .padding(.vertical, 16)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

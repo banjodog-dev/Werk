@@ -131,9 +131,9 @@ struct ExerciseSlotMotion: ViewModifier {
                 if lifted {
                     RoundedRectangle(cornerRadius: 18)
                         .fill(Theme.card)
-                        .shadow(color: .black.opacity(0.35), radius: 14, y: 6)
+                        .shadow(color: Theme.palette.inset.opacity(0.35), radius: 14, y: 6)
                         .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(Theme.copper.opacity(0.65)))
-                        .padding(.bottom, Theme.isBento ? 12 : 0)
+                        .padding(.bottom, 12)
                 }
             }
             .scaleEffect(lifted ? 1.02 : 1)

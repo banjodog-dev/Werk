@@ -13,23 +13,23 @@ struct WerkScreen<Content: View, Trailing: ToolbarContent>: View {
     @State private var width: CGFloat = 0
 
     var body: some View {
-        let bentoRoot = Theme.isBento && chromeProgramme != nil
+        let isTabRoot = chromeProgramme != nil
         NavigationStack {
             ScrollView {
-                WerkColumns(columns: WerkLayout.columnCount(forContainerWidth: width), spacing: Theme.isBento ? 20 : 32) {
+                WerkColumns(columns: WerkLayout.columnCount(forContainerWidth: width), spacing: 20) {
                     content
                 }
                 .environment(\.werkColumnCount, WerkLayout.columnCount(forContainerWidth: width))
                 .padding(.horizontal, WerkLayout.horizontalPadding(forContainerWidth: width))
-                .padding(.top, bentoRoot ? 6 : 16)
+                .padding(.top, isTabRoot ? 6 : 16)
                 .padding(.bottom, 40)
                 .werkReadableWidth(WerkLayout.columnCount(forContainerWidth: width) == 1
                     ? WerkLayout.readableWidth : WerkLayout.maxTwoColumnWidth)
             }
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
             .background { ThemeCanvas() }
-            .scrollEdgeEffectHidden(bentoRoot, for: .top)
-            .toolbarBackground(bentoRoot ? .hidden : .automatic, for: .navigationBar)
+            .scrollEdgeEffectHidden(isTabRoot, for: .top)
+            .toolbarBackground(isTabRoot ? .hidden : .automatic, for: .navigationBar)
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(titleMode)
             // Toolbar preferences belong to the navigation root, outside the scrolling columns.
@@ -172,8 +172,6 @@ private struct WerkCoachSheet: View {
 
 struct AtelierSectionHeader: View {
     let title: LocalizedStringKey
-    var showsDivider = false
-    @Environment(\.displayScale) private var displayScale
 
     var body: some View {
         HStack(spacing: 12) {
@@ -182,9 +180,6 @@ struct AtelierSectionHeader: View {
                 .foregroundStyle(Theme.ink)
                 .layoutPriority(1)
                 .accessibilityAddTraits(.isHeader)
-            if showsDivider {
-                Rectangle().fill(Theme.hairline).frame(height: 1 / displayScale)
-            }
         }
     }
 }
@@ -197,13 +192,7 @@ struct CardSection<Content: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             if let title {
-                if Theme.isBento {
-                    Text(title).microLabel().accessibilityAddTraits(.isHeader)
-                } else if Theme.isAtelier {
-                    AtelierSectionHeader(title: title, showsDivider: true)
-                } else {
-                    Text(title).textCase(.uppercase).font(.caption).tracking(1.5).foregroundStyle(Theme.secondaryText)
-                }
+                Text(title).microLabel().accessibilityAddTraits(.isHeader)
             }
             VStack(alignment: .leading, spacing: 16) { content }
                 .lineSpacing(6)

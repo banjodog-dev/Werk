@@ -81,16 +81,7 @@ struct SettingsView: View {
                     }
                 } label: {
                     HStack(spacing: 12) {
-                        HStack(spacing: 3) {
-                            Circle().fill(option.text)
-                            Circle().fill(option == .prism
-                                ? AnyShapeStyle(LinearGradient(colors: [option.accent, .cyan], startPoint: .topLeading, endPoint: .bottomTrailing))
-                                : AnyShapeStyle(option.accent))
-                        }
-                        .frame(width: 40, height: 17)
-                        .padding(9)
-                        .background(option.background, in: RoundedRectangle(cornerRadius: 9))
-                        .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Theme.cardStroke))
+                        ThemeSwatch(palette: option.palette)
                         Text(option.name).foregroundStyle(Theme.text)
                         Spacer()
                         Image(systemName: Theme.selected == option ? "checkmark.circle.fill" : "circle")
