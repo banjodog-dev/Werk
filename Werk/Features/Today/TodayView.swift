@@ -1483,18 +1483,32 @@ private struct WorkoutTimerRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             if Theme.isBento {
-                HStack(spacing: 7) {
-                    Text(DayNaming.compactTitle(session.dayName)).microLabel(Theme.ink)
-                    Spacer(minLength: 0)
-                    liftProgress.layoutPriority(1)
-                }
-                .lineLimit(1).minimumScaleFactor(0.78)
-                HStack(spacing: 10) {
+                let timerControls = HStack(spacing: 8) {
                     clock
                     pauseButton.font(.footnote.weight(.semibold))
-                    Spacer(minLength: 0)
                 }
-                .lineLimit(1).minimumScaleFactor(0.78)
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(DayNaming.sanitized(session.dayName))
+                        .font(Theme.displayFont(size: 34)).tracking(-0.6)
+                        .lineLimit(2).minimumScaleFactor(0.6)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .foregroundStyle(Theme.ink)
+                        .accessibilityAddTraits(.isHeader)
+
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 0) {
+                            timerControls
+                            Spacer(minLength: 8)
+                            liftProgress
+                        }
+                        VStack(alignment: .trailing, spacing: 4) {
+                            timerControls.frame(maxWidth: .infinity, alignment: .leading)
+                            liftProgress
+                        }
+                    }
+                    .lineLimit(1).minimumScaleFactor(0.78)
+                }
             } else {
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 10) {
