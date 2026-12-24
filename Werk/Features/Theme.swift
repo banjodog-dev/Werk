@@ -3,10 +3,11 @@ import SwiftUI
 import Observation
 
 enum AppTheme: String, CaseIterable, Identifiable, Sendable {
-    case atelier, classic, slate, spice, prism
+    case bento, atelier, classic, slate, spice, prism
     var id: String { rawValue }
     var name: String {
         switch self {
+        case .bento: "Bento"
         case .atelier: "Atelier"
         case .classic: "Classic"
         case .slate: "Slate"
@@ -14,9 +15,10 @@ enum AppTheme: String, CaseIterable, Identifiable, Sendable {
         case .prism: "Prism"
         }
     }
-    var colorScheme: ColorScheme { self == .classic ? .dark : .light }
+    var colorScheme: ColorScheme { self == .bento || self == .classic ? .dark : .light }
     var accent: Color {
         switch self {
+        case .bento: Color(red: 0.910, green: 0.365, blue: 0.247)
         case .atelier: Color(red: 0.839, green: 0.271, blue: 0.153)
         case .classic: Color(red: 0.44, green: 0.86, blue: 0.51)
         case .slate: Color(red: 0.19, green: 0.35, blue: 0.51)
@@ -26,6 +28,7 @@ enum AppTheme: String, CaseIterable, Identifiable, Sendable {
     }
     var background: Color {
         switch self {
+        case .bento: Color(red: 0.043, green: 0.051, blue: 0.063)
         case .atelier: Color(red: 0.961, green: 0.949, blue: 0.922)
         case .classic: Color(red: 0.035, green: 0.045, blue: 0.05)
         case .slate: Color(red: 0.97, green: 0.965, blue: 0.95)
@@ -35,6 +38,7 @@ enum AppTheme: String, CaseIterable, Identifiable, Sendable {
     }
     var text: Color {
         switch self {
+        case .bento: Color(red: 0.949, green: 0.941, blue: 0.922)
         case .atelier: Color(red: 0.078, green: 0.078, blue: 0.075)
         case .classic: .white
         case .slate: Color(red: 0.16, green: 0.18, blue: 0.20)
@@ -44,6 +48,7 @@ enum AppTheme: String, CaseIterable, Identifiable, Sendable {
     }
     var secondaryText: Color {
         switch self {
+        case .bento: Color(red: 0.557, green: 0.584, blue: 0.635)
         case .atelier: Color(red: 0.392, green: 0.380, blue: 0.353)
         case .classic: .white.opacity(0.55)
         case .slate: Color(red: 0.43, green: 0.45, blue: 0.46)
@@ -57,18 +62,17 @@ enum AppTheme: String, CaseIterable, Identifiable, Sendable {
 @MainActor @Observable
 final class ThemePreferences {
     static let shared = ThemePreferences()
-    static let storageKey = "appearance.theme.v2"
+    static let storageKey = "appearance.theme.v3"
     @ObservationIgnored private let defaults: UserDefaults
     var selection: AppTheme {
         didSet { defaults.set(selection.rawValue, forKey: Self.storageKey) }
     }
-    // Start the app on Atelier even if a previous build saved a different theme.
+    // Start the app on Bento even if a previous build saved a different theme.
     convenience init() {
-        self.init(defaults: .standard, fallback: .atelier)
+        self.init(defaults: .standard, fallback: .bento)
     }
 
-    // Custom preference stores retain their original fallback unless explicitly overridden.
-    init(defaults: UserDefaults, fallback: AppTheme = .classic) {
+    init(defaults: UserDefaults, fallback: AppTheme = .bento) {
         self.defaults = defaults
         selection = AppTheme(rawValue: defaults.string(forKey: Self.storageKey) ?? "") ?? fallback
     }
@@ -78,11 +82,26 @@ final class ThemePreferences {
 @MainActor
 enum Theme {
     static var selected: AppTheme { ThemePreferences.shared.selection }
+    static var isBento: Bool { selected == .bento }
+    static let steel = Color(red: 0.42, green: 0.61, blue: 0.82)
+    static let amber = Color(red: 0.85, green: 0.64, blue: 0.25)
+    static let sage = Color(red: 0.357, green: 0.725, blue: 0.549)
+    static var elevated: Color { isBento ? Color(red: 0.102, green: 0.118, blue: 0.145) : card }
+    static var actionFill: Color { isBento ? Color(red: 0.086, green: 0.102, blue: 0.125) : .clear }
+    static var actionStroke: Color { isBento ? .white.opacity(0.14) : hairline }
+
+    static func displayFont(size: CGFloat) -> Font {
+        .system(size: size, weight: .bold, design: .default)
+    }
+    static var microLabelFont: Font { .system(size: 11, weight: .semibold) }
+    static func metricFont(size: CGFloat) -> Font { displayFont(size: size).monospacedDigit() }
+
     static var isAtelier: Bool { selected == .atelier }
     static var colorScheme: ColorScheme { selected.colorScheme }
     static var accent: Color { selected.accent }
     static var record: Color {
         switch selected {
+        case .bento: amber
         case .atelier: vermilion
         case .classic: .cyan
         default: Color(red: 0.55, green: 0.36, blue: 0.16)
@@ -91,6 +110,7 @@ enum Theme {
     static var background: Color { selected.background }
     static var card: Color {
         switch selected {
+        case .bento: Color(red: 0.075, green: 0.086, blue: 0.106)
         case .atelier: Color(red: 0.984, green: 0.976, blue: 0.961)
         case .classic: Color(red: 0.078, green: 0.088, blue: 0.093)
         default: .white
@@ -98,18 +118,18 @@ enum Theme {
     }
     static var cardSolid: Color { card }
     static var text: Color { selected.text }
-    static var cardStroke: Color { isAtelier ? hairline : text.opacity(0.08) }
+    static var cardStroke: Color { isBento || isAtelier ? hairline : text.opacity(0.08) }
     static var rir: Color { accent }
     static var secondaryText: Color { selected.secondaryText }
     static var hairline: Color {
-        isAtelier ? Color(red: 0.788, green: 0.773, blue: 0.729) : text.opacity(0.12)
+        if isBento { return .white.opacity(0.09) }
+        return isAtelier ? Color(red: 0.788, green: 0.773, blue: 0.729) : text.opacity(0.12)
     }
     static var ink: Color { text }
-    static var inkForeground: Color { isAtelier || selected == .classic ? background : .white }
-    static var paperElevated: Color { card }
+    static var inkForeground: Color { isAtelier || colorScheme == .dark ? background : .white }
     static var vermilion: Color { accent }
 
-    static var primaryFill: AnyShapeStyle { isAtelier ? AnyShapeStyle(ink) : accentFill }
+    static var primaryFill: AnyShapeStyle { isBento || isAtelier ? AnyShapeStyle(ink) : accentFill }
     static var primaryForeground: Color { isAtelier ? inkForeground : background }
 
     static var accentFill: AnyShapeStyle {
@@ -162,11 +182,19 @@ struct Keyline: View {
     }
 }
 
-/// Flat paper extends under the native bars. Only Prism adds pools of colour.
+/// Keep the atmosphere behind scrolling content and native bars.
 struct ThemeCanvas: View {
     var body: some View {
         Theme.background.overlay {
-            if Theme.selected == .prism {
+            if Theme.isBento {
+                GeometryReader { proxy in
+                    let radius = max(proxy.size.width, proxy.size.height)
+                    RadialGradient(colors: [Color(red: 0.12, green: 0.20, blue: 0.32).opacity(0.42), .clear],
+                                   center: .topLeading, startRadius: 0, endRadius: radius * 0.74)
+                    RadialGradient(colors: [Color(red: 0.28, green: 0.14, blue: 0.08).opacity(0.24), .clear],
+                                   center: .bottomTrailing, startRadius: 0, endRadius: radius * 0.62)
+                }
+            } else if Theme.selected == .prism {
                 GeometryReader { proxy in
                     RadialGradient(colors: [Color(red: 0.77, green: 0.68, blue: 0.98).opacity(0.65), .clear],
                                    center: .topLeading, startRadius: 0, endRadius: proxy.size.height * 0.72)
@@ -186,11 +214,12 @@ struct ThemeCanvas: View {
 private struct WerkSurface: ViewModifier {
     let cornerRadius: CGFloat?
     let outlined: Bool
+    var glow: Color? = nil
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.displayScale) private var displayScale
 
     func body(content: Content) -> some View {
-        let shape = RoundedRectangle(cornerRadius: cornerRadius ?? (Theme.isAtelier ? 14 : 16))
+        let shape = RoundedRectangle(cornerRadius: cornerRadius ?? (Theme.isBento ? 18 : Theme.isAtelier ? 14 : 16))
         if Theme.selected == .prism && !reduceTransparency {
             content
                 // The canvas is already a soft gradient. A translucent fill keeps its colour
@@ -204,14 +233,40 @@ private struct WerkSurface: ViewModifier {
                     LinearGradient(colors: [.white.opacity(0.95), .white.opacity(0.25), Color.white.opacity(0.7)],
                                    startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 1))
         } else {
-            content.background(Theme.paperElevated, in: shape)
+            content
+                .background {
+                    shape.fill(Theme.card)
+                    if Theme.isBento, let glow {
+                        GeometryReader { proxy in
+                            shape.fill(RadialGradient(colors: [glow.opacity(0.16), .clear],
+                                                      center: .topLeading, startRadius: 0,
+                                                      endRadius: min(300, proxy.size.width)))
+                        }
+                    }
+                }
                 .overlay(shape.strokeBorder(outlined ? Theme.cardStroke : .clear,
-                                            lineWidth: Theme.isAtelier ? 1 / displayScale : 1))
+                                            lineWidth: Theme.isBento || Theme.isAtelier ? 1 / displayScale : 1))
         }
     }
 }
 
 extension View {
+    /// Opt into a module on Bento while leaving the other themes’ flat lists intact.
+    @MainActor @ViewBuilder
+    func bentoCard(glow: Color? = nil, cornerRadius: CGFloat = 18, enabled: Bool = true) -> some View {
+        if Theme.isBento && enabled {
+            modifier(WerkSurface(cornerRadius: cornerRadius, outlined: true, glow: glow))
+        } else {
+            self
+        }
+    }
+
+    @MainActor
+    func microLabel(_ colour: Color = Theme.secondaryText) -> some View {
+        font(Theme.microLabelFont).textCase(.uppercase).tracking(1.1)
+            .monospacedDigit().foregroundStyle(colour)
+    }
+
     func werkCard(cornerRadius: CGFloat? = nil) -> some View {
         modifier(WerkSurface(cornerRadius: cornerRadius, outlined: true))
     }

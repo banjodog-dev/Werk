@@ -1,4 +1,5 @@
 import XCTest
+import SwiftUI
 import SwiftData
 @testable import Werk
 
@@ -1467,18 +1468,24 @@ final class ThemePreferenceTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let preferences = ThemePreferences(defaults: defaults)
-        XCTAssertEqual(preferences.selection, .classic)
+        XCTAssertEqual(preferences.selection, .bento)
+        XCTAssertEqual(ThemePreferences.storageKey, "appearance.theme.v3")
+        XCTAssertEqual(AppTheme.bento.name, "Bento")
+        XCTAssertEqual(AppTheme.bento.colorScheme, .dark)
         for theme in AppTheme.allCases {
             preferences.selection = theme
             XCTAssertEqual(ThemePreferences(defaults: defaults).selection, theme)
         }
     }
 
-    func testUnknownSavedThemeFallsBackToClassic() throws {
+    func testOldAndUnknownThemesFallBackToBento() throws {
         let suite = "ThemePreferenceTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set("atelier", forKey: "appearance.theme.v2")
+        XCTAssertEqual(ThemePreferences(defaults: defaults).selection, .bento)
         defaults.set("removed-theme", forKey: ThemePreferences.storageKey)
-        XCTAssertEqual(ThemePreferences(defaults: defaults).selection, .classic)
+        XCTAssertEqual(ThemePreferences(defaults: defaults).selection, .bento)
+        XCTAssertEqual(ThemePreferences(defaults: defaults, fallback: .classic).selection, .classic)
     }
 }

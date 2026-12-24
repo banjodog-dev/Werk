@@ -7,6 +7,7 @@ struct ProgrammeView: View {
     @Query private var sessions: [WorkoutSession]
     @Query private var profiles: [TrainingProfile]
     @State private var sheet: Sheet?
+    @State private var showRegenConfirm = false
 
     private enum Sheet: String, Identifiable {
         case edit, details, manage, next, activity
@@ -23,18 +24,23 @@ struct ProgrammeView: View {
         let schedule = ProgrammeSchedule(programme: programme, sessions: sessions)
         WerkScreen(title: "Block", chromeProgramme: programme, coachID: "block.coach", titleMode: .inline) {
             VStack(alignment: .leading, spacing: 10) {
+                if Theme.isBento { Text("Active programme").microLabel() }
                 Text(CoachCopy.display(programme.title))
-                    .font(.title.bold()).tracking(-0.9)
+                    .font(Theme.isBento ? Theme.displayFont(size: 32) : .title.bold()).tracking(-0.6)
                     .foregroundStyle(Theme.ink)
                     .accessibilityAddTraits(.isHeader)
+                if Theme.isBento { weekBar(schedule) }
                 Text(progress(schedule))
                     .font(.body.monospacedDigit()).foregroundStyle(Theme.secondaryText)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .werkFullWidth()
 
-            BlockWorkouts(programme: programme, schedule: schedule)
+            BlockWorkouts(programme: programme, schedule: schedule,
+                          sessions: sessions.filter { $0.week == schedule.week })
                 .werkFullWidth()
+
+            if Theme.isBento { planTiles(schedule).werkFullWidth() }
 
             if programme.isRebuild {
                 RebuildRecoveryQueue(programme: programme)
@@ -44,21 +50,20 @@ struct ProgrammeView: View {
                 }
             }
         } trailing: {
-            ToolbarItem(id: "block.actions", placement: .topBarTrailing) {
-                Menu {
-                    Button("Edit programme", systemImage: "slider.horizontal.3") { sheet = .edit }
-                    Button("Plan details", systemImage: "doc.text") { sheet = .details }
-                    Divider()
-                    if schedule.isComplete {
-                        Button("Build next programme", systemImage: "plus") { sheet = .next }
-                    }
-                    Button("Manage programme", systemImage: "folder") { sheet = .manage }
-                } label: {
-                    Image(systemName: "ellipsis.circle")
+            WerkOptionsMenu(itemID: "block.actions", title: "Programme options") {
+                Button("Edit programme", systemImage: "slider.horizontal.3") { sheet = .edit }
+                Button("Plan details", systemImage: "doc.text") { sheet = .details }
+                Divider()
+                if schedule.isComplete {
+                    Button("Build next programme", systemImage: "plus") { sheet = .next }
                 }
-                .accessibilityLabel("Programme options")
+                Button(programme.isEssentials ? "Refresh Essentials" : "Regenerate with AI",
+                       systemImage: "arrow.clockwise") { showRegenConfirm = true }
+                    .disabled(profiles.first == nil)
+                Button("Manage programme", systemImage: "folder") { sheet = .manage }
             }
         }
+        .modifier(ProgrammeRegeneration(programme: programme, showRegenConfirm: $showRegenConfirm))
         .sheet(item: $sheet) { destination in
             switch destination {
             case .edit:
@@ -88,8 +93,53 @@ struct ProgrammeView: View {
         .onChange(of: NotificationNavigation.shared.workoutRequest) { sheet = nil }
     }
 
+    private func weekBar(_ schedule: ProgrammeSchedule) -> some View {
+        let block = TrainingBlock(programme: programme, week: schedule.week)
+        return HStack(spacing: 4) {
+            ForEach(1...block.length, id: \.self) { week in
+                let current = week == block.week && !schedule.isComplete
+                Capsule()
+                    .fill(current ? Theme.accent : week <= block.week ? Theme.steel : Theme.hairline)
+                    .frame(height: 5)
+                    .shadow(color: current ? Theme.accent.opacity(0.55) : .clear, radius: 5)
+            }
+        }
+        .padding(.top, 6)
+        .accessibilityHidden(true)
+    }
+
+    private func planTiles(_ schedule: ProgrammeSchedule) -> some View {
+        let days = programme.sortedDays
+        let trained = days.filter { [.completed, .travel].contains(schedule.status(for: $0.dayIndex)) }.count
+        return HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("This week").microLabel()
+                Text("\(trained)/\(days.count) trained")
+                    .font(.headline.monospacedDigit()).foregroundStyle(Theme.ink)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+            .padding(16).bentoCard(glow: Theme.steel)
+            Button { sheet = .details } label: {
+                VStack(alignment: .leading, spacing: 8) {
+                    Image(systemName: "doc.text").foregroundStyle(Theme.secondaryText)
+                    Text("Plan details").font(.headline).foregroundStyle(Theme.ink)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                .padding(16).bentoCard()
+            }
+            .buttonStyle(WerkPressStyle())
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
     private func progress(_ schedule: ProgrammeSchedule) -> String {
         if schedule.isComplete { return programme.isRebuild ? "Rebuild complete" : "Programme complete" }
+        if Theme.isBento {
+            let block = TrainingBlock(programme: programme, week: schedule.week)
+            let phase = programme.isRebuild ? RebuildPhase.at(week: schedule.week).name
+                : programme.isEssentials ? "Steady" : programme.position(week: schedule.week).isDeload ? "Deload" : "Build"
+            return "Week \(block.week) of \(block.length) · \(phase)"
+        }
         if programme.isRebuild || programme.isEssentials {
             return "Week \(schedule.week) of \(programme.totalWeeks)"
         }
@@ -128,6 +178,7 @@ private extension ProgrammeSchedule.Status {
 private struct BlockWorkouts: View {
     let programme: Programme
     let schedule: ProgrammeSchedule
+    let sessions: [WorkoutSession]
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.werkColumnCount) private var columns
     @Environment(\.displayScale) private var displayScale
@@ -145,39 +196,69 @@ private struct BlockWorkouts: View {
         let recommended = days.first { $0.dayIndex == schedule.nextDayIndex } ?? days.first
         let active = wide ? selection ?? recommended : selection
         HStack(alignment: .top, spacing: 32) {
-            VStack(spacing: 0) {
+            VStack(spacing: Theme.isBento ? 12 : 0) {
                 if days.isEmpty {
                     Text("No workouts in this programme.").foregroundStyle(Theme.secondaryText)
                         .padding(.vertical, 20)
                 }
                 ForEach(days) { day in
                     let isOpen = active?.dayIndex == day.dayIndex
-                    hairline
-                    workoutButton(day, isOpen: isOpen)
-                    if isOpen && !wide {
-                        exercises(day).padding(.bottom, 18)
+                    let next = schedule.status(for: day.dayIndex) == .next
+                    if !Theme.isBento { hairline }
+                    VStack(spacing: 0) {
+                        workoutButton(day, isOpen: isOpen)
+                        if isOpen && !wide {
+                            exercises(day).padding(.bottom, 18)
+                        }
                     }
+                    .padding(.horizontal, Theme.isBento ? 16 : 0)
+                    .bentoCard(glow: next ? Theme.accent : nil)
                 }
-                hairline
+                if !Theme.isBento { hairline }
             }
             .frame(maxWidth: .infinity)
             if wide, let active {
                 VStack(alignment: .leading, spacing: 0) {
-                    hairline
+                    if !Theme.isBento { hairline }
                     Text(active.name).font(.title2.bold()).tracking(-0.5)
                         .padding(.vertical, 18).accessibilityAddTraits(.isHeader)
                     exercises(active)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, Theme.isBento ? 16 : 0)
+                .bentoCard()
             }
         }
         .foregroundStyle(Theme.ink)
         .onChange(of: schedule.nextDayIndex) { selected = nil }
     }
 
+    private func summary(_ day: TrainingDay, status: ProgrammeSchedule.Status) -> String {
+        if status == .completed || status == .travel {
+            // Use only session metadata here. Block should not fault in historical sets.
+            let workout = sessions.filter {
+                $0.dayIndex == day.dayIndex && $0.isComplete && !$0.isSkipped && !$0.isBonus
+                    && $0.countsTowardProgrammeWeek && $0.isTravel == (status == .travel)
+            }.max { $0.date < $1.date }
+            guard let workout else { return "" }
+            let date = workout.date.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated))
+            return workout.durationSeconds > 0 ? "\(date) · \(Format.duration(workout.durationSeconds))" : date
+        }
+        if status == .skipped { return "" }
+        let lifts = day.sortedPrescriptions.filter { !$0.oneOff }
+        let sets = lifts.reduce(0) { sum, p in
+            sum + (programme.isRebuild
+                ? RebuildService.workingSetCount(exerciseID: p.exerciseID, role: p.role,
+                    week: schedule.week, recoveryLimit: p.rebuildSetLimit)
+                : p.sets)
+        }
+        return "\(lifts.count) \(lifts.count == 1 ? "lift" : "lifts") · \(sets) \(sets == 1 ? "set" : "sets")"
+    }
+
     private func workoutButton(_ day: TrainingDay, isOpen: Bool) -> some View {
         let status = schedule.status(for: day.dayIndex)
         let colour = status == .next ? Theme.vermilion : Theme.secondaryText
+        let completedColour = Theme.isBento ? Theme.sage : Theme.ink
         return Button {
             withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) {
                 selected = isOpen && !wide ? nil : day.dayIndex
@@ -185,12 +266,20 @@ private struct BlockWorkouts: View {
         } label: {
             HStack(spacing: 14) {
                 Image(systemName: status.symbol)
-                    .font(.title2).foregroundStyle(status == .completed ? Theme.ink : colour)
+                    .font(.title2).foregroundStyle(status == .completed ? completedColour : colour)
                     .frame(width: 26).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 5) {
+                    if Theme.isBento { Text(status.title).microLabel(colour) }
                     Text(day.name).font(.title3.weight(.semibold)).tracking(-0.4)
-                    Text(status.title).font(.subheadline.weight(status == .next ? .semibold : .regular))
-                        .foregroundStyle(colour)
+                    if Theme.isBento {
+                        let detail = summary(day, status: status)
+                        if !detail.isEmpty {
+                            Text(detail).font(.subheadline.monospacedDigit()).foregroundStyle(Theme.secondaryText)
+                        }
+                    } else {
+                        Text(status.title).font(.subheadline.weight(status == .next ? .semibold : .regular))
+                            .foregroundStyle(colour)
+                    }
                 }
                 Spacer(minLength: 0)
                 Image(systemName: isOpen && !wide ? "chevron.up" : wide ? "chevron.right" : "chevron.down")

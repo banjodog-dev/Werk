@@ -105,7 +105,7 @@ struct EditSessionView: View {
 }
 
 /// One editable set inside `EditSessionView`: a completion toggle, an inline weight + reps entry
-/// (the same select-all-on-focus fields as the live logger), an RIR picker, and a delete control.
+/// (the same select-all-on-focus fields as the live logger), a Rebuild-only RIR picker, and a delete control.
 private struct EditSetRow: View {
     @Bindable var log: SetLog
     let units: Units
@@ -176,7 +176,7 @@ private struct EditSetRow: View {
             Button { toggle() } label: {
                 Image(systemName: log.completed ? "checkmark.circle.fill" : "circle")
                     .font(.title3)
-                    .foregroundStyle(log.completed ? AnyShapeStyle(Theme.accent) : AnyShapeStyle(Theme.secondaryText))
+                    .foregroundStyle(log.completed ? AnyShapeStyle(Theme.isBento ? Theme.sage : Theme.accent) : AnyShapeStyle(Theme.secondaryText))
             }
             .buttonStyle(.plain)
             .accessibilityLabel("\(log.exerciseName), \(label) \(log.setIndex + 1)")
@@ -211,18 +211,19 @@ private struct EditSetRow: View {
                 repsEntry
             }
 
-            // RIR
-            Menu {
-                Picker("RIR", selection: $log.rir) {
-                    ForEach([0.0, 1, 2, 3, 4, 5], id: \.self) { Text("RIR \(Int($0))").tag($0) }
+            if log.session?.isRebuild == true && log.session?.isTravel != true {
+                Menu {
+                    Picker("RIR", selection: $log.rir) {
+                        ForEach([0.0, 1, 2, 3, 4, 5], id: \.self) { Text("RIR \(Int($0))").tag($0) }
+                    }
+                } label: {
+                    HStack(spacing: 2) {
+                        Text("\(Int(log.rir))").font(.subheadline.weight(.medium))
+                        Image(systemName: "chevron.up.chevron.down").font(.caption2)
+                    }
+                    .foregroundStyle(Theme.rir)
+                    .frame(width: 34)
                 }
-            } label: {
-                HStack(spacing: 2) {
-                    Text("\(Int(log.rir))").font(.subheadline.weight(.medium))
-                    Image(systemName: "chevron.up.chevron.down").font(.caption2)
-                }
-                .foregroundStyle(Theme.rir)
-                .frame(width: 34)
             }
 
             Button(role: .destructive, action: onDelete) {

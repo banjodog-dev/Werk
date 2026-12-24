@@ -248,8 +248,6 @@ struct ProgrammeManagementSection: View {
 
     @State private var showDeleteConfirm = false
     @State private var showRegenConfirm = false
-    @State private var isRegenerating = false
-    @State private var regenNote: String?
     @State private var showEditProgramme = false
     @State private var showDesignPreview = false
     @State private var showBaselineReset = false
@@ -263,15 +261,8 @@ struct ProgrammeManagementSection: View {
             if !programme.designNote.isEmpty {
                 Text(CoachCopy.display(programme.designNote)).font(.footnote).foregroundStyle(Theme.secondaryText)
             }
-            if isRegenerating {
-                HStack { ProgressView(); Text(programme.isEssentials ? "Preparing Essentials…" : "Designing with AI…") }
-            } else {
-                Button(programme.isEssentials ? "Refresh Essentials" : "Regenerate with AI") { showRegenConfirm = true }
-                    .disabled(profiles.first == nil)
-            }
-            if let regenNote {
-                Text(regenNote).font(.footnote).foregroundStyle(Theme.accent)
-            }
+            Button(programme.isEssentials ? "Refresh Essentials" : "Regenerate with AI") { showRegenConfirm = true }
+                .disabled(profiles.first == nil)
             Button("Reset baseline & PRs") { showBaselineReset = true }
             Text("Review personalised starting loads and start fresh on records. Your workout history stays saved.")
                 .font(.caption).foregroundStyle(Theme.secondaryText)
@@ -291,15 +282,7 @@ struct ProgrammeManagementSection: View {
         } message: {
             Text("Keeps your completed workout history and the old programme's load metadata, then opens the questionnaire for a new design.")
         }
-        .confirmationDialog(programme.isEssentials ? "Refresh Essentials?" : "Regenerate programme with AI?",
-                            isPresented: $showRegenConfirm, titleVisibility: .visible) {
-            Button("Regenerate", role: .destructive) { regenerate() }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text(programme.isEssentials
-                 ? "Starts a fresh Essentials programme from your saved profile, with accessory variety where requested. Archives the current programme and keeps your workout history."
-                 : "Builds a fresh split from your saved profile, archives the current programme, and keeps your workout history. The result shows whether AI or the built-in template was used.")
-        }
+        .modifier(ProgrammeRegeneration(programme: programme, showRegenConfirm: $showRegenConfirm))
         .sheet(isPresented: $showBaselineReset) { BaselineResetView(programme: programme) }
         .sheet(isPresented: $showEditProgramme) { EditProgrammeView(programme: programme) }
         .sheet(isPresented: $showDesignPreview) { OnboardingQuestionnaire(mode: .preview) }
@@ -309,6 +292,42 @@ struct ProgrammeManagementSection: View {
         RestActivityController.end()   // starting over abandons any in-progress workout — clear its Live Activity
         for programme in activePrograms { programme.isActive = false }
         try? context.save()
+    }
+}
+
+/// Share the destructive confirmation and replacement path between Block and Settings.
+struct ProgrammeRegeneration: ViewModifier {
+    let programme: Programme
+    @Binding var showRegenConfirm: Bool
+    @Environment(\.modelContext) private var context
+    @Query(filter: #Predicate<Programme> { $0.isActive }) private var activePrograms: [Programme]
+    @Query private var profiles: [TrainingProfile]
+    @State private var isRegenerating = false
+    @State private var regenNote: String?
+
+    func body(content: Content) -> some View {
+        content
+            .disabled(isRegenerating)
+            .overlay {
+                if isRegenerating {
+                    ProgressView(programme.isEssentials ? "Preparing Essentials…" : "Designing with AI…")
+                        .padding(20).werkCard()
+                }
+            }
+            .confirmationDialog(programme.isEssentials ? "Refresh Essentials?" : "Regenerate programme with AI?",
+                                isPresented: $showRegenConfirm, titleVisibility: .visible) {
+                Button("Regenerate", role: .destructive) { regenerate() }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text(programme.isEssentials
+                     ? "Starts a fresh Essentials programme from your saved profile, with accessory variety where requested. Archives the current programme and keeps your workout history."
+                     : "Builds a fresh split from your saved profile, archives the current programme, and keeps your workout history. The result shows whether AI or the built-in template was used.")
+            }
+            .alert("Programme", isPresented: Binding(get: { regenNote != nil }, set: { if !$0 { regenNote = nil } })) {
+                Button("OK") { regenNote = nil }
+            } message: {
+                Text(regenNote ?? "")
+            }
     }
 
     /// Re-run the designer from the saved profile and replace the active programme, recording

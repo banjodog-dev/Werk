@@ -8,7 +8,8 @@ struct HistoryView: View {
     @Environment(\.modelContext) private var context
     @Environment(\.displayScale) private var displayScale
     @AppStorage(displayUnitsDefaultsKey) private var displayOverrideRaw = DisplayUnitsPreference.follow.rawValue
-    @Query private var sessions: [WorkoutSession]
+    @Query private var resolvedSessions: [WorkoutSession]
+    private var sessions: [WorkoutSession] { resolvedSessions.filter { $0.isComplete && !$0.isSkipped } }
     @Query private var profiles: [TrainingProfile]
 
     private var displayUnits: Units { resolvedDisplayUnits(programme.units, override: displayOverrideRaw) }
@@ -17,10 +18,12 @@ struct HistoryView: View {
     @State private var sessionToEdit: WorkoutSession?
     @State private var expanded: Set<PersistentIdentifier> = []
     @State private var expandedLifts: Set<String> = []
-    @State private var tab: Tab = .workouts
+    @State private var tab: Tab = Theme.isBento ? .overview : .workouts
     @State private var bodyInsight: BodyInsight = .recovery
 
-    private enum Tab: String, CaseIterable { case workouts = "Workouts", lifts = "Lifts" }
+    private enum Tab: String, CaseIterable {
+        case overview = "Overview", workouts = "Workouts", lifts = "Lifts"
+    }
     private enum BodyInsight: String, CaseIterable {
         case recovery = "Recovery"
         case strength = "Strength"
@@ -29,8 +32,8 @@ struct HistoryView: View {
     init(programme: Programme) {
         self.programme = programme
         let id = programme.uuid
-        _sessions = Query(
-            filter: #Predicate<WorkoutSession> { $0.programmeID == id && $0.isComplete },
+        _resolvedSessions = Query(
+            filter: #Predicate<WorkoutSession> { $0.programmeID == id && ($0.isComplete || $0.isSkipped) },
             sort: \.date, order: .forward
         )
     }
@@ -38,12 +41,12 @@ struct HistoryView: View {
     var body: some View {
         WerkScreen(title: "Log", chromeProgramme: programme, coachID: "log.coach") {
             Picker("View", selection: $tab) {
-                ForEach(Tab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                ForEach(Tab.allCases.filter { Theme.isBento || $0 != .overview }, id: \.self) { Text($0.rawValue).tag($0) }
             }
             .pickerStyle(.segmented).controlSize(.large)
             .werkReadableWidth().werkFullWidth()
 
-            if sessions.isEmpty {
+            if sessions.isEmpty && tab != .overview {
                 VStack(alignment: .leading, spacing: 8) {
                     Label("No history yet", systemImage: "chart.line.uptrend.xyaxis")
                         .font(.headline).foregroundStyle(Theme.text)
@@ -53,6 +56,12 @@ struct HistoryView: View {
                 .werkFullWidth()
             } else {
                 switch tab {
+                case .overview:
+                    LogOverview(programme: programme, sessions: sessions,
+                                adherence: BlockAdherence(programme: programme, sessions: resolvedSessions),
+                                experience: profiles.first?.experience ?? .intermediate, displayUnits: displayUnits,
+                                showWorkouts: { tab = .workouts }, showLifts: { tab = .lifts })
+                        .werkReadableWidth().werkFullWidth()
                 case .lifts:    liftsTab
                 case .workouts: workoutsTab
                 }
@@ -67,6 +76,10 @@ struct HistoryView: View {
                 ToolbarItem(id: "log.settings", placement: .topBarTrailing) { settingsButton }
                     .sharedBackgroundVisibility(.hidden)
             }
+        }
+        .onChange(of: Theme.isBento) { _, bento in
+            if bento { tab = .overview }
+            else if tab == .overview { tab = .workouts }
         }
         .confirmationDialog("Delete this workout?",
                             isPresented: Binding(get: { sessionToDelete != nil },
@@ -89,6 +102,7 @@ struct HistoryView: View {
 
     private var settingsButton: some View {
         WerkToolbarButton(title: "Settings", icon: "gearshape") { showSettings = true }
+            .id("log.settings")
     }
 
     // MARK: - Lifts tab
@@ -100,6 +114,8 @@ struct HistoryView: View {
                 .font(.subheadline).foregroundStyle(Theme.secondaryText)
         } else {
             LiftOverview(trends: trends, units: programme.units, displayUnits: displayUnits)
+                .padding(Theme.isBento ? 16 : 0)
+                .bentoCard(glow: Theme.steel)
         }
 
         VStack(alignment: .leading, spacing: 20) {
@@ -121,6 +137,8 @@ struct HistoryView: View {
                 }
             }
             .monospacedDigit()
+            .padding(Theme.isBento ? 16 : 0)
+            .bentoCard()
         }
     }
 
@@ -237,6 +255,8 @@ struct HistoryView: View {
             }
         }
         .foregroundStyle(Theme.ink).monospacedDigit()
+        .padding(Theme.isBento ? 16 : 0)
+        .bentoCard(glow: Theme.steel)
         .werkReadableWidth().werkFullWidth()
     }
 
@@ -380,6 +400,163 @@ struct HistoryView: View {
     }
 }
 
+/// The overview links to the full session list, lift charts and anatomical map.
+private struct LogOverview: View {
+    let programme: Programme
+    let sessions: [WorkoutSession]
+    let adherence: BlockAdherence
+    let experience: Experience
+    let displayUnits: Units
+    let showWorkouts: () -> Void
+    let showLifts: () -> Void
+    @State private var showRecovery = false
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        let weekly = WeeklyHardSets.series(in: sessions)
+        let trend = LiftTrend.series(in: sessions).first
+        let heat = WeeklyMuscleHeat(sessions: sessions, programme: programme, experience: experience)
+        VStack(spacing: 12) {
+            weeklyChart(weekly)
+            let columns = Array(repeating: GridItem(.flexible(), spacing: 12), count: typeSize.isAccessibilitySize ? 1 : 2)
+            LazyVGrid(columns: columns, spacing: 12) {
+                Button(action: showWorkouts) { recent }
+                Button(action: showLifts) { progression(trend) }
+                adherenceTile
+                Button { showRecovery = true } label: { recovery(heat) }
+            }
+            .buttonStyle(WerkPressStyle())
+        }
+        .foregroundStyle(Theme.ink)
+        .monospacedDigit()
+        .sheet(isPresented: $showRecovery) {
+            WerkScreen(title: "Muscle recovery", titleMode: .inline) {
+                MuscleHeatCard(sessions: sessions, programme: programme, experience: experience)
+                    .werkReadableWidth().werkFullWidth()
+            } trailing: {
+                ToolbarItem(id: "recovery.done", placement: .confirmationAction) {
+                    Button("Done") { showRecovery = false }
+                }
+            }
+        }
+    }
+
+    private func weeklyChart(_ weeks: [WeeklyHardSets]) -> some View {
+        let peak = CGFloat(max(1, weeks.map(\.count).max() ?? 0))
+        return VStack(alignment: .leading, spacing: 14) {
+            Text("Weekly hard sets").microLabel()
+            HStack(alignment: .bottom, spacing: 8) {
+                ForEach(weeks) { week in
+                    let current = week.start == weeks.last?.start
+                    VStack(spacing: 6) {
+                        Text("\(week.count)").font(Theme.metricFont(size: 14))
+                        RoundedRectangle(cornerRadius: 5)
+                            .fill(Theme.steel.opacity(week.count == 0 ? 0.18 : current ? 1 : 0.62))
+                            .frame(maxWidth: 34)
+                            .frame(height: max(2, 72 * CGFloat(week.count) / peak))
+                        Text(week.start, format: .dateTime.day().month(.abbreviated))
+                            .font(.caption2).lineLimit(1).minimumScaleFactor(0.72)
+                            .foregroundStyle(current ? Theme.ink : Theme.secondaryText)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("Week of \(week.start.formatted(date: .abbreviated, time: .omitted)), \(week.count) hard sets")
+                }
+            }
+            Text(programme.isRebuild
+                 ? "Completed rep sets at confirmed RIR 2 or below."
+                 : "Completed rep sets at RIR 2 or below. New sets use target RIR.")
+                .font(.caption).foregroundStyle(Theme.secondaryText)
+        }
+        .padding(18)
+        .bentoCard(glow: Theme.steel)
+    }
+
+    private func tile<Content: View>(_ title: LocalizedStringKey, icon: String, glow: Color,
+                                    @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 9) {
+            Image(systemName: icon).font(.headline).foregroundStyle(glow).accessibilityHidden(true)
+            Text(title).font(.subheadline.weight(.semibold))
+            content()
+        }
+        .multilineTextAlignment(.leading)
+        .frame(maxWidth: .infinity, minHeight: 136, alignment: .topLeading)
+        .padding(15)
+        .bentoCard(glow: glow)
+        .accessibilityElement(children: .combine)
+    }
+
+    private var recent: some View {
+        tile("Recent Sessions", icon: "clock", glow: Theme.accent) {
+            if !sessions.isEmpty {
+                ForEach(Array(sessions.suffix(2).reversed()), id: \.persistentModelID) { session in
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(session.dayName).font(.subheadline.weight(.medium)).lineLimit(1)
+                        Text(session.date, format: .dateTime.weekday(.abbreviated).day().month(.abbreviated))
+                            .font(.caption).foregroundStyle(Theme.secondaryText)
+                    }
+                }
+            } else {
+                Text("No sessions yet").font(.footnote).foregroundStyle(Theme.secondaryText)
+            }
+        }
+    }
+
+    private func progression(_ trend: LiftTrend?) -> some View {
+        tile("Lift Progression", icon: "chart.line.uptrend.xyaxis", glow: Theme.amber) {
+            if let trend, let latest = trend.points.last {
+                let conversion = UnitConvert(stored: programme.units, display: displayUnits)
+                let value = conversion.toDisplay(latest.e1rm)
+                Text("\(Format.load(value, units: displayUnits)) e1RM")
+                    .font(Theme.metricFont(size: 18)).lineLimit(1).minimumScaleFactor(0.7)
+                Text(trend.exercise).font(.caption).foregroundStyle(Theme.secondaryText).lineLimit(2)
+                if let first = trend.points.first, trend.points.count > 1 {
+                    let delta = conversion.toDisplay(latest.e1rm - first.e1rm)
+                    let change = delta.formatted(.number.precision(.fractionLength(0...1)).sign(strategy: .always()))
+                    Text("\(change) \(displayUnits.display.lowercased()) since first lift")
+                        .font(.caption2).foregroundStyle(Theme.secondaryText)
+                }
+            } else {
+                Text("Log a lift to see its trend").font(.footnote).foregroundStyle(Theme.secondaryText)
+            }
+        }
+    }
+
+    private var adherenceTile: some View {
+        tile("Block Adherence", icon: "calendar", glow: Theme.steel) {
+            HStack(spacing: 10) {
+                ZStack {
+                    ForEach(0..<20, id: \.self) { index in
+                        Circle().trim(from: CGFloat(index) / 20, to: (CGFloat(index) + 0.76) / 20)
+                            .stroke(Double(index) < ((adherence.fraction ?? 0) * 20).rounded()
+                                    ? Theme.steel : Theme.hairline, lineWidth: 4)
+                    }
+                }
+                .rotationEffect(.degrees(-90)).frame(width: 30, height: 30)
+                .accessibilityHidden(true)
+                Text(adherence.fraction.map { $0.formatted(.percent.precision(.fractionLength(0))) } ?? "—")
+                    .font(Theme.metricFont(size: 22)).lineLimit(1).minimumScaleFactor(0.75)
+            }
+            Text("\(adherence.trained) trained · \(adherence.resolved - adherence.trained) skipped")
+                .font(.caption).foregroundStyle(Theme.secondaryText)
+        }
+    }
+
+    private func recovery(_ heat: WeeklyMuscleHeat) -> some View {
+        let high = heat.volume.credits.filter { muscle, credit in
+            credit >= MuscleFatigue.bands(for: muscle, experience: experience).mav
+        }.count
+        let fresh = heat.hasData && high == 0 && heat.volume.credits.allSatisfy { muscle, credit in
+            credit < MuscleFatigue.bands(for: muscle, experience: experience).mev
+        }
+        return tile("Muscle Recovery", icon: "figure.strengthtraining.traditional", glow: Theme.steel) {
+            Text(!heat.hasData ? "No data" : fresh ? "Fresh" : high > 0 ? "High load" : "On target")
+                .font(.headline).foregroundStyle(fresh ? Theme.sage : high > 0 ? Theme.amber : Theme.ink)
+            Text("7-day muscle map").font(.caption).foregroundStyle(Theme.secondaryText)
+        }
+    }
+}
+
 // MARK: - Shared Block and Log progression views
 
 struct RecordTag: View {
@@ -388,8 +565,8 @@ struct RecordTag: View {
             .labelStyle(.titleAndIcon)
             .font(.caption2.bold()).fixedSize()
             .padding(.horizontal, 6).padding(.vertical, 3)
-            .foregroundStyle(Theme.selected == .classic ? Theme.background : Color.white)
-            .background(Theme.vermilion, in: RoundedRectangle(cornerRadius: 4))
+            .foregroundStyle(Theme.colorScheme == .dark ? Theme.background : Color.white)
+            .background(Theme.isBento ? Theme.record : Theme.vermilion, in: RoundedRectangle(cornerRadius: 4))
             .accessibilityLabel("Personal record")
     }
 }
@@ -445,7 +622,7 @@ struct LiftOverview: View {
                     LiftTrendChart(points: points, conversion: conversion)
                     if points.contains(where: \.hasRecord) {
                         HStack(spacing: 6) {
-                            Circle().fill(Theme.vermilion).frame(width: 7, height: 7)
+                            Circle().fill(Theme.isBento ? Theme.record : Theme.vermilion).frame(width: 7, height: 7)
                             Text("Personal record session")
                                 .font(.caption).foregroundStyle(Theme.secondaryText)
                         }
@@ -477,10 +654,10 @@ private struct LiftTrendChart: View {
             let value = conversion.toDisplay(point.e1rm)
             LineMark(x: .value("Date", point.date), y: .value("e1RM", value))
                 .lineStyle(StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
-                .foregroundStyle(Theme.ink)
+                .foregroundStyle(Theme.isBento ? Theme.steel : Theme.ink)
             PointMark(x: .value("Date", point.date), y: .value("e1RM", value))
                 .symbolSize(point.hasRecord ? 65 : 18)
-                .foregroundStyle(point.hasRecord ? Theme.vermilion : Theme.ink)
+                .foregroundStyle(point.hasRecord ? (Theme.isBento ? Theme.record : Theme.vermilion) : Theme.ink)
                 .accessibilityLabel(Text(point.hasRecord ? "Personal record session" : "Estimated 1RM"))
         }
         .chartYScale(domain: .automatic(includesZero: false))
@@ -525,13 +702,13 @@ private struct WeeklyMuscleHeat {
     private let fill: [Muscle: Color]
 
     /// Barely-there neutral for untrained muscles and structural pieces (head, hands, …).
-    static var dim: Color { Theme.text.opacity(0.07) }
+    static var dim: Color { Theme.text.opacity(Theme.isBento ? 0.21 : 0.07) }
     // Legend anchors — mid-band representatives of the four ramps below.
-    static var low: Color { Theme.text.opacity(0.16) }
+    static var low: Color { Theme.text.opacity(Theme.isBento ? 0.35 : 0.16) }
     // Recovery colours stay distinct from the warm brand accent and amber warning band.
-    static let onTarget = Color(red: 0.19, green: 0.35, blue: 0.51)
-    static let high = Color(red: 0.99, green: 0.63, blue: 0.19)
-    static let over = Color(red: 0.96, green: 0.28, blue: 0.26)
+    static var onTarget: Color { Theme.isBento ? Theme.steel : Color(red: 0.19, green: 0.35, blue: 0.51) }
+    static var high: Color { Theme.isBento ? Theme.amber : Color(red: 0.99, green: 0.63, blue: 0.19) }
+    static var over: Color { Theme.isBento ? Theme.accent : Color(red: 0.96, green: 0.28, blue: 0.26) }
 
     func color(for muscle: Muscle?) -> Color {
         guard let muscle else { return Self.dim }
@@ -558,14 +735,16 @@ private struct WeeklyMuscleHeat {
         let (mev, mav, mrv) = MuscleFatigue.bands(for: muscle, experience: experience)
         guard sets > 0 else { return dim }
         if sets < mev {   // never entered with mev == 0 (core), so the division is safe
-            return Theme.text.opacity(0.07 + 0.11 * (sets / mev))
+            return Theme.text.opacity((Theme.isBento ? 0.26 : 0.07) + 0.11 * (sets / mev))
         }
         if sets < mav {
             let f = (sets - mev) / max(mav - mev, 0.5)
+            if Theme.isBento { return onTarget.opacity(0.8 + 0.2 * f) }
             return lerp((0.50, 0.65, 0.77), (0.19, 0.35, 0.51), f)   // pale blue → onTarget
         }
         if sets < mrv {
             let f = (sets - mav) / max(mrv - mav, 0.5)
+            if Theme.isBento { return high.opacity(0.85 + 0.15 * f) }
             return lerp((0.98, 0.73, 0.22), (0.99, 0.52, 0.16), f)   // amber → orange
         }
         return over
@@ -733,7 +912,8 @@ private struct BodyMapFigure: View {
         let bodyFill = Theme.colorScheme == .dark
             ? Color(red: 0.11, green: 0.125, blue: 0.135)
             : Color(red: 0.905, green: 0.890, blue: 0.855)
-        let outline = Theme.ink.opacity(0.28)
+        let outline = Theme.ink.opacity(Theme.isBento ? 0.56 : 0.28)
+        let seamWidth: CGFloat = Theme.isBento ? 0.85 : 0.6
         let paper = Theme.background
 
         Canvas { ctx, size in
@@ -746,7 +926,7 @@ private struct BodyMapFigure: View {
 
             // Keep both strokes in screen points as the card changes size.
             ctx.stroke(BodyMap.silhouetteStroke, with: .color(outline), lineWidth: 1.1 / s)
-            let seam = StrokeStyle(lineWidth: 0.6 / s, lineJoin: .round)
+            let seam = StrokeStyle(lineWidth: seamWidth / s, lineJoin: .round)
             for (muscle, path) in regions {
                 ctx.fill(path, with: .color(colorForMuscle(muscle)))
                 ctx.stroke(path, with: .color(paper), style: seam)
@@ -884,7 +1064,7 @@ private struct MuscleHeatCard: View {
             }
             GeometryReader { proxy in
                 Theme.hairline.overlay(alignment: .leading) {
-                    Theme.ink.frame(width: proxy.size.width * min(1, credit / bands.mrv))
+                    (Theme.isBento ? Theme.steel : Theme.ink).frame(width: proxy.size.width * min(1, credit / bands.mrv))
                 }
             }
             .frame(height: 3).accessibilityHidden(true)
@@ -1093,9 +1273,9 @@ private struct StrengthBalanceCard: View {
 /// selected experience standard, not fatigue or injury risk.
 @MainActor
 private enum StrengthMuscleScale {
-    static var dim: Color { Theme.text.opacity(0.07) }
+    static var dim: Color { Theme.text.opacity(Theme.isBento ? 0.21 : 0.07) }
     static let developing = Color(red: 0.30, green: 0.48, blue: 0.94)
-    static let atLevel = Color(red: 0.20, green: 0.74, blue: 0.90)
+    static var atLevel: Color { Theme.isBento ? Theme.steel : Color(red: 0.20, green: 0.74, blue: 0.90) }
     static let ahead = Color(red: 0.68, green: 0.42, blue: 0.96)
 
     static func color(for score: StrengthBalance.MuscleScore?) -> Color {

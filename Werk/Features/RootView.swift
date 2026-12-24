@@ -18,6 +18,7 @@ struct RootView: View {
                 OnboardingView()
             }
         }
+        .monospacedDigit()
         .tint(Theme.isAtelier ? Theme.ink : Theme.accent)
         .onChange(of: Theme.selected) { NavBarStyle.apply() }
         .preferredColorScheme(Theme.colorScheme)

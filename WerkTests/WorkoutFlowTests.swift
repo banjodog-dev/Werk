@@ -21,6 +21,41 @@ final class WorkoutFlowTests: XCTestCase {
         return session
     }
 
+    func testReadOnlyEffortUsesPrescriptionAndCompletionPreservesExistingRIR() {
+        let log = SetLog()
+        log.prescribedRIR = 4.5
+        log.rir = 4.5
+        XCTAssertEqual(WorkoutPreviewMetrics.targetEffort(log), "RIR 4.5")
+        XCTAssertTrue(log.toggleCompletion())
+        XCTAssertEqual(log.rir, 4.5)
+        log.rir = 1
+        XCTAssertTrue(log.toggleCompletion())
+        XCTAssertTrue(log.toggleCompletion())
+        XCTAssertEqual(log.rir, 1)
+        XCTAssertEqual(WorkoutPreviewMetrics.targetEffort(log), "RIR 4.5")
+        log.prescribedRIR = 4
+        log.prescribedRIRUpperBound = 5
+        XCTAssertEqual(WorkoutPreviewMetrics.targetEffort(log), "RIR 4–5")
+    }
+
+    func testPreviewCountsPrimarySetsWithoutFillingBlankDrops() {
+        let rows = session(exercises: 1, sets: 3).sortedLogs
+        rows[0].isWarmup = true
+        rows[0].prescribedRIR = 5
+        rows[1].specialSetRaw = SpecialSet.dropSet.rawValue
+        rows[2].specialSetRaw = SpecialSet.dropSet.rawValue
+        rows[2].countsForProgression = false
+        rows[2].prescribedReps = 0
+        rows[2].actualReps = 0
+        let preview = WorkoutPreviewMetrics(logs: rows, prescriptions: [:])
+        XCTAssertEqual(preview.lifts, 1)
+        XCTAssertEqual(preview.sets, 1)
+        XCTAssertEqual(preview.effort, "RIR 2")
+        // 60s setup + two 8-rep sets + 45s warm-up rest + 30s drop, with no rest before the drop.
+        XCTAssertEqual(preview.minutes, 4)
+        XCTAssertTrue(rows[2].needsDropReps)
+    }
+
     func testEveryCompletionPatternKeepsFocusThenMovesForwardAndWraps() {
         let s = session()
         let rows = s.sortedLogs

@@ -191,8 +191,12 @@ struct ProgrammeSchedule {
         nextDayIndex = indices.first { currentResults[$0] == nil }
     }
 
+    func result(week: Int, dayIndex: Int) -> Status? {
+        results[week]?[dayIndex]
+    }
+
     func status(for dayIndex: Int) -> Status {
-        results[week]?[dayIndex] ?? (dayIndex == nextDayIndex ? .next : .upcoming)
+        result(week: week, dayIndex: dayIndex) ?? (dayIndex == nextDayIndex ? .next : .upcoming)
     }
 
     func resolvedCount(in week: Int) -> Int { results[week]?.count ?? 0 }
@@ -414,5 +418,27 @@ actor ProgrammeDashboardReader {
         sessionDescriptor.relationshipKeyPathsForPrefetching = [\WorkoutSession.setLogs]
         let sessions = (try? modelContext.fetch(sessionDescriptor)) ?? []
         return ProgrammeInsights.dashboard(programme: programme, sessions: sessions, now: now)
+    }
+}
+
+/// The visible block can be shorter than a full wave at the end of the plan.
+/// Essentials and Rebuild each have a single continuous timeline.
+struct TrainingBlock {
+    let weeks: ClosedRange<Int>
+    let week: Int
+    var length: Int { weeks.count }
+
+    init(programme: Programme, week: Int) {
+        let total = max(1, programme.totalWeeks)
+        let current = min(total, max(1, week))
+        if programme.isRebuild || programme.isEssentials {
+            weeks = 1...total
+            self.week = current
+        } else {
+            let position = programme.position(week: current)
+            let first = current - position.weekInBlock + 1
+            weeks = first...min(total, first + position.accumulationWeeksInBlock)
+            self.week = position.weekInBlock
+        }
     }
 }

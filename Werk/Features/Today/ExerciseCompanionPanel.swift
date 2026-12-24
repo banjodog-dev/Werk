@@ -53,6 +53,8 @@ struct ExerciseCompanionPanel: View {
             }
             .foregroundStyle(Theme.ink).monospacedDigit()
             .padding(.horizontal, 20).padding(.vertical, 14)
+            .bentoCard(glow: Theme.steel)
+            .padding(Theme.isBento ? 12 : 0)
         }
         .task(id: "\(exerciseKey)-\(currentSession.persistentModelID)") { await loadHistory() }
     }
@@ -64,7 +66,7 @@ struct ExerciseCompanionPanel: View {
                 Spacer()
                 // A high estimated 1RM alone doesn't establish a strength record.
                 if hasLiveRecord {
-                    Text("PR today").font(.caption.bold()).foregroundStyle(Theme.vermilion)
+                    Text("PR today").font(.caption.bold()).foregroundStyle(Theme.isBento ? Theme.record : Theme.vermilion)
                 }
             }
             HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -88,9 +90,6 @@ struct ExerciseCompanionPanel: View {
                         .fontWeight(.medium)
                     Spacer(minLength: 0)
                     Text(summary(session.best))
-                    Text(Format.rir(session.best.rir))
-                        .foregroundStyle(Theme.secondaryText)
-                        .frame(minWidth: 58, alignment: .trailing)
                 }
                 .font(.footnote).frame(minHeight: 32)
             }
@@ -119,7 +118,7 @@ struct ExerciseCompanionPanel: View {
                 let highlighted = point.id == history.sessions.first?.id || point.best.id == history.best?.id
                 LineMark(x: .value("Date", point.date), y: .value("e1RM", value))
                     .lineStyle(StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
-                    .foregroundStyle(Theme.ink)
+                    .foregroundStyle(Theme.isBento ? Theme.steel : Theme.ink)
                 PointMark(x: .value("Date", point.date), y: .value("e1RM", value))
                     .symbolSize(highlighted ? 60 : 20)
                     .foregroundStyle(highlighted ? Theme.vermilion : Theme.ink)

@@ -344,6 +344,21 @@ struct RebuildSetFeedback: View {
         try? context.save()
     }
     var body: some View {
+        if log.metric == .reps {
+            Menu {
+                ForEach(0...5, id: \.self) { value in
+                    Button("\(value) \(value == 1 ? "rep" : "reps") in reserve") {
+                        log.rir = Double(value)
+                        log.recoveryRIRConfirmed = true
+                    }
+                }
+            } label: {
+                Label(log.recoveryRIRConfirmed ? "Actual \(Format.rir(log.rir))" : "Record actual RIR",
+                      systemImage: "chevron.down")
+                    .font(.subheadline.weight(.medium)).frame(minHeight: 44)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
         HStack {
             Menu {
                 ForEach(0...5, id: \.self) { score in

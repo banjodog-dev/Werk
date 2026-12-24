@@ -1,7 +1,7 @@
 import SwiftUI
 import UIKit
 
-/// Keep the paper visible at the scroll edge and soften content behind a collapsed title.
+/// Keep the canvas visible at the scroll edge and soften content behind a collapsed title.
 @MainActor
 enum NavBarStyle {
     static func apply() {
@@ -14,7 +14,9 @@ enum NavBarStyle {
                 .font: UIFont.systemFont(ofSize: 17, weight: .semibold),
                 .foregroundColor: UIColor(Theme.ink)
             ]
-            if Theme.isAtelier {
+            if Theme.isBento {
+                appearance.largeTitleTextAttributes[.kern] = -0.6
+            } else if Theme.isAtelier {
                 appearance.largeTitleTextAttributes[.kern] = -1.5
                 appearance.titleTextAttributes[.kern] = -0.4
             }
@@ -23,8 +25,8 @@ enum NavBarStyle {
         scrollEdge.configureWithTransparentBackground()
         let standard = UINavigationBarAppearance()
         standard.configureWithDefaultBackground()
-        if Theme.isAtelier {
-            standard.backgroundColor = UIColor(Theme.background).withAlphaComponent(0.72)
+        if Theme.isAtelier || Theme.isBento {
+            standard.backgroundColor = UIColor(Theme.background).withAlphaComponent(Theme.isBento ? 0.88 : 0.72)
             standard.shadowColor = .clear
         }
         func style(_ bar: UINavigationBar) {

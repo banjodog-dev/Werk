@@ -79,6 +79,73 @@ final class ProgrammeInsightsTests: XCTestCase {
         return workout
     }
 
+    func testBlockAdherenceUsesUniqueResolvedSlotsAndOnlyCreditedTravel() {
+        let programme = makeProgramme(dayCount: 4)
+        let workout = session(programme: programme, week: 1, dayIndex: 0)
+        let skip = session(programme: programme, week: 1, dayIndex: 1, complete: false, skipped: true)
+        let travel = session(programme: programme, week: 1, dayIndex: 2)
+        travel.isTravel = true
+        let extra = session(programme: programme, week: 1, dayIndex: 3)
+        extra.isTravel = true
+        extra.countsTowardProgrammeWeek = false
+        let bonus = session(programme: programme, week: 1, dayIndex: 3)
+        bonus.isBonus = true
+        XCTAssertNil(BlockAdherence(programme: programme, sessions: [extra, bonus]).fraction)
+        let adherence = BlockAdherence(programme: programme, sessions: [workout, workout, skip, travel, extra, bonus])
+        XCTAssertEqual(adherence.trained, 2)
+        XCTAssertEqual(adherence.resolved, 3)
+        XCTAssertEqual(adherence.fraction, 2.0 / 3.0)
+    }
+
+    func testPartialFinalBlockAndContinuousPlans() {
+        let programme = makeProgramme()
+        programme.totalWeeks = 8
+        let block = TrainingBlock(programme: programme, week: 7)
+        XCTAssertEqual(block.weeks, 7...8)
+        XCTAssertEqual(block.week, 1)
+        for mode in ["essentials", "rebuild"] {
+            programme.trainingModeRaw = mode
+            let continuous = TrainingBlock(programme: programme, week: 7)
+            XCTAssertEqual(continuous.weeks, 1...8)
+            XCTAssertEqual(continuous.week, 7)
+        }
+    }
+
+    func testWeeklyHardSetsUseMondaysAndExcludeWarmupsHoldsAndUnfinishedWork() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
+        calendar.firstWeekday = 1
+        let monday = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 8, day: 3)))
+        let programme = makeProgramme()
+        let previous = session(programme: programme, week: 1, dayIndex: 0)
+        previous.date = monday.addingTimeInterval(-1)
+        let workout = session(programme: programme, week: 1, dayIndex: 1)
+        workout.date = monday
+        for index in 0..<4 {
+            let log = SetLog()
+            log.actualReps = 8
+            log.isWarmup = index == 0
+            log.completed = index != 1
+            if index == 2 { log.metricRaw = SetMetric.duration.rawValue }
+            if index == 3 { log.rir = 3 }
+            workout.setLogs?.append(log)
+        }
+        let weeks = WeeklyHardSets.series(in: [previous, workout], now: monday, calendar: calendar)
+        XCTAssertEqual(weeks.last?.start, monday)
+        XCTAssertEqual(weeks.map(\.count), [0, 0, 0, 0, 1, 1])
+    }
+
+    func testUnconfirmedRebuildEffortIsNotCountedAsHardWork() throws {
+        let programme = makeProgramme()
+        let workout = session(programme: programme, week: 1, dayIndex: 0)
+        workout.isRebuild = true
+        let log = try XCTUnwrap(workout.sortedLogs.first)
+        log.rir = 2
+        XCTAssertEqual(WeeklyHardSets.series(in: [workout], now: now).last?.count, 0)
+        log.recoveryRIRConfirmed = true
+        XCTAssertEqual(WeeklyHardSets.series(in: [workout], now: now).last?.count, 1)
+    }
+
     func testWorkoutListDistinguishesTravelSkipsAndCompletionInFinalWeek() {
         let programme = makeProgramme(dayCount: 4)
         programme.totalWeeks = 1

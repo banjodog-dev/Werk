@@ -15,7 +15,7 @@ struct WerkScreen<Content: View, Trailing: ToolbarContent>: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                WerkColumns(columns: WerkLayout.columnCount(forContainerWidth: width), spacing: 32) {
+                WerkColumns(columns: WerkLayout.columnCount(forContainerWidth: width), spacing: Theme.isBento ? 20 : 32) {
                     content
                 }
                 .environment(\.werkColumnCount, WerkLayout.columnCount(forContainerWidth: width))
@@ -88,15 +88,54 @@ struct WerkToolbarButton: View {
 
     var body: some View {
         Button(action: action) {
-            Image(systemName: icon)
-                .font(.system(size: 19, weight: .medium))
-                .foregroundStyle(Theme.ink)
-                .frame(width: 44, height: 44)
-                .contentShape(Circle())
-                .werkGlassPill(interactive: true)
+            WerkToolbarIcon(icon: icon)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(title)
+    }
+}
+
+private struct WerkToolbarIcon: View {
+    let icon: String
+
+    var body: some View {
+        Image(systemName: icon)
+            .symbolRenderingMode(.monochrome)
+            .font(.system(size: 19, weight: .semibold))
+            .foregroundStyle(Theme.ink)
+            .frame(width: 44, height: 44)
+            .contentShape(Circle())
+            .werkGlassPill(interactive: true)
+    }
+}
+
+/// One glass layer and a stable identity per destination, even when the bar changes axis.
+@MainActor
+struct WerkOptionsMenu<Actions: View>: ToolbarContent {
+    let itemID: String
+    let title: LocalizedStringKey
+    @ViewBuilder var actions: Actions
+
+    var body: some ToolbarContent {
+        if #available(iOS 27.1, *) {
+            ToolbarItem(id: itemID, placement: .topBarTrailing) { menu }
+                .sharedBackgroundVisibility(.hidden)
+                .visibilityPriority(.high)
+        } else {
+            ToolbarItem(id: itemID, placement: .topBarTrailing) { menu }
+                .sharedBackgroundVisibility(.hidden)
+        }
+    }
+
+    private var menu: some View {
+        Menu { actions } label: {
+            WerkToolbarIcon(icon: "ellipsis")
+        }
+        .menuIndicator(.hidden)
+        .buttonStyle(.plain)
+        .tint(Theme.ink)
+        .accessibilityLabel(title)
+        .id(itemID)
     }
 }
 
@@ -146,7 +185,9 @@ struct CardSection<Content: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             if let title {
-                if Theme.isAtelier {
+                if Theme.isBento {
+                    Text(title).microLabel().accessibilityAddTraits(.isHeader)
+                } else if Theme.isAtelier {
                     AtelierSectionHeader(title: title, showsDivider: true)
                 } else {
                     Text(title).textCase(.uppercase).font(.caption).tracking(1.5).foregroundStyle(Theme.secondaryText)
