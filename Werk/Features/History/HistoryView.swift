@@ -507,7 +507,8 @@ private struct LogOverview: View {
             if let trend, let latest = trend.points.last {
                 let conversion = UnitConvert(stored: programme.units, display: displayUnits)
                 let value = conversion.toDisplay(latest.e1rm)
-                Text("\(Format.load(value, units: displayUnits)) e1RM")
+                let estimate = value.formatted(.number.precision(.fractionLength(0...1)))
+                Text("\(estimate) \(displayUnits.display.lowercased()) e1RM")
                     .font(Theme.metricFont(size: 18)).lineLimit(1).minimumScaleFactor(0.7)
                 Text(trend.exercise).font(.caption).foregroundStyle(Theme.secondaryText).lineLimit(2)
                 if let first = trend.points.first, trend.points.count > 1 {

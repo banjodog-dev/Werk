@@ -1336,7 +1336,15 @@ private struct SessionScroll: View {
             // after Bonus to bring the entire chip clear of the Duo rail.
             .contentMargins(.trailing, outerRestRail ? 64 : 28, for: .scrollContent)
             .frame(maxWidth: .infinity)
-            .clipped()
+            .mask {
+                HStack(spacing: 0) {
+                    LinearGradient(colors: [.clear, .black], startPoint: .leading, endPoint: .trailing)
+                        .frame(width: 10)
+                    Color.black
+                    LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
+                        .frame(width: 10)
+                }
+            }
             .padding(.trailing, outerRestRail ? 44 : 0)
             .onChange(of: selectedWorkout, initial: true) { _, choice in
                 proxy.scrollTo(choice, anchor: .center)
@@ -1497,7 +1505,9 @@ private struct WorkoutTimerRow: View {
     }
 
     private var controls: some View {
-        HStack(spacing: 8) {
+        let canFinish = WorkoutService.canComplete(session)
+        let mutedFinish = Theme.isBento && !canFinish
+        return HStack(spacing: 8) {
             Button(action: session.isPaused ? onResume : onPause) {
                 HStack(spacing: 4) {
                     Image(systemName: session.isPaused ? "play.fill" : "pause.fill").font(.caption)
@@ -1508,10 +1518,18 @@ private struct WorkoutTimerRow: View {
             }
             .accessibilityLabel(session.isPaused ? "Resume workout" : "Pause workout")
             Button(action: onFinish) {
-                Text("Finish").padding(.horizontal, 13)
-                    .modifier(WorkoutActionPill(primary: true))
+                let label = Text("Finish").padding(.horizontal, 13)
+                if mutedFinish {
+                    label.frame(minHeight: 44)
+                        .foregroundStyle(Color.white.opacity(0.38))
+                        .background(Color.white.opacity(0.06), in: Capsule())
+                        .overlay(Capsule().strokeBorder(Color.white.opacity(0.12), lineWidth: 1))
+                } else {
+                    label.modifier(WorkoutActionPill(primary: true))
+                }
             }
-            .disabled(!WorkoutService.canComplete(session))
+            .buttonStyle(WerkPressStyle(dimsWhenDisabled: !mutedFinish))
+            .disabled(!canFinish)
         }
     }
 }

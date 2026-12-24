@@ -295,6 +295,7 @@ extension Font {
 /// A short, interruptible press response. No idle animation or delayed action dispatch.
 struct WerkPressStyle: ButtonStyle {
     var filled = false
+    var dimsWhenDisabled = true
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.isEnabled) private var isEnabled
 
@@ -304,7 +305,7 @@ struct WerkPressStyle: ButtonStyle {
             .padding(.vertical, filled ? 8 : 0)
             .background(Theme.accent.opacity(filled ? 0.10 : 0), in: Capsule())
             .scaleEffect(configuration.isPressed && !reduceMotion ? 0.97 : 1)
-            .opacity(!isEnabled ? 0.45 : configuration.isPressed ? 0.78 : 1)
+            .opacity(!isEnabled && dimsWhenDisabled ? 0.45 : configuration.isPressed ? 0.78 : 1)
             .animation(reduceMotion ? nil : .spring(response: 0.24, dampingFraction: 0.78),
                        value: configuration.isPressed)
     }
