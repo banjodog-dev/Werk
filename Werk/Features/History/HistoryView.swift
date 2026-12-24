@@ -459,29 +459,44 @@ private struct LogOverview: View {
     private func weeklyChart(_ metrics: LogMetrics) -> some View {
         let weeks = metrics.weeks
         let peak = CGFloat(max(1, weeks.map(\.count).max() ?? 0))
+        let chartHeight: CGFloat = weeks.contains(where: { $0.count > 0 }) ? 84 : 16
         return VStack(spacing: 0) {
             HStack(alignment: .bottom, spacing: 10) {
                 ForEach(weeks) { week in
                     let current = week.start == weeks.last?.start
                     let height = week.count > 0 ? max(28, 84 * CGFloat(week.count) / peak) : 3
-                    UnevenRoundedRectangle(topLeadingRadius: 6, topTrailingRadius: 6)
-                        .fill((current ? Theme.amber : Theme.steel).opacity(week.count > 0 ? 1 : 0.28))
-                        .frame(maxWidth: 34)
-                        .frame(height: height)
-                        .overlay(alignment: .top) {
-                            if week.count > 0 {
-                                Text("\(week.count)")
-                                    .font(.system(size: 11, weight: .bold).monospacedDigit())
-                                    .foregroundStyle(Theme.background).lineLimit(1).minimumScaleFactor(0.7)
-                                    .frame(maxWidth: .infinity, minHeight: 18)
-                                    .background(Theme.ink, in: Capsule()).padding(4)
+                    VStack(spacing: 5) {
+                        UnevenRoundedRectangle(topLeadingRadius: 6, topTrailingRadius: 6)
+                            .fill((current ? Theme.amber : Theme.steel).opacity(week.count > 0 ? 1 : 0.28))
+                            .frame(height: height)
+                            .overlay(alignment: .top) {
+                                if week.count > 0 {
+                                    Text("\(week.count)")
+                                        .font(.system(size: 11, weight: .bold).monospacedDigit())
+                                        .foregroundStyle(Theme.background).lineLimit(1).minimumScaleFactor(0.7)
+                                        .frame(maxWidth: .infinity, minHeight: 18)
+                                        .background(Theme.ink, in: Capsule()).padding(4)
+                                }
+                            }
+                            .frame(height: chartHeight, alignment: .bottom)
+                        Group {
+                            if current {
+                                Text("Now")
+                            } else {
+                                Text(week.start, format: .dateTime.day().month(.abbreviated))
                             }
                         }
-                        .accessibilityElement(children: .ignore)
-                        .accessibilityLabel("Week of \(week.start.formatted(date: .abbreviated, time: .omitted)), \(week.count) hard sets")
+                        .font(.system(size: 10))
+                        .foregroundStyle(current ? Theme.ink.opacity(0.8) : Theme.secondaryText)
+                        .lineLimit(1).minimumScaleFactor(0.6)
+                        .frame(height: 14)
+                    }
+                    .frame(minWidth: 0, maxWidth: 34)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("Week of \(week.start.formatted(date: .abbreviated, time: .omitted)), \(week.count) hard sets")
                 }
             }
-            .frame(minHeight: weeks.contains(where: { $0.count > 0 }) ? 84 : 16, alignment: .bottom)
+            .padding(.bottom, 5)
             Theme.hairline.frame(height: 1)
             HStack(spacing: 9) {
                 Circle().fill(Theme.steel).frame(width: 8, height: 8)
@@ -614,6 +629,8 @@ private struct LogOverview: View {
 
 private struct TrainingArc: View {
     let readiness: TrainingReadiness
+    private static let badgeSize = CGSize(width: 60, height: 50)
+    private static let clearance: CGFloat = 10
 
     var body: some View {
         ZStack(alignment: .bottom) {
@@ -622,13 +639,16 @@ private struct TrainingArc: View {
                 let halfWidth = max(1, proxy.size.width / 2 - 14)
                 let rise = min(halfWidth, 112)
                 let radius = (halfWidth * halfWidth + rise * rise) / (2 * rise)
-                let centre = CGPoint(x: proxy.size.width / 2, y: radius + 48)
+                let centre = CGPoint(x: proxy.size.width / 2, y: radius + Self.badgeSize.height + Self.clearance)
                 let sweep = 2 * atan(rise / halfWidth)
                 let third = 2 * sweep / 3
                 let gap = 16 / radius
-                segment(centre, radius, -third, third - gap, readiness.volume, Theme.sage, "dumbbell.fill")
-                segment(centre, radius, 0, third - gap, readiness.recovery, Theme.amber, "moon.fill")
-                segment(centre, radius, third, third - gap, readiness.consistency, Theme.steel, "checkmark")
+                segment(centre, radius, -third, third - gap, readiness.volume, Theme.sage,
+                        "dumbbell.fill", Text("Volume"))
+                segment(centre, radius, 0, third - gap, readiness.recovery, Theme.amber,
+                        "bolt.heart.fill", Text("Recovery"))
+                segment(centre, radius, third, third - gap, readiness.consistency, Theme.steel,
+                        "checkmark", Text("Adherence"))
             }
             VStack(spacing: 1) {
                 Text(readiness.score.map(String.init) ?? "—")
@@ -636,21 +656,22 @@ private struct TrainingArc: View {
                 Text(readiness.status).microLabel(Theme.ink.opacity(0.76))
             }
         }
-        .frame(maxWidth: 440).frame(height: 170)
+        .frame(maxWidth: 440).frame(height: 182)
         .accessibilityElement(children: .combine)
         .accessibilityHint("Training score based on weekly hard sets, recent muscle load and block adherence")
     }
 
     private func segment(_ centre: CGPoint, _ radius: CGFloat, _ angle: CGFloat, _ length: CGFloat,
-                         _ fraction: Double, _ colour: Color, _ icon: String) -> some View {
+                         _ fraction: Double, _ colour: Color, _ icon: String, _ label: Text) -> some View {
         let start = Double(angle - length / 2) - .pi / 2
         let stroke = StrokeStyle(lineWidth: 7, lineCap: .round)
-        // On compact displays move the side badges along the outer arc,
-        // keeping their edges within the chart without touching the stroke.
-        let badgeRadius = radius + 30
-        let limit = max(0, centre.x - 18)
-        let x = min(limit, max(-limit, badgeRadius * sin(angle)))
-        let y = sqrt(max(0, badgeRadius * badgeRadius - x * x))
+        // Keep the whole label inside the chart and its lower inner corner clear of the arc.
+        let badgeSize = Self.badgeSize
+        let limit = max(0, centre.x - badgeSize.width / 2 - 2)
+        let x = min(limit, max(-limit, (radius + 30) * sin(angle)))
+        let innerX = max(0, abs(x) - badgeSize.width / 2)
+        let outerRadius = radius + Self.clearance
+        let y = sqrt(max(0, outerRadius * outerRadius - innerX * innerX))
         let arc = Path { path in
             path.addArc(center: centre, radius: radius, startAngle: .radians(start),
                         endAngle: .radians(start + Double(length)), clockwise: false)
@@ -660,12 +681,18 @@ private struct TrainingArc: View {
             if fraction > 0 {
                 arc.trimmedPath(from: 0, to: CGFloat(fraction)).stroke(colour, style: stroke)
             }
-            Image(systemName: icon)
-                .font(.system(size: 14, weight: .semibold))
-                .frame(width: 34, height: 34)
-                .background(Theme.elevated.opacity(0.88), in: Circle())
-                .overlay(Circle().strokeBorder(Theme.actionStroke))
-                .position(x: centre.x + x, y: centre.y - y)
+            VStack(spacing: 2) {
+                Image(systemName: icon)
+                    .font(.system(size: 14, weight: .semibold))
+                    .frame(width: 34, height: 34)
+                    .background(Theme.elevated.opacity(0.88), in: Circle())
+                    .overlay(Circle().strokeBorder(Theme.actionStroke))
+                label.font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(Theme.secondaryText)
+                    .lineLimit(1).minimumScaleFactor(0.7)
+            }
+            .frame(width: badgeSize.width, height: badgeSize.height)
+            .position(x: centre.x + x, y: centre.y - y - badgeSize.height / 2)
         }
         .accessibilityHidden(true)
     }
