@@ -66,7 +66,10 @@ enum WorkoutFlow {
         let load = Format.load(next.actualLoad, units: programme.units, display: displayUnits,
                                increment: increment, mode: next.loadMode)
         let reps = next.actualReps > 0 ? next.actualReps : next.prescribedReps
-        let amount = next.metric == .duration ? "\(load) · \(Format.hold(reps))" : "\(load) × \(reps)"
+        let amount: String
+        if next.needsDropReps { amount = load }
+        else if next.metric == .duration { amount = "\(load) · \(Format.hold(reps))" }
+        else { amount = "\(load) × \(reps)" }
         let convention = next.loadMode == .total && next.unitCount > 1 ? " per hand" : ""
         return Cue(exercise: next.exerciseName, order: next.order, setLabel: label,
                    preview: "\(next.exerciseName) · \(amount)\(convention)")

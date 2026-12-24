@@ -100,6 +100,22 @@ final class WorkoutFlowTests: XCTestCase {
         XCTAssertFalse(cue.preview?.contains("× 45") == true)
     }
 
+    func testDropCueOmitsEmptyRepsAndShowsEnteredReps() throws {
+        let s = session(exercises: 1, sets: 2)
+        let p = Programme()
+        s.sortedLogs.first?.completed = true
+        let drop = try XCTUnwrap(s.sortedLogs.last)
+        drop.specialSetRaw = SpecialSet.dropSet.rawValue
+        drop.countsForProgression = false
+        drop.actualReps = 0
+        drop.prescribedReps = 0
+        let cue = WorkoutFlow.cue(in: s, programme: p, displayUnits: .kg)
+        XCTAssertEqual(cue.setLabel, "Drop set")
+        XCTAssertEqual(cue.preview, "Lift 0 · 40 kg")
+        drop.enteredReps = 9
+        XCTAssertEqual(WorkoutFlow.cue(in: s, programme: p, displayUnits: .kg).preview, "Lift 0 · 40 kg × 9")
+    }
+
     func testCueUpdatesAfterUndoEditsRemovedExercisesAndSetCountChanges() throws {
         let s = session(); let p = Programme()
         s.focusedExerciseOrder = 1

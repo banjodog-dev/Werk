@@ -202,7 +202,7 @@ struct TodayView: View {
             .modifier(SplitNavigationBarBehavior(isSplit: isSplit))
             .toolbar {
                 if let session {
-                    ToolbarItem(placement: .topBarTrailing) {
+                    ToolbarItem(id: "train.actions", placement: .topBarTrailing) {
                         Menu {
                             unitToggle
                             if session.startedAt != nil {
@@ -237,7 +237,7 @@ struct TodayView: View {
                     }
                 }
             }
-            .modifier(WerkChrome(programme: programme, session: session))
+            .modifier(WerkChrome(programme: programme, coachID: "train.coach", session: session))
         }
         .onAppear { LifecycleLog.log("TodayView appear") }
         #if DEBUG
@@ -1873,7 +1873,7 @@ private struct ExerciseCard: View {
                     ForEach(Array(logs.enumerated()), id: \.element.id) { index, log in
                         if index > 0 && logs[index - 1].isWarmup && !log.isWarmup {
                             Theme.ink.frame(height: 1 / displayScale)
-                        } else {
+                        } else if index == 0 || isRebuild || !log.continuesDropCluster(after: logs[index - 1]) {
                             Theme.hairline.frame(height: 1 / displayScale)
                         }
                         SetRow(log: log, units: units, displayUnits: displayUnits,
@@ -2087,6 +2087,8 @@ private struct SetRow: View {
     /// Set when "BW" is tapped, so the weight field appears (focused) to add load to a bodyweight set.
     @State private var addingLoad = false
 
+    @State private var repsFocusRequest = 0
+
     private var conv: UnitConvert { UnitConvert(stored: units, display: displayUnits) }
 
     /// The editable weight, shown in the display unit (plate-rounded) but stored in the programme's
@@ -2113,12 +2115,13 @@ private struct SetRow: View {
     }
 
     private var repsField: Binding<Double> {
-        Binding(get: { Double(log.actualReps) }, set: { log.actualReps = Int($0.rounded()) })
+        Binding(get: { Double(log.actualReps) }, set: { log.enteredReps = Int($0.rounded()) })
     }
 
     /// Editable hold-target seconds (stored in `actualReps`, which carries seconds for a timed hold).
     private var secondsField: Binding<Double> {
-        Binding(get: { Double(max(0, log.actualReps)) }, set: { log.actualReps = max(1, Int($0.rounded())) })
+        Binding(get: { Double(max(0, log.actualReps)) },
+                set: { log.enteredReps = max(log.isDropContinuation ? 0 : 1, Int($0.rounded())) })
     }
 
     /// The timed-hold control: an editable seconds target with a play button when idle, a live
@@ -2139,7 +2142,8 @@ private struct SetRow: View {
             } else {
                 HStack(spacing: 1) {
                     #if canImport(UIKit)
-                    SelectAllNumberField(value: secondsField, decimal: false, alignment: .right,
+                    SelectAllNumberField(value: secondsField, decimal: false, blankWhenZero: log.isDropContinuation,
+                                         focusRequest: repsFocusRequest, alignment: .right,
                                          textColor: UIColor(Theme.accent), fieldLabel: "\(log.exerciseName), hold duration in seconds",
                                          onBeginEditing: onInteracted).frame(width: 34)
                     #else
@@ -2164,6 +2168,7 @@ private struct SetRow: View {
     /// loop reads/writes it live; `holding` is the cancel flag (cleared on stop / row disappear).
     private func startHold() {
         guard isActive, !holding, !log.completed else { return }
+        if log.needsDropReps { repsFocusRequest += 1; return }
         let target = max(1, log.actualReps)
         holdRemaining = target
         holding = true
@@ -2202,12 +2207,13 @@ private struct SetRow: View {
     /// The editable reps number uses the same select-all-on-focus bridge as the weight.
     @ViewBuilder private var repsEntry: some View {
         #if canImport(UIKit)
-        SelectAllNumberField(value: repsField, decimal: false, alignment: .center,
+        SelectAllNumberField(value: repsField, decimal: false, blankWhenZero: log.isDropContinuation,
+                             focusRequest: repsFocusRequest, alignment: .center,
                              textColor: UIColor(rowColour), ledgerSize: digitSize,
                              fieldLabel: "\(log.exerciseName), \(label), repetitions", onBeginEditing: onInteracted)
             .frame(minWidth: 0, maxWidth: .infinity, minHeight: 38)
         #else
-        TextField("", value: $log.actualReps, format: .number)
+        TextField("", value: $log.enteredReps, format: .number)
             .keyboardType(.numberPad).multilineTextAlignment(.center)
         #endif
     }
@@ -2292,7 +2298,7 @@ private struct SetRow: View {
 
     private var completionButton: some View {
         Button { toggle() } label: {
-            Image(systemName: log.completed ? "checkmark.circle.fill" : isCurrent ? "checkmark.circle" : "circle")
+            Image(systemName: log.completed ? "checkmark.circle.fill" : "circle")
                 .font(.system(size: isCurrent ? 31 : log.isWarmup ? 19 : 24,
                               weight: log.completed || isCurrent ? .semibold : .light))
                 .foregroundStyle(isCurrent ? Theme.vermilion : rowColour)
@@ -2302,8 +2308,9 @@ private struct SetRow: View {
         .buttonStyle(WerkPressStyle())
         .disabled(!isActive)
         .accessibilityLabel("\(log.exerciseName), \(label) \(log.isWarmup ? "" : String(workingNumber))")
-        .accessibilityValue(log.completed ? "Completed" : isCurrent ? "Current set" : "Not completed")
-        .accessibilityHint("Double-tap to change set completion")
+        .accessibilityValue(log.completed ? "Completed" : isCurrent ? "Current set, not completed" : "Upcoming set")
+        .accessibilityHint(log.needsDropReps ? "Enter reps before completing this drop" :
+            log.completed ? "Mark as incomplete" : "Mark as complete")
     }
 
     var body: some View {
@@ -2314,6 +2321,12 @@ private struct SetRow: View {
                 durationControl
             } else {
                 repsEntry
+                    .overlay(alignment: .bottom) {
+                        if log.needsDropReps {
+                            Theme.secondaryText.frame(width: 28, height: 1).padding(.bottom, 5)
+                                .allowsHitTesting(false)
+                        }
+                    }
                 if log.isWarmup { Text("–") } else { effortEntry }
             }
             completionButton
@@ -2334,6 +2347,10 @@ private struct SetRow: View {
 
     private func toggle() {
         guard isActive else { return }   // can't log sets until the workout is started
+        if log.needsDropReps && !log.completed {
+            repsFocusRequest += 1
+            return
+        }
         if holding { stopHold(); return }   // tapping the check mid-hold logs the elapsed time
         #if canImport(UIKit)
         // Ticking a set means you're done typing its numbers — drop the number pad so it stops
@@ -2341,11 +2358,9 @@ private struct SetRow: View {
         // UIKit-backed (no @FocusState to clear), so resign the first responder app-wide.
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         #endif
-        log.completed.toggle()
+        guard log.toggleCompletion() else { return }
         guard log.completed else {
             // Untick: nothing celebratory — revoke any PR stamp and stop the rest timer.
-            log.isPR = false
-            log.isLoadMilestone = false
             onUncompleted()
             return
         }
@@ -3172,6 +3187,8 @@ private struct ConfettiView: View {
 struct SelectAllNumberField: UIViewRepresentable {
     @Binding var value: Double
     var decimal: Bool = true
+    var blankWhenZero = false
+    var focusRequest = 0
     var alignment: NSTextAlignment = .right
     var textColor: UIColor = UIColor(Theme.text)
     var ledgerSize: CGFloat? = nil
@@ -3211,6 +3228,11 @@ struct SelectAllNumberField: UIViewRepresentable {
             if field.font != scaled { field.font = scaled }
         }
         context.coordinator.value = $value
+        context.coordinator.blankWhenZero = blankWhenZero
+        if context.coordinator.focusRequest != focusRequest {
+            context.coordinator.focusRequest = focusRequest
+            DispatchQueue.main.async { field.becomeFirstResponder() }
+        }
         context.coordinator.onBeginEditing = onBeginEditing
         context.coordinator.onEndEditing = onEndEditing
         field.textColor = textColor
@@ -3224,12 +3246,17 @@ struct SelectAllNumberField: UIViewRepresentable {
     }
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(value: $value, fractionDigits: decimal ? 2 : 0, onBeginEditing: onBeginEditing,
-                    onEndEditing: onEndEditing)
+        let coordinator = Coordinator(value: $value, fractionDigits: decimal ? 2 : 0,
+                                      onBeginEditing: onBeginEditing, onEndEditing: onEndEditing)
+        coordinator.blankWhenZero = blankWhenZero
+        coordinator.focusRequest = focusRequest
+        return coordinator
     }
 
     final class Coordinator: NSObject, UITextFieldDelegate {
         var value: Binding<Double>
+        var blankWhenZero = false
+        var focusRequest = 0
         var onBeginEditing: () -> Void
         var onEndEditing: () -> Void
         private let formatter: NumberFormatter
@@ -3248,7 +3275,10 @@ struct SelectAllNumberField: UIViewRepresentable {
             super.init()
         }
 
-        func string(from v: Double) -> String { formatter.string(from: v as NSNumber) ?? "" }
+        func string(from v: Double) -> String {
+            if blankWhenZero && v <= 0 { return "" }
+            return formatter.string(from: v as NSNumber) ?? ""
+        }
 
         func textFieldDidBeginEditing(_ field: UITextField) {
             onBeginEditing()
@@ -3256,7 +3286,10 @@ struct SelectAllNumberField: UIViewRepresentable {
             DispatchQueue.main.async { field.selectAll(nil) }
         }
 
-        func textFieldDidEndEditing(_ field: UITextField) { onEndEditing() }
+        func textFieldDidEndEditing(_ field: UITextField) {
+            if blankWhenZero { field.text = string(from: value.wrappedValue) }
+            onEndEditing()
+        }
 
         @objc func editingChanged(_ field: UITextField) {
             value.wrappedValue = formatter.number(from: field.text ?? "")?.doubleValue ?? 0

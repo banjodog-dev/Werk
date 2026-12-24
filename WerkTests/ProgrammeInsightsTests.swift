@@ -79,6 +79,34 @@ final class ProgrammeInsightsTests: XCTestCase {
         return workout
     }
 
+    func testWorkoutListDistinguishesTravelSkipsAndCompletionInFinalWeek() {
+        let programme = makeProgramme(dayCount: 4)
+        programme.totalWeeks = 1
+        let skip = session(programme: programme, week: 1, dayIndex: 1, complete: false, skipped: true)
+        let travel = session(programme: programme, week: 1, dayIndex: 2)
+        travel.isTravel = true
+        let extra = session(programme: programme, week: 1, dayIndex: 0)
+        extra.isTravel = true
+        extra.countsTowardProgrammeWeek = false
+        let bonus = session(programme: programme, week: 1, dayIndex: 3)
+        bonus.isBonus = true
+        var sessions = [skip, travel, extra, bonus]
+        let open = ProgrammeSchedule(programme: programme, sessions: sessions)
+        XCTAssertEqual(open.status(for: 0), .next)
+        XCTAssertEqual(open.status(for: 1), .skipped)
+        XCTAssertEqual(open.status(for: 2), .travel)
+        XCTAssertEqual(open.status(for: 3), .upcoming)
+        for index in [0, 2, 3] {
+            sessions.append(session(programme: programme, week: 1, dayIndex: index))
+        }
+        let finished = ProgrammeSchedule(programme: programme, sessions: sessions)
+        XCTAssertTrue(finished.isComplete)
+        XCTAssertNil(finished.nextDayIndex)
+        XCTAssertEqual(finished.resolvedCount, 4)
+        XCTAssertEqual(finished.status(for: 1), .skipped)
+        XCTAssertEqual(finished.status(for: 2), .completed)
+    }
+
     func testSnapshotFindsFirstUnresolvedSlotAndDoesNotCountDuplicates() {
         let programme = makeProgramme()
         var sessions = [

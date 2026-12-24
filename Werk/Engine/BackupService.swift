@@ -337,7 +337,7 @@ enum BackupService {
             let l = SetLog()
             l.order = ld.order; l.setIndex = ld.setIndex; l.prescribedReps = ld.prescribedReps
             l.actualReps = ld.actualReps; l.exerciseID = ld.exerciseID; l.exerciseName = ld.exerciseName
-            l.specialSetRaw = ld.specialSetRaw; l.isWarmup = ld.isWarmup; l.completed = ld.completed
+            l.specialSetRaw = ld.specialSetRaw; l.isWarmup = ld.isWarmup
             l.prescribedLoad = ld.prescribedLoad; l.actualLoad = ld.actualLoad; l.rir = ld.rir
             l.loadModeRaw = ld.loadModeRaw ?? LoadMode.total.rawValue
             l.bodyweightAtTime = ld.bodyweightAtTime ?? 0
@@ -345,8 +345,11 @@ enum BackupService {
             l.unitCount = ld.unitCount ?? 1
             l.countsForProgression = ld.countsForProgression ?? true
             l.excludesProgrammeProgression = ld.excludesProgrammeProgression ?? false
-            l.isPR = ld.isPR ?? false
-            l.isLoadMilestone = ld.isLoadMilestone ?? false
+            if !l.needsDropReps {
+                l.completed = ld.completed
+                l.isPR = ld.isPR ?? false
+                l.isLoadMilestone = ld.isLoadMilestone ?? false
+            }
             l.note = ld.note ?? ""
             l.painScore = ld.painScore
             l.sharpPain = ld.sharpPain ?? false

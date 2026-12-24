@@ -2,11 +2,13 @@ import SwiftUI
 import SwiftData
 
 /// Tab roots opt into the shared controls. Sheets can supply just their own trailing item.
-struct WerkScreen<Content: View, Trailing: View>: View {
+struct WerkScreen<Content: View, Trailing: ToolbarContent>: View {
     let title: LocalizedStringKey
     var chromeProgramme: Programme? = nil
+    var coachID: String = "werk.coach"
+    var titleMode: NavigationBarItem.TitleDisplayMode = .large
     @ViewBuilder var content: Content
-    @ViewBuilder var trailing: Trailing
+    @ToolbarContentBuilder var trailing: Trailing
 
     @State private var width: CGFloat = 0
 
@@ -16,6 +18,7 @@ struct WerkScreen<Content: View, Trailing: View>: View {
                 WerkColumns(columns: WerkLayout.columnCount(forContainerWidth: width), spacing: 32) {
                     content
                 }
+                .environment(\.werkColumnCount, WerkLayout.columnCount(forContainerWidth: width))
                 .padding(.horizontal, WerkLayout.horizontalPadding(forContainerWidth: width))
                 .padding(.top, 16)
                 .padding(.bottom, 40)
@@ -25,33 +28,23 @@ struct WerkScreen<Content: View, Trailing: View>: View {
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
             .background { ThemeCanvas() }
             .navigationTitle(title)
-            .navigationBarTitleDisplayMode(.large)
-            .toolbar {
-                if Trailing.self != EmptyView.self {
-                    ToolbarItem(placement: .topBarTrailing) { trailing }
-                }
-            }
-            .modifier(WerkChrome(programme: chromeProgramme))
+            .navigationBarTitleDisplayMode(titleMode)
+            // Toolbar preferences belong to the navigation root, outside the scrolling columns.
+            .toolbar { trailing }
+            .modifier(WerkChrome(programme: chromeProgramme, coachID: coachID))
         }
     }
 }
 
-extension WerkScreen where Trailing == EmptyView {
-    init(title: LocalizedStringKey, chromeProgramme: Programme? = nil, @ViewBuilder content: () -> Content) {
-        self.title = title
-        self.chromeProgramme = chromeProgramme
-        self.content = content()
-        self.trailing = EmptyView()
-    }
-}
-
 extension EnvironmentValues {
+    @Entry var werkColumnCount = 1
     @Entry var askCoachAboutLift: (@MainActor @Sendable (String) -> Void)? = nil
 }
 
 /// Keep presentation on the screen so the sheets survive changes in toolbar layout.
 struct WerkChrome: ViewModifier {
     let programme: Programme?
+    let coachID: String
     var session: WorkoutSession? = nil
     @AppStorage(CoachChatPreference.showKey) private var showCoachChat = true
     @State private var chat: Chat?
@@ -72,7 +65,7 @@ struct WerkChrome: ViewModifier {
                 .environment(\.askCoachAboutLift, liftAction)
                 .toolbar {
                     if showCoachChat {
-                        ToolbarItem(placement: .topBarTrailing) {
+                        ToolbarItem(id: coachID, placement: .topBarTrailing) {
                             WerkToolbarButton(title: "Coach", icon: "bubble.left") { chat = Chat(lift: nil) }
                         }
                         .sharedBackgroundVisibility(.hidden)

@@ -212,6 +212,37 @@ final class SetLog {
     var loadMode: LoadMode { LoadMode(rawValue: loadModeRaw) ?? .total }
     var metric: SetMetric { SetMetric(rawValue: metricRaw) ?? .reps }
 
+    var isDropContinuation: Bool { specialSet == .dropSet && !countsForProgression }
+
+    /// Only reduced drops have no prescribed count. Zero represents an empty input in storage.
+    var needsDropReps: Bool { isDropContinuation && actualReps <= 0 }
+
+    /// Clearing a completed drop while retyping must never publish a zero-rep result.
+    var enteredReps: Int? {
+        get { needsDropReps ? nil : actualReps }
+        set {
+            let reps = newValue ?? 0
+            if isDropContinuation && completed && reps <= 0 { return }
+            actualReps = reps
+        }
+    }
+
+    @discardableResult
+    func toggleCompletion() -> Bool {
+        guard completed || !needsDropReps else { return false }
+        completed.toggle()
+        if !completed {
+            isPR = false
+            isLoadMilestone = false
+        }
+        return true
+    }
+
+    func continuesDropCluster(after previous: SetLog) -> Bool {
+        isDropContinuation && !isWarmup && !previous.isWarmup && previous.specialSet == .dropSet
+            && previous.order == order && previous.exerciseID == exerciseID
+    }
+
     /// Snapshotted primary muscle, or nil when this row predates the snapshot (or carries an
     /// unrecognised value). Nil is meaningful — callers fall back to the catalog/prescription.
     var primaryMuscle: Muscle? { Muscle(rawValue: primaryMuscleRaw) }

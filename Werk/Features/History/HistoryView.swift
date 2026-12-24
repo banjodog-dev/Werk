@@ -36,24 +36,12 @@ struct HistoryView: View {
     }
 
     var body: some View {
-        WerkScreen(title: "Log", chromeProgramme: programme) {
+        WerkScreen(title: "Log", chromeProgramme: programme, coachID: "log.coach") {
             Picker("View", selection: $tab) {
                 ForEach(Tab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
             }
             .pickerStyle(.segmented).controlSize(.large)
             .werkReadableWidth().werkFullWidth()
-            // Keep this inside WerkScreen's navigation stack and outside the changing tab content.
-            .toolbar {
-                if #available(iOS 27.1, *) {
-                    ToolbarItem(placement: .topBarTrailing) { settingsButton }
-                        .sharedBackgroundVisibility(.hidden)
-                        .axisBehavior(.verticalPreferred)
-                        .visibilityPriority(.high)
-                } else {
-                    ToolbarItem(placement: .topBarTrailing) { settingsButton }
-                        .sharedBackgroundVisibility(.hidden)
-                }
-            }
 
             if sessions.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
@@ -68,6 +56,16 @@ struct HistoryView: View {
                 case .lifts:    liftsTab
                 case .workouts: workoutsTab
                 }
+            }
+        } trailing: {
+            if #available(iOS 27.1, *) {
+                ToolbarItem(id: "log.settings", placement: .topBarTrailing) { settingsButton }
+                    .sharedBackgroundVisibility(.hidden)
+                    .axisBehavior(.verticalPreferred)
+                    .visibilityPriority(.high)
+            } else {
+                ToolbarItem(id: "log.settings", placement: .topBarTrailing) { settingsButton }
+                    .sharedBackgroundVisibility(.hidden)
             }
         }
         .confirmationDialog("Delete this workout?",
@@ -369,6 +367,7 @@ struct HistoryView: View {
 
     private func setText(_ log: SetLog) -> String {
         let w = Format.load(log.actualLoad, units: programme.units, display: displayUnits, mode: log.loadMode)
+        if log.needsDropReps { return "·\(w) × —" }
         let mark = log.completed ? "" : "·"   // tiny marker for an unticked set
         // A timed hold logs seconds, not reps: show "30s" (with any added load prefixed).
         if log.metric == .duration {
@@ -522,6 +521,7 @@ private struct LiftTrendChart: View {
 private struct WeeklyMuscleHeat {
     /// True when at least one working set landed inside the window (drives the empty state).
     let hasData: Bool
+    let volume: WeeklyMuscleVolume
     private let fill: [Muscle: Color]
 
     /// Barely-there neutral for untrained muscles and structural pieces (head, hands, …).
@@ -539,7 +539,8 @@ private struct WeeklyMuscleHeat {
     }
 
     init(sessions: [WorkoutSession], programme: Programme, experience: Experience, now: Date = Date()) {
-        let sets = WeeklyMuscleVolume(sessions: sessions, programme: programme, now: now).credits
+        volume = WeeklyMuscleVolume(sessions: sessions, programme: programme, now: now)
+        let sets = volume.credits
         hasData = !sets.isEmpty
         var fills: [Muscle: Color] = [:]
         for m in Muscle.allCases {
@@ -814,9 +815,11 @@ private struct BodyMapLegend: View {
 /// hot right after training, cooling back toward neutral as the muscle recovers.
 private struct MuscleHeatCard: View {
     private let heat: WeeklyMuscleHeat
+    private let experience: Experience
 
     init(sessions: [WorkoutSession], programme: Programme, experience: Experience) {
         // Totals are computed once here (per data update), not per body evaluation.
+        self.experience = experience
         heat = WeeklyMuscleHeat(sessions: sessions, programme: programme, experience: experience)
     }
 
@@ -840,7 +843,54 @@ private struct MuscleHeatCard: View {
                 Text("No workouts in the last 7 days — complete a session to light this up.")
                     .font(.caption).foregroundStyle(Theme.secondaryText)
             }
+
+            if !heat.volume.direct.isEmpty {
+                DisclosureGroup("Weekly sets by muscle") {
+                    VStack(alignment: .leading, spacing: 12) {
+                        ForEach(muscles) { muscle in
+                            volumeRow(muscle)
+                        }
+                        Text("Sets count direct work. Fatigue includes supporting work too.")
+                            .font(.caption).foregroundStyle(Theme.secondaryText)
+                    }
+                    .padding(.top, 12)
+                }
+                .font(.subheadline.weight(.medium))
+            }
         }
+    }
+
+    private var muscles: [Muscle] {
+        let volume = heat.volume
+        return Muscle.allCases.filter { volume.direct[$0] != nil || volume.credits[$0] != nil }
+            .sorted { volume.direct[$0, default: 0] > volume.direct[$1, default: 0] }
+    }
+
+    private func volumeRow(_ muscle: Muscle) -> some View {
+        let count = heat.volume.direct[muscle, default: 0]
+        let credit = heat.volume.credits[muscle, default: 0]
+        let bands = MuscleFatigue.bands(for: muscle, experience: experience)
+        let status: LocalizedStringKey
+        if credit >= bands.mrv { status = "Fatigued" }
+        else if credit >= bands.mav { status = "High" }
+        else if credit > 0 && credit >= bands.mev { status = "On target" }
+        else { status = "Low" }
+        return VStack(spacing: 6) {
+            HStack {
+                Text(muscle.display)
+                Spacer()
+                Text(count == 1 ? "1 set" : "\(count) sets")
+                Text(status).foregroundStyle(credit >= bands.mrv ? Theme.vermilion : Theme.secondaryText)
+            }
+            GeometryReader { proxy in
+                Theme.hairline.overlay(alignment: .leading) {
+                    Theme.ink.frame(width: proxy.size.width * min(1, credit / bands.mrv))
+                }
+            }
+            .frame(height: 3).accessibilityHidden(true)
+        }
+        .font(.footnote).monospacedDigit()
+        .accessibilityElement(children: .combine)
     }
 }
 

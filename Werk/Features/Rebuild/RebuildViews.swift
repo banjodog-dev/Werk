@@ -7,15 +7,15 @@ private extension ReadinessLevel {
 }
 
 struct RebuildPlanView: View {
+    @Environment(\.dismiss) private var dismiss
     let programme: Programme
     @Environment(\.modelContext) private var context
     @Query(sort: \WorkoutSession.date, order: .reverse) private var allSessions: [WorkoutSession]
-    @State private var showActivity = false
     private var sessions: [WorkoutSession] { allSessions.filter { $0.programmeID == programme.uuid && $0.isComplete } }
     private var week: Int { min(8, WorkoutService.nextUp(for: programme, context: context).week) }
     private var phase: RebuildPhase { RebuildPhase.at(week: week) }
     var body: some View {
-        WerkScreen(title: "Rebuild", chromeProgramme: programme) {
+        WerkScreen(title: "Plan details", titleMode: .inline) {
             CardSection(title: "Week \(week) of 8 · \(phase.name)") {
                 Text(phase.intent).font(.headline)
                 Text("\(phase.setLabel) · RIR \(phase.rirLabel) · 45–55 minutes")
@@ -31,9 +31,7 @@ struct RebuildPlanView: View {
                 ForEach(RebuildService.schedule, id: \.self) { Text($0).font(.subheadline) }
                 Text("This is a suggested rhythm. Strength days advance in order when completed or explicitly skipped; cardio and rest never use a strength slot.")
                     .font(.caption).foregroundStyle(Theme.secondaryText)
-                Button("Log cardio or recovery") { showActivity = true }.buttonStyle(.bordered)
             }
-            RebuildRecoveryQueue(programme: programme)
             CardSection(title: "When to check in") {
                 Text("Before each strength workout, when you finish, and once the following day. No daily survey is needed on other rest or cardio days.")
                     .font(.subheadline)
@@ -54,20 +52,6 @@ struct RebuildPlanView: View {
                                 .font(.caption).foregroundStyle(Theme.secondaryText)
                         }
                         Spacer()
-                    }
-                }
-            }
-            ForEach(programme.sortedDays) { day in
-                CardSection(title: LocalizedStringKey(day.name)) {
-                    ForEach(day.sortedPrescriptions.filter { !$0.oneOff }) { p in
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(p.exerciseName).font(.subheadline.weight(.medium))
-                            let sets = RebuildService.workingSetCount(exerciseID: p.exerciseID, role: p.role,
-                                week: week, recoveryLimit: p.rebuildSetLimit)
-                            Text("\(sets) × \(p.repMin)–\(p.repMax) reps\(p.unilateral ? " per side" : "") · \(p.restSeconds)s rest")
-                                .font(.caption).foregroundStyle(Theme.secondaryText)
-                            if !p.setupNotes.isEmpty { Text(p.setupNotes).font(.caption).foregroundStyle(Theme.rir) }
-                        }.padding(.vertical, 3)
                     }
                 }
             }
@@ -94,8 +78,11 @@ struct RebuildPlanView: View {
                     }.padding(.vertical, 4)
                 }
             }
+        } trailing: {
+            ToolbarItem(id: "rebuild.done", placement: .confirmationAction) {
+                Button("Done") { dismiss() }
+            }
         }
-        .sheet(isPresented: $showActivity) { RebuildActivityView(programme: programme) }
     }
 }
 
@@ -374,7 +361,7 @@ struct RebuildSetFeedback: View {
     }
 }
 
-private struct RebuildActivityView: View {
+struct RebuildActivityView: View {
     let programme: Programme
     @Environment(\.modelContext) private var context
     @Environment(\.dismiss) private var dismiss
