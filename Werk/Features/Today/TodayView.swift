@@ -2231,7 +2231,7 @@ private struct SetRow: View {
     /// The editable weight, shown in the display unit (plate-rounded) but stored in the programme's
     /// own unit — so logging in lb while travelling never rewrites the underlying kg data.
     private var loadField: Binding<Double> {
-        Binding(get: { conv.displayLoad(log.actualLoad, increment: loadIncrement) },
+        Binding(get: { conv.displayEditableLoad(log.actualLoad, prescribed: log.prescribedLoad, increment: loadIncrement) },
                 set: { log.actualLoad = conv.storeLoad($0, increment: loadIncrement) })
     }
 

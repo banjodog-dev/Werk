@@ -120,7 +120,7 @@ private struct EditSetRow: View {
     /// Weight shown in the display unit (plate-rounded) but stored in the programme's own unit —
     /// mirrors the live `SetRow` so editing history in lb never rewrites the underlying kg data.
     private var loadField: Binding<Double> {
-        Binding(get: { conv.displayLoad(log.actualLoad, increment: loadIncrement) },
+        Binding(get: { conv.displayEditableLoad(log.actualLoad, prescribed: log.prescribedLoad, increment: loadIncrement) },
                 set: { log.actualLoad = conv.storeLoad($0, increment: loadIncrement) })
     }
 

@@ -64,11 +64,18 @@ struct UnitConvert {
         return Estimators.round(toDisplay(value), to: displayStep(increment))
     }
 
-    /// Convert an edited display load back to the stored unit. Snaps the entry to a loadable plate
-    /// first, so logging "187" lb records the nearest real plate weight rather than a raw conversion.
-    func storeLoad(_ displayValue: Double, increment: Double) -> Double {
+    /// Match the target until the load changes, then preserve the athlete's plate choice.
+    func displayEditableLoad(_ value: Double, prescribed: Double, increment: Double) -> Double {
+        guard isConverting, value > 0, value != prescribed else {
+            return displayLoad(value, increment: increment)
+        }
+        return Estimators.round(toDisplay(value), to: display.smallIncrement)
+    }
+
+    /// Snap entries to the smallest display plate before storing them in the programme's unit.
+    func storeLoad(_ displayValue: Double, increment _: Double) -> Double {
         guard isConverting, displayValue > 0 else { return displayValue }
-        return toStored(Estimators.round(displayValue, to: displayStep(increment)))
+        return toStored(Estimators.round(displayValue, to: display.smallIncrement))
     }
 }
 

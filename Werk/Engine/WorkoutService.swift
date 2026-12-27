@@ -771,7 +771,7 @@ enum WorkoutService {
     /// Snap every prescription to its hardware's real weight step — cable stacks move in 2.5 kg
     /// pins and dumbbell racks in 2 kg pairs, but catalog data predating that rule left several
     /// cable/dumbbell movements on 1.25 kg micro-steps, and programmes copied those in at creation.
-    /// Re-rounds working loads (and any in-flight session's set loads) to the corrected step.
+    /// Re-rounds working loads and untouched in-flight sets to the corrected step.
     /// Cheap and idempotent, so it runs on every launch and also repairs future data drift.
     static func normalizeIncrements(_ programme: Programme, context: ModelContext,
                                     catalog: ExerciseCatalog = .shared) {
@@ -789,8 +789,7 @@ enum WorkoutService {
         }
         guard changed else { return }
 
-        // A pending session's set loads were seeded from the old increments — re-snap them too so
-        // today's sheet shows weights the machines can actually load. History stays untouched.
+        // Update pending targets and untouched sets, preserving any loads the athlete entered.
         let id = programme.uuid
         let pending = (try? context.fetch(FetchDescriptor<WorkoutSession>(
             predicate: #Predicate { $0.programmeID == id && !$0.isComplete }))) ?? []
@@ -798,8 +797,9 @@ enum WorkoutService {
             for log in (s.setLogs ?? []) {
                 guard let def = catalog.exercise(id: log.exerciseID), def.loadIncrementKg > 0 else { continue }
                 let inc = ProgrammeFactory.loadIncrement(def: def, units: programme.units)
-                log.prescribedLoad = Estimators.round(log.prescribedLoad, to: inc)
-                log.actualLoad = Estimators.round(log.actualLoad, to: inc)
+                let target = Estimators.round(log.prescribedLoad, to: inc)
+                if log.actualLoad == log.prescribedLoad { log.actualLoad = target }
+                log.prescribedLoad = target
             }
         }
         try? context.save()
