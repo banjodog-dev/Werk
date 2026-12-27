@@ -145,14 +145,7 @@ struct TodayView: View {
                             selectedDayIndex = idx
                             resolveSession()
                         }, onBonus: { requestBonus() }, onComplete: {
-                            if session.isTravel {
-                                showTravelCompletionChoice = true
-                            } else if programme.isRebuild {
-                                finishAfterRecovery = false
-                                showRecoveryWrap = true
-                            } else {
-                                finish(session)
-                            }
+                            requestCompletion(session)
                         }, onTravel: { focus, equipment, minutes in
                             let idx = selectedDayIndex ?? plan.recommendedDayIndex
                             let slots = WorkoutService.travelSlots(for: programme, dayIndex: idx, focus: focus)
@@ -327,6 +320,21 @@ struct TodayView: View {
                 profile: profiles.first, finished: programme))
         }
         .task(id: reloadToken) { resolveSession() }
+        .onAppear {
+            // A queued Watch finish may have arrived while another tab was visible.
+            if let current = session, current.modelContext == nil || current.isComplete || current.isSkipped {
+                session = nil
+                selectedDayIndex = nil
+                reloadToken += 1
+            }
+            PhoneWorkoutSync.shared.onEnd = { active, save in
+                guard active === session else { return false }
+                if save { requestCompletion(active) }
+                else { resolve { WorkoutService.cancel($0, context: context) } }
+                return true
+            }
+        }
+        .onDisappear { PhoneWorkoutSync.shared.onEnd = nil }
         .onChange(of: programme.baselineResetAt) { _, _ in reloadToken += 1 }
     }
 
@@ -336,6 +344,14 @@ struct TodayView: View {
             RestActivityController.end()   // skip/cancel ends the workout — clear its Live Activity (no-op if none)
             session = nil; selectedDayIndex = nil; reloadToken += 1
         }
+    }
+
+    private func requestCompletion(_ session: WorkoutSession) {
+        if session.isTravel { showTravelCompletionChoice = true }
+        else if programme.isRebuild {
+            finishAfterRecovery = false
+            showRecoveryWrap = true
+        } else { finish(session) }
     }
 
     private func finish(_ finished: WorkoutSession,
@@ -636,23 +652,10 @@ private struct SessionScroll: View {
         if session.isRebuild && session.recovery.stoppedOrders.contains(log.order) {
             timer.skip(); continuationCue = nil; updateWorkoutActivity(); return
         }
-        let card = workoutCard
-        let next = WorkoutFlow.nextSet(in: session)
-        let cue = WorkoutFlow.restCue(after: log, next: next)
         continuationCue = nil
-        switch cue {
-        case .finished:
-            timer.skip()
-            continuationCue = nil
-        case .full, .fixed:
-            NotificationManager.requestAuthorization()
-            let seconds: Int
-            if case .fixed(let fixed) = cue { seconds = fixed } else { seconds = restSeconds }
-            timer.start(seconds: seconds, exerciseName: log.exerciseName, order: log.order,
-                        sourceSetIndex: log.setIndex, nextSet: card.preview,
-                        nextExercise: card.exercise, nextSetLabel: card.setLabel)
-        case .none:
-            showContinuationCue(WorkoutFlow.continuationLabel(for: next) ?? "next set")
+        if let cue = WorkoutFlow.startRest(after: log, in: session, card: workoutCard,
+                                           seconds: restSeconds, timer: timer) {
+            showContinuationCue(cue)
         }
         updateWorkoutActivity()
     }
@@ -667,9 +670,10 @@ private struct SessionScroll: View {
     /// Ensure the workout Live Activity exists — idempotent, so it doubles as the reconcile that
     /// re-adopts the card after a relaunch/foreground (or recreates one a force-quit orphan sweep
     /// removed). No-op until the workout is actually started.
-    private func syncWorkoutActivity() {
+    private func syncWorkoutActivity(launchWatch: Bool = false) {
         timer.bind(to: workoutID)
         guard let started = session.startedAt, let workoutID else { return }
+        PhoneWorkoutSync.shared.bind(session, programme: programme, context: context, launch: launchWatch)
         let card = workoutCard
         RestActivityController.startIfNeeded(exercise: card.exercise, setLabel: card.setLabel,
                                              startedAt: started, dayName: session.dayName, workoutID: workoutID,
@@ -690,6 +694,7 @@ private struct SessionScroll: View {
 
     private func updateWorkoutActivity() {
         guard let workoutID else { return }
+        PhoneWorkoutSync.shared.refresh()
         if let start = session.elapsedTimerStart {
             RestActivityController.updateClock(workoutID: workoutID, elapsedStart: start, pausedAt: session.pausedAt)
         }
@@ -928,7 +933,7 @@ private struct SessionScroll: View {
         // Start the workout-scoped Live Activity the moment the workout begins…
         .onChange(of: session.startedAt) { _, started in
             if started != nil {
-                syncWorkoutActivity()
+                syncWorkoutActivity(launchWatch: true)
                 proxy.scrollTo("workout-header", anchor: .top)
             }
         }
@@ -946,6 +951,7 @@ private struct SessionScroll: View {
         .onChange(of: workoutCard) { _, _ in
             if session.startedAt != nil { updateWorkoutActivity() }
         }
+        .onChange(of: session.exerciseOrderJSON) { _, _ in PhoneWorkoutSync.shared.refresh() }
         .onChange(of: session.recovery.stoppedOrders) { _, _ in updateWorkoutActivity() }
         .onChange(of: restSourceIsValid) { _, valid in if !valid { timer.skip() } }
         // One history fetch per session. Keyed to the session's identity so switching day, spinning

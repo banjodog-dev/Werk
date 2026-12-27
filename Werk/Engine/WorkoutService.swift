@@ -554,6 +554,7 @@ enum WorkoutService {
             if row.actualReps == row.prescribedReps { row.actualReps = 0 }
             row.prescribedReps = 0
         }
+        session.watchSessionID = UUID()
         session.startedAt = now
         // Stamp the actual training day. `date` defaults to when the session row was first built
         // (which can be days earlier, when you first opened Today), so History/"last done" would
@@ -581,10 +582,12 @@ enum WorkoutService {
         guard let workoutID = WorkoutFlow.workoutID(for: session), let start = session.elapsedTimerStart else { return }
         RestActivityController.updateClock(workoutID: workoutID, elapsedStart: start,
                                            pausedAt: session.pausedAt, now: now)
+        PhoneWorkoutSync.shared.refresh()
     }
 
     /// Skip the current session: advance the sequence without logging or progressing any lifts.
     static func skip(_ session: WorkoutSession, programme: Programme, context: ModelContext) {
+        PhoneWorkoutSync.shared.finish(session, save: false)
         advanceWithoutPerformanceIfCurrent(session, programme: programme, context: context)
         clearOneOffs(programmeID: session.programmeID, dayIndex: session.dayIndex, context: context)
         session.countsTowardProgrammeWeek = !session.isBonus
@@ -624,6 +627,7 @@ enum WorkoutService {
                 context.insert(marker)
                 session = marker
             }
+            PhoneWorkoutSync.shared.finish(session, save: false)
             advanceWithoutPerformanceIfCurrent(session, programme: programme, context: context)
             clearOneOffs(programmeID: programme.uuid, dayIndex: day.dayIndex, context: context)
             session.isSkipped = true
@@ -637,6 +641,7 @@ enum WorkoutService {
     /// Cancel an in-progress session: discard it (and its set logs) entirely without advancing
     /// the sequence. The same workout comes back fresh next time — nothing logged or progressed.
     static func cancel(_ session: WorkoutSession, context: ModelContext) {
+        PhoneWorkoutSync.shared.finish(session, save: false)
         clearOneOffs(programmeID: session.programmeID, dayIndex: session.dayIndex, context: context)
         context.delete(session)
         try? context.save()
@@ -3222,6 +3227,7 @@ enum WorkoutService {
     static func complete(_ session: WorkoutSession, programme: Programme, context: ModelContext,
                          travelDisposition: TravelCompletionDisposition = .programmeSlot) -> SessionSummary? {
         guard canComplete(session) else { return nil }
+        PhoneWorkoutSync.shared.finish(session, save: true)
         // An older client can have ticked a cleared field. Exclude it before tallying work.
         for row in session.sortedLogs where row.completed && row.needsDropReps {
             row.toggleCompletion()

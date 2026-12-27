@@ -89,6 +89,7 @@ struct WerkApp: App {
             WorkoutService.deduplicateTrainingProfiles(context: container.mainContext)
             WorkoutService.repairStoredPersonalRecordsIfNeeded(context: container.mainContext)
             RebuildService.refreshLegacyGuidance(context: container.mainContext)
+            PhoneWorkoutSync.shared.connect(context: container.mainContext)
         }
     }
 

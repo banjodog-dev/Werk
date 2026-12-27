@@ -26,7 +26,8 @@ final class RestTimer {
     private(set) var nextPreview: String?
     @ObservationIgnored private var workoutID: String?
     private(set) var restID: String?
-    @ObservationIgnored private var endDate: Date?
+    @ObservationIgnored private(set) var endDate: Date?
+    @ObservationIgnored var onCountdownChange: (() -> Void)?
     @ObservationIgnored private var ticker: Timer?
     @ObservationIgnored private let audio: Audio
     @ObservationIgnored nonisolated(unsafe) private var observer: NSObjectProtocol?
@@ -79,6 +80,7 @@ final class RestTimer {
     /// Reconcile from the durable snapshot after an intent, a tab return or an app relaunch.
     /// Absence of a Live Activity is never interpreted as an instruction to stop the timer.
     func resync(reviveAudio: Bool = true) {
+        defer { onCountdownChange?() }
         guard let saved = RestCountdownStore.current, saved.workoutID == workoutID,
               let end = saved.state.restEnd else {
             if isActive { clearLocal(); audio.cancel() }
@@ -134,6 +136,7 @@ final class RestTimer {
     }
 
     private func finish(playAlert: Bool) {
+        defer { onCountdownChange?() }
         let id = restID
         clearLocal()   // the store-change callback must not treat our own finish as a second skip
         #if canImport(UIKit)

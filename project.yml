@@ -3,6 +3,7 @@ options:
   bundleIdPrefix: com.banjodog
   deploymentTarget:
     iOS: "26.0"
+    watchOS: "26.0"
   createIntermediateGroups: true
   developmentLanguage: en   # base copy is UK English; en-US overrides live in Localizable.xcstrings
   # en + en-GB must be EXPLICIT localizations: the catalog compiler emits no en.lproj for
@@ -52,6 +53,8 @@ targets:
           - CFBundleURLName: com.banjodog.werk.workout
             CFBundleURLSchemes: [werk]
     dependencies:
+      - target: WerkWatch
+        embed: true
       - target: WerkWidgets   # embeds the widget extension (rest-timer Live Activity)
     settings:
       base:
@@ -70,6 +73,37 @@ targets:
         TARGETED_DEVICE_FAMILY: "1"
         SWIFT_EMIT_LOC_STRINGS: YES
         ENABLE_PREVIEWS: YES
+  WerkWatch:
+    type: application
+    platform: watchOS
+    sources:
+      - path: WerkWatch
+      - path: Werk/Watch/WatchWorkoutModels.swift
+    entitlements:
+      path: WerkWatch/WerkWatch.entitlements
+      properties:
+        com.apple.developer.healthkit: true
+    info:
+      path: WerkWatch/Info.plist
+      properties:
+        CFBundleDisplayName: Werk
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        WKApplication: true
+        WKCompanionAppBundleIdentifier: com.banjodog.werk
+        WKBackgroundModes: [workout-processing]
+        NSHealthShareUsageDescription: "Werk reads your live heart rate and active energy during strength workouts."
+        NSHealthUpdateUsageDescription: "Werk saves your completed strength workouts, heart rate, and active calories to Apple Health."
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.banjodog.werk.watchkitapp
+        GENERATE_INFOPLIST_FILE: NO
+        SWIFT_VERSION: "6.0"
+        TARGETED_DEVICE_FAMILY: "4"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: NO
+        DEVELOPMENT_TEAM: BFVFN4P4M2
+        CODE_SIGN_STYLE: Automatic
   WerkWidgets:
     type: app-extension
     platform: iOS
@@ -117,3 +151,10 @@ schemes:
       targets:
         - WerkTests
       gatherCoverageData: true
+  WerkWatch:
+    build:
+      targets:
+        WerkWatch: all
+    run:
+      config: Debug
+      executable: WerkWatch

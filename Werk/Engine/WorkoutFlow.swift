@@ -94,6 +94,28 @@ enum WorkoutFlow {
                    preview: "\(next.exerciseName) · \(amount)\(convention)")
     }
 
+    /// Both phone and Watch completions honour the same cluster and final-set rules.
+    static func startRest(after log: SetLog, in session: WorkoutSession, card: Cue,
+                          seconds: Int, timer: RestTimer) -> String? {
+        let next = nextSet(in: session)
+        let cue = restCue(after: log, next: next)
+        switch cue {
+        case .finished:
+            timer.skip()
+        case .full, .fixed:
+            NotificationManager.requestAuthorization()
+            let duration: Int
+            if case .fixed(let fixed) = cue { duration = fixed } else { duration = seconds }
+            timer.start(seconds: duration, exerciseName: log.exerciseName, order: log.order,
+                        sourceSetIndex: log.setIndex, nextSet: card.preview,
+                        nextExercise: card.exercise, nextSetLabel: card.setLabel)
+        case .none:
+            timer.skip()
+            return continuationLabel(for: next) ?? "next set"
+        }
+        return nil
+    }
+
     static func restCue(after completed: SetLog, next: SetLog?) -> RestCue {
         // No remaining working sets means the workout needs no rest.
         guard let next else { return .finished }
