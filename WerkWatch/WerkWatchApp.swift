@@ -35,6 +35,8 @@ struct WerkWatchApp: App {
                     WatchIdleView(bridge: bridge, manager: bridge.manager)
                 }
             }
+            // WatchPage reserves space for the clock and bottom curve on each screen.
+            .ignoresSafeArea(.container, edges: .vertical)
             .foregroundStyle(Bento.ink)
             .tint(Bento.accent)
         }
@@ -90,13 +92,13 @@ struct ConnectionPill: View {
 struct WatchPageSize {
     let height: CGFloat
 
-    // Interpolate using the usable height after system insets, in points.
+    // Interpolate using the usable height below the clock, in points.
     func scaled(_ compact: CGFloat, _ large: CGFloat) -> CGFloat {
         let fraction = min(1, max(0, (height - 155) / 55))
         return compact + (large - compact) * fraction
     }
 
-    var spacing: CGFloat { scaled(3, 7) }
+    var spacing: CGFloat { scaled(3, 5) }
     var actionHeight: CGFloat { scaled(46, 54) }
 }
 
@@ -105,18 +107,39 @@ struct WatchPage<Content: View>: View {
 
     var body: some View {
         GeometryReader { geometry in
-            let size = WatchPageSize(height: geometry.size.height)
-            // Keep the exact height outside the fit test so overflow is still measurable.
+            // Reserve 44pt on a 257pt Ultra display, scaling down on smaller watches.
+            let clockInset = max(36, (geometry.size.height * 0.17).rounded())
+            let height = max(0, geometry.size.height - clockInset - 10)
+            let width = geometry.size.width
+            let size = WatchPageSize(height: height)
+            let page = content(size)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+
             ViewThatFits(in: .vertical) {
-                content(size)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                WatchPageLayout(viewport: CGSize(width: width, height: height)) {
+                    page
+                }
                 ScrollView {
-                    content(size).frame(maxWidth: .infinity)
+                    page.frame(width: width)
                 }
             }
-            .frame(width: geometry.size.width, height: geometry.size.height, alignment: .top)
+            .frame(width: width, height: height, alignment: .top)
+            .padding(.top, clockInset)
         }
         .padding(.horizontal, 5)
-        .padding(.bottom, 3)
+    }
+}
+
+/// Report overflow to ViewThatFits, but always lay out the stack at the full viewport size.
+private struct WatchPageLayout: Layout {
+    let viewport: CGSize
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let ideal = subviews[0].sizeThatFits(ProposedViewSize(width: viewport.width, height: nil))
+        return CGSize(width: viewport.width, height: max(viewport.height, ideal.height))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews[0].place(at: bounds.origin, anchor: .topLeading, proposal: ProposedViewSize(viewport))
     }
 }

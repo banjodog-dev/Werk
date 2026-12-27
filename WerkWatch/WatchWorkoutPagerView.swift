@@ -14,6 +14,14 @@ struct WatchWorkoutPagerView: View {
     }
 
     var body: some View {
+        // Give both tabs the same finite proposal, even when the pager asks for an ideal size.
+        GeometryReader { screen in
+            pages(height: screen.size.height)
+                .frame(width: screen.size.width, height: screen.size.height)
+        }
+    }
+
+    private func pages(height: CGFloat) -> some View {
         TabView(selection: $page) {
             TimelineView(.periodic(from: .now, by: dimmed ? 60 : 1)) { tick in
                 WatchPage { size in
@@ -37,8 +45,10 @@ struct WatchWorkoutPagerView: View {
                     }
                 }
             }
+            .frame(height: height, alignment: .top)
             .tag(0)
             WorkoutControls(bridge: bridge, manager: bridge.manager, snapshot: snapshot, page: $page)
+                .frame(height: height, alignment: .top)
                 .tag(1)
         }
         .tabViewStyle(.verticalPage)
@@ -47,7 +57,7 @@ struct WatchWorkoutPagerView: View {
 
     private func exerciseHeader(size: WatchPageSize) -> some View {
         let titleSize = snapshot.exerciseName.count > 28 ? 13 : size.scaled(14, 16)
-        return HStack(spacing: 4) {
+        return HStack(alignment: .top, spacing: 4) {
             Text(snapshot.exerciseName)
                 .font(.system(size: titleSize * titleScale, weight: .bold, design: .rounded))
                 .lineLimit(2).minimumScaleFactor(0.6)
@@ -87,8 +97,8 @@ struct WatchWorkoutPagerView: View {
     private func rest(at now: Date, size: WatchPageSize) -> some View {
         let seconds = snapshot.remainingRestSeconds(at: now)
         let fraction = min(1, Double(seconds) / Double(max(1, snapshot.restTotalSeconds ?? seconds)))
-        let buttonHeight = size.scaled(42, 48)
-        let minimumTimerHeight = size.scaled(30, 48)
+        let buttonHeight = size.scaled(42, 44)
+        let minimumTimerHeight = size.scaled(32, 48)
         return VStack(spacing: size.spacing) {
             VStack(spacing: 0) {
                 Text("Rest Timer")
@@ -96,9 +106,10 @@ struct WatchWorkoutPagerView: View {
                     .foregroundStyle(Bento.sage)
                 GeometryReader { space in
                     Text(clockLabel(seconds))
-                        .font(.system(size: min(56, space.size.height * 0.8), weight: .bold, design: .rounded))
+                        .font(.system(size: min(66, space.size.height * 0.94), weight: .bold, design: .rounded))
                         .monospacedDigit()
                         .lineLimit(1).minimumScaleFactor(0.6)
+                        .fixedSize(horizontal: false, vertical: true)
                         .frame(width: space.size.width, height: space.size.height)
                 }
                 .frame(minHeight: minimumTimerHeight, idealHeight: minimumTimerHeight, maxHeight: .infinity)
@@ -106,6 +117,7 @@ struct WatchWorkoutPagerView: View {
                     .progressViewStyle(.linear)
                     .tint(Bento.sage)
                     .frame(maxWidth: .infinity, minHeight: 4, maxHeight: 4)
+                    .clipShape(Capsule())
             }
             HStack(spacing: 5) {
                 Button("+15s") { bridge.changeRest(skip: false) }
@@ -231,7 +243,7 @@ private struct WatchMetrics: View {
         }
         .font(.system(size: size.scaled(13, 14), weight: .semibold, design: .rounded))
         .monospacedDigit().lineLimit(1).minimumScaleFactor(0.75)
-        .padding(.horizontal, size.scaled(7, 12))
+        .padding(.horizontal, size.scaled(17, 21))
     }
 }
 
@@ -274,6 +286,7 @@ private struct WorkoutControls: View {
                 if let error = manager.errorMessage {
                     Text(error).font(.caption2).foregroundStyle(Bento.amber)
                         .multilineTextAlignment(.center)
+                        .padding(.horizontal, 20)
                 }
             }
         }
