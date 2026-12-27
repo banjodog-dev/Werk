@@ -66,6 +66,7 @@ struct WatchWorkoutPagerView: View {
                 .fixedSize()
             }
         }
+        .padding(.trailing, 10)
     }
 
     private func rest(at now: Date) -> some View {
