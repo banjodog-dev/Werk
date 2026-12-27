@@ -5,6 +5,7 @@ struct WatchWorkoutPagerView: View {
     let snapshot: WatchWorkoutSnapshot
     @State private var page: Int
     @Environment(\.isLuminanceReduced) private var dimmed
+    @ScaledMetric(relativeTo: .headline) private var titleScale: CGFloat = 1
 
     init(bridge: WatchSessionBridge, snapshot: WatchWorkoutSnapshot) {
         self.bridge = bridge
@@ -15,24 +16,24 @@ struct WatchWorkoutPagerView: View {
     var body: some View {
         TabView(selection: $page) {
             TimelineView(.periodic(from: .now, by: dimmed ? 60 : 1)) { tick in
-                WatchPage {
-                    VStack(spacing: 6) {
-                        exerciseHeader
+                WatchPage { size in
+                    VStack(spacing: size.spacing) {
+                        exerciseHeader(size: size)
                         if snapshot.isPaused {
-                            Button("Resume", action: bridge.togglePause)
-                                .buttonStyle(WatchButtonStyle(colour: Bento.sage))
+                            status(symbol: "pause.fill", actionTitle: "Resume", colour: Bento.sage,
+                                   size: size, action: bridge.togglePause)
                         } else if snapshot.isResting(at: tick.date) {
-                            rest(at: tick.date)
+                            rest(at: tick.date, size: size)
                         } else if snapshot.totalSets == 0 {
-                            Button("View controls") { page = 1 }
-                                .buttonStyle(WatchButtonStyle(colour: Bento.accent))
+                            status(symbol: "checkmark.circle", actionTitle: "View controls", colour: Bento.accent,
+                                   size: size) { page = 1 }
                         } else {
-                            SetControls(bridge: bridge, snapshot: snapshot)
+                            SetControls(bridge: bridge, snapshot: snapshot, size: size)
                                 .id(snapshot.setKey ?? String(snapshot.currentSetIndex))
                         }
                         WatchMetrics(manager: bridge.manager,
                             elapsed: bridge.demo ? bridge.manager.elapsedSeconds : snapshot.elapsedSeconds(at: tick.date),
-                            dimmed: dimmed)
+                            dimmed: dimmed, size: size)
                     }
                 }
             }
@@ -44,10 +45,11 @@ struct WatchWorkoutPagerView: View {
         .opacity(dimmed ? 0.72 : 1)
     }
 
-    private var exerciseHeader: some View {
-        HStack(spacing: 4) {
+    private func exerciseHeader(size: WatchPageSize) -> some View {
+        let titleSize = snapshot.exerciseName.count > 28 ? 13 : size.scaled(14, 16)
+        return HStack(spacing: 4) {
             Text(snapshot.exerciseName)
-                .font(.system(size: snapshot.exerciseName.count > 28 ? 13 : 16, weight: .bold, design: .rounded))
+                .font(.system(size: titleSize * titleScale, weight: .bold, design: .rounded))
                 .lineLimit(2).minimumScaleFactor(0.6)
                 .allowsTightening(true)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -56,7 +58,7 @@ struct WatchWorkoutPagerView: View {
                     Text(bridge.pairedWorkout ? "Set \(snapshot.currentSetIndex) of \(snapshot.totalSets)"
                                               : "Set \(snapshot.currentSetIndex)")
                         .font(.system(size: 10, weight: .bold))
-                        .padding(.horizontal, 6).padding(.vertical, 4)
+                        .padding(.horizontal, 6).padding(.vertical, 3)
                         .background(Bento.accent.opacity(0.23), in: Capsule())
                     if let rir = snapshot.targetRIR {
                         Text("RIR \(rir)").font(.system(size: 10, weight: .semibold))
@@ -69,28 +71,47 @@ struct WatchWorkoutPagerView: View {
         .padding(.trailing, 10)
     }
 
-    private func rest(at now: Date) -> some View {
+    private func status(symbol: String, actionTitle: String, colour: Color,
+                        size: WatchPageSize, action: @escaping () -> Void) -> some View {
+        VStack(spacing: size.spacing) {
+            Image(systemName: symbol)
+                .font(.system(size: size.scaled(28, 42), weight: .semibold))
+                .foregroundStyle(colour)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .accessibilityHidden(true)
+            Button(actionTitle, action: action)
+                .buttonStyle(WatchButtonStyle(colour: colour, height: size.actionHeight))
+        }
+    }
+
+    private func rest(at now: Date, size: WatchPageSize) -> some View {
         let seconds = snapshot.remainingRestSeconds(at: now)
         let fraction = min(1, Double(seconds) / Double(max(1, snapshot.restTotalSeconds ?? seconds)))
-        return VStack(spacing: 4) {
-            VStack(spacing: 1) {
-                HStack {
-                    Text("Rest Timer").font(.system(size: 12, weight: .semibold)).foregroundStyle(Bento.sage)
-                    Spacer(minLength: 3)
+        let buttonHeight = size.scaled(42, 48)
+        let minimumTimerHeight = size.scaled(30, 48)
+        return VStack(spacing: size.spacing) {
+            VStack(spacing: 0) {
+                Text("Rest Timer")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(Bento.sage)
+                GeometryReader { space in
                     Text(clockLabel(seconds))
-                        .font(.system(size: 24, weight: .bold, design: .rounded))
+                        .font(.system(size: min(56, space.size.height * 0.8), weight: .bold, design: .rounded))
                         .monospacedDigit()
+                        .lineLimit(1).minimumScaleFactor(0.6)
+                        .frame(width: space.size.width, height: space.size.height)
                 }
-                .lineLimit(1).minimumScaleFactor(0.75)
-                ProgressView(value: fraction).progressViewStyle(.linear).tint(Bento.sage)
+                .frame(minHeight: minimumTimerHeight, idealHeight: minimumTimerHeight, maxHeight: .infinity)
+                ProgressView(value: fraction)
+                    .progressViewStyle(.linear)
+                    .tint(Bento.sage)
+                    .frame(maxWidth: .infinity, minHeight: 4, maxHeight: 4)
             }
-            .padding(.horizontal, 9).padding(.vertical, 4)
-            .background(Bento.card, in: RoundedRectangle(cornerRadius: 13))
             HStack(spacing: 5) {
                 Button("+15s") { bridge.changeRest(skip: false) }
-                    .buttonStyle(WatchButtonStyle(height: 36))
+                    .buttonStyle(WatchButtonStyle(height: buttonHeight))
                 Button("Skip") { bridge.changeRest(skip: true) }
-                    .buttonStyle(WatchButtonStyle(colour: Bento.accent, height: 36))
+                    .buttonStyle(WatchButtonStyle(colour: Bento.accent, height: buttonHeight))
             }
         }
     }
@@ -99,6 +120,7 @@ struct WatchWorkoutPagerView: View {
 private struct SetControls: View {
     @ObservedObject var bridge: WatchSessionBridge
     let snapshot: WatchWorkoutSnapshot
+    let size: WatchPageSize
     @State private var weight: Double?
     @State private var reps: Int?
     @State private var edit: Field?
@@ -110,17 +132,31 @@ private struct SetControls: View {
 
     private var kg: Double { weight ?? snapshot.targetWeightKg ?? 0 }
     private var count: Int { reps ?? snapshot.targetReps ?? 0 }
-    private var weightText: String {
-        kg == 0 ? "BW" : kg.formatted(.number.precision(.fractionLength(0...2))) + " kg"
+    private var weightValue: String {
+        kg == 0 ? "BW" : kg.formatted(.number.precision(.fractionLength(0...2)))
     }
-    private var repsText: String {
-        (count == 0 ? "–" : String(count)) + (snapshot.isTimedExercise ? " sec" : " reps")
-    }
+    private var repsValue: String { count == 0 ? "–" : String(count) }
+    private var repsUnit: String { snapshot.isTimedExercise ? "sec" : "reps" }
+    private var weightText: String { kg == 0 ? weightValue : "\(weightValue) kg" }
+    private var repsText: String { "\(repsValue) \(repsUnit)" }
 
     var body: some View {
-        HStack(spacing: 5) {
-            fieldButton(weightText, field: .weight)
-            fieldButton(repsText, field: .reps)
+        VStack(spacing: size.spacing) {
+            HStack(spacing: 5) {
+                fieldButton(weightValue, unit: kg == 0 ? nil : "kg", field: .weight)
+                fieldButton(repsValue, unit: repsUnit, field: .reps)
+            }
+            Button {
+                if count == 0 { edit = .reps }
+                else { bridge.logSet(weight: kg, reps: count) }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: bridge.waitingForSet ? "clock" : "checkmark")
+                    Text(bridge.waitingForSet ? "Awaiting iPhone" : count == 0 ? "Enter reps" : "Log Set")
+                }
+            }
+            .buttonStyle(WatchButtonStyle(colour: Bento.accent, height: size.actionHeight))
+            .disabled(bridge.waitingForSet)
         }
         .sheet(item: $edit) { field in
             VStack(spacing: 10) {
@@ -137,28 +173,28 @@ private struct SetControls: View {
                     .buttonStyle(WatchButtonStyle(colour: Bento.accent))
             }
         }
-        Button {
-            if count == 0 { edit = .reps }
-            else { bridge.logSet(weight: kg, reps: count) }
-        } label: {
-            HStack(spacing: 6) {
-                Image(systemName: bridge.waitingForSet ? "clock" : "checkmark")
-                Text(bridge.waitingForSet ? "Awaiting iPhone" : count == 0 ? "Enter reps" : "Log Set")
-            }
-        }
-        .buttonStyle(WatchButtonStyle(colour: Bento.accent, height: 41))
-        .disabled(bridge.waitingForSet)
     }
 
-    private func fieldButton(_ value: String, field: Field) -> some View {
+    private func fieldButton(_ value: String, unit: String?, field: Field) -> some View {
         Button { edit = field } label: {
-            Text(value)
-                .font(.system(size: 18, weight: .bold, design: .rounded))
-                .monospacedDigit().minimumScaleFactor(0.6).lineLimit(1)
-                .frame(maxWidth: .infinity, minHeight: 40)
-                .background(Bento.card, in: RoundedRectangle(cornerRadius: 13))
+            VStack(spacing: 1) {
+                Text(value)
+                    .font(.system(size: size.scaled(26, 32), weight: .bold, design: .rounded))
+                    .foregroundStyle(Bento.ink)
+                    .monospacedDigit().minimumScaleFactor(0.5).lineLimit(1)
+                if let unit {
+                    Text(unit)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Bento.secondary)
+                }
+            }
+            .padding(.horizontal, 3)
+            .frame(maxWidth: .infinity, minHeight: 46, maxHeight: .infinity)
+            .background(Bento.card, in: RoundedRectangle(cornerRadius: 13))
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(Text(field == .weight ? weightText : repsText))
         .accessibilityHint(field == .weight ? "Adjust weight" : "Adjust repetitions or seconds")
     }
 
@@ -174,6 +210,7 @@ private struct WatchMetrics: View {
     @ObservedObject var manager: WatchWorkoutManager
     let elapsed: TimeInterval
     let dimmed: Bool
+    let size: WatchPageSize
 
     var body: some View {
         HStack(spacing: 3) {
@@ -192,9 +229,9 @@ private struct WatchMetrics: View {
                     .foregroundStyle(dimmed ? Bento.ink : Bento.secondary)
             }
         }
-        .font(.system(size: 12, weight: .semibold, design: .rounded))
+        .font(.system(size: size.scaled(13, 14), weight: .semibold, design: .rounded))
         .monospacedDigit().lineLimit(1).minimumScaleFactor(0.75)
-        .padding(.horizontal, 3)
+        .padding(.horizontal, size.scaled(7, 12))
     }
 }
 
@@ -210,17 +247,19 @@ private struct WorkoutControls: View {
     @State private var confirming = false
 
     var body: some View {
-        WatchPage {
-            VStack(spacing: 6) {
+        WatchPage { size in
+            let minimumHeight = size.scaled(40, 46)
+            VStack(spacing: size.spacing) {
                 Button(action: bridge.togglePause) {
                     Label(snapshot.isPaused ? "Resume" : "Pause",
                           systemImage: snapshot.isPaused ? "play.fill" : "pause.fill")
                 }
-                .buttonStyle(WatchButtonStyle(colour: snapshot.isPaused ? Bento.sage : Bento.elevated))
+                .buttonStyle(WatchButtonStyle(colour: snapshot.isPaused ? Bento.sage : Bento.elevated,
+                                              height: minimumHeight, expands: true))
                 Button { confirming = true } label: {
                     Label("End Workout", systemImage: "stop.fill")
                 }
-                .buttonStyle(WatchButtonStyle(colour: Bento.accent))
+                .buttonStyle(WatchButtonStyle(colour: Bento.accent, height: minimumHeight, expands: true))
                 if bridge.pairedWorkout || snapshot.totalExercises > 1 {
                     HStack(spacing: 5) {
                         Button { move(-1) } label: { Label("Prev", systemImage: "chevron.left") }
@@ -228,12 +267,13 @@ private struct WorkoutControls: View {
                             HStack(spacing: 4) { Text("Next"); Image(systemName: "chevron.right") }
                         }
                     }
-                    .buttonStyle(WatchButtonStyle(height: 36))
+                    .buttonStyle(WatchButtonStyle(height: minimumHeight, expands: true))
                     .disabled(snapshot.isPaused || snapshot.totalExercises < 2 || snapshot.totalSets == 0)
                 }
                 ConnectionPill(connected: bridge.pairedWorkout && bridge.reachable)
                 if let error = manager.errorMessage {
                     Text(error).font(.caption2).foregroundStyle(Bento.amber)
+                        .multilineTextAlignment(.center)
                 }
             }
         }

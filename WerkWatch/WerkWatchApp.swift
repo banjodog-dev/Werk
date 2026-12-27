@@ -55,12 +55,13 @@ enum Bento {
 struct WatchButtonStyle: ButtonStyle {
     var colour: Color = Bento.elevated
     var height: CGFloat = 40
+    var expands = false
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.system(size: 15, weight: .semibold, design: .rounded))
             .lineLimit(1).minimumScaleFactor(0.7)
-            .frame(maxWidth: .infinity, minHeight: height)
+            .frame(maxWidth: .infinity, minHeight: height, maxHeight: expands ? .infinity : nil)
             .background(colour, in: Capsule())
             .contentShape(Capsule())
             .opacity(configuration.isPressed ? 0.65 : 1)
@@ -86,15 +87,36 @@ struct ConnectionPill: View {
     }
 }
 
-/// Keep controls within the safe area, with scrolling available at larger text sizes.
+struct WatchPageSize {
+    let height: CGFloat
+
+    // Interpolate using the usable height after system insets, in points.
+    func scaled(_ compact: CGFloat, _ large: CGFloat) -> CGFloat {
+        let fraction = min(1, max(0, (height - 155) / 55))
+        return compact + (large - compact) * fraction
+    }
+
+    var spacing: CGFloat { scaled(3, 7) }
+    var actionHeight: CGFloat { scaled(46, 54) }
+}
+
 struct WatchPage<Content: View>: View {
-    @ViewBuilder let content: () -> Content
+    @ViewBuilder let content: (WatchPageSize) -> Content
 
     var body: some View {
-        ViewThatFits(in: .vertical) {
-            content().fixedSize(horizontal: false, vertical: true)
-            ScrollView { content() }
+        GeometryReader { geometry in
+            let size = WatchPageSize(height: geometry.size.height)
+            // Keep the exact height outside the fit test so overflow is still measurable.
+            ViewThatFits(in: .vertical) {
+                content(size)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                ScrollView {
+                    content(size).frame(maxWidth: .infinity)
+                }
+            }
+            .frame(width: geometry.size.width, height: geometry.size.height, alignment: .top)
         }
         .padding(.horizontal, 5)
+        .padding(.bottom, 3)
     }
 }
