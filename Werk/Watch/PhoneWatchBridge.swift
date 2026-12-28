@@ -9,16 +9,17 @@ final class PhoneWatchBridge: NSObject, ObservableObject {
     @Published private(set) var isWatchReachable = false
     @Published private(set) var liveHeartRateBPM: Double?
     @Published private(set) var liveActiveCaloriesKcal: Double?
-    @Published private(set) var watchRecordedSessionIDs = Set<String>()
+    @Published private var recordings = WatchRecordingHistory()
+    var watchRecordedSessionIDs: Set<String> { recordings.recordedSessionIDs }
     var onAction: ((WatchWorkoutAction) -> Void)?
 
     private var connection: WCSession?
     private var snapshot: WatchWorkoutSnapshot?
     private var clear: WatchWorkoutClear?
     private var handled = [UUID]()
-    private var finishedRecordings = Set<String>()
 
     func activate() {
+        updateRestAlerts()
         guard connection == nil, WCSession.isSupported() else { return }
         let session = WCSession.default
         connection = session
@@ -31,11 +32,20 @@ final class PhoneWatchBridge: NSObject, ObservableObject {
     }
 
     func isRecording(sessionID: String) -> Bool {
-        didWatchRecord(sessionID: sessionID) && !finishedRecordings.contains(sessionID)
+        recordings.isRecording(sessionID: sessionID)
+    }
+
+    private func updateRestAlerts() {
+        let recording = snapshot.map { isRecording(sessionID: $0.sessionID) } ?? false
+        RestActivityController.setWatchHandlesRestAlerts(recording)
     }
 
     func startWatchWorkout(snapshot: WatchWorkoutSnapshot) {
         pushSnapshot(snapshot)
+        // Avoid prompting for Health access on a phone with no Watch app to launch.
+        guard WCSession.isSupported() else { return }
+        if let connection, connection.activationState == .activated,
+           !connection.isPaired || !connection.isWatchAppInstalled { return }
         Task { await HealthKitManager.shared.launchWatchWorkout() }
     }
 
@@ -50,6 +60,13 @@ final class PhoneWatchBridge: NSObject, ObservableObject {
             clear = nil
         }
         self.snapshot = snapshot
+        updateRestAlerts()
+        transmit()
+    }
+
+    func resendCurrentState() {
+        // A sync request may arrive before the model is bound. Preserve any pending clear.
+        snapshot?.updatedAt = Date()
         transmit()
     }
 
@@ -68,6 +85,7 @@ final class PhoneWatchBridge: NSObject, ObservableObject {
             return
         }
         isWatchReachable = connection.isReachable
+        updateRestAlerts()
         // If the app relaunched before the Watch received a discard, retain that decision.
         if snapshot == nil, clear?.sessionID == nil,
            let previous = WatchWorkoutClear(transferDictionary: connection.applicationContext) {
@@ -82,16 +100,14 @@ final class PhoneWatchBridge: NSObject, ObservableObject {
         if handled.count > 128 { handled.removeFirst() }
         let action = command.action
         switch action {
-        case .watchRecordingStarted(let id):
-            guard !finishedRecordings.contains(id) else { return }
-            watchRecordedSessionIDs.insert(id)
-        case .watchRecordingEnded(let id, let saved):
-            finishedRecordings.insert(id)
-            if saved { watchRecordedSessionIDs.insert(id) }
-            else { watchRecordedSessionIDs.remove(id) }
-            HealthKitManager.shared.recordingEnded(sessionID: id, saved: saved)
+        case .watchRecordingStarted, .watchRecordingEnded:
+            guard recordings.apply(command, currentSessionID: snapshot?.sessionID) else { return }
+            updateRestAlerts()
+            if case .watchRecordingEnded(let id, let saved) = action {
+                HealthKitManager.shared.recordingEnded(sessionID: id, saved: saved)
+            }
         case .requestSync:
-            if snapshot == nil { transmit() }
+            if onAction == nil { resendCurrentState() }
         case .liveMetrics(let id, let heart, let energy):
             guard snapshot?.sessionID == id else { return }
             liveHeartRateBPM = heart

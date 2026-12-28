@@ -138,6 +138,18 @@ enum RestActivityController {
         }
     }
 
+    /// Change alert delivery without changing the countdown, its ID or the Live Activity.
+    static func setWatchHandlesRestAlerts(_ recording: Bool) {
+        guard recording != NotificationManager.watchHandlesRestAlerts else { return }
+        NotificationManager.watchHandlesRestAlerts = recording
+        if recording {
+            NotificationManager.cancel()
+        } else if let state = RestCountdownStore.current?.state, state.isResting,
+                  let end = state.restEnd, end > Date() {
+            NotificationManager.scheduleRestDone(after: Int(ceil(end.timeIntervalSinceNow)), nextExercise: state.exercise)
+        }
+    }
+
     /// All countdown writes (including Watch/lock-screen intents) enter through this same chain.
     /// The saved snapshot changes synchronously; asynchronous ActivityKit writes retain that order.
     static func install(_ countdown: RestCountdown, alert: Bool) {
@@ -153,7 +165,7 @@ enum RestActivityController {
             var state = countdown.state
             if state.elapsedStart == nil { state.elapsedStart = activity.content.state.elapsedStart }
             let content = ActivityContent(state: state, staleDate: state.isPaused ? nil : end, relevanceScore: 100)
-            if alert && !state.isPaused {
+            if alert && !state.isPaused && !NotificationManager.watchHandlesRestAlerts {
                 let announcement = restStartedAlert(total: countdown.state.restTotal,
                     exercise: countdown.state.restExercise ?? "", nextSet: countdown.state.nextSet)
                 await activity.update(content, alertConfiguration: announcement)

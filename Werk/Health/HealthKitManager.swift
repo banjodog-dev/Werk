@@ -46,6 +46,9 @@ final class HealthKitManager: ObservableObject {
 
     func launchWatchWorkout() async {
         guard isAvailable else { return }
+        if store.authorizationStatus(for: HKObjectType.workoutType()) == .notDetermined {
+            await requestAuthorization()
+        }
         let config = HKWorkoutConfiguration()
         config.activityType = .traditionalStrengthTraining
         config.locationType = .indoor

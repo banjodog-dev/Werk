@@ -1,5 +1,18 @@
 import Foundation
 
+enum WatchSessionState: Sendable {
+    case idle, running, paused, ended
+
+    var isActive: Bool { self == .running || self == .paused }
+
+    func shouldStartSession(isFinishing: Bool, simulated: Bool, hasLiveSession: Bool,
+                            setupInFlight: Bool, lastAttempt: Date?, now: Date, becameActive: Bool) -> Bool {
+        guard isActive, !isFinishing, !simulated, !hasLiveSession, !setupInFlight else { return false }
+        guard !becameActive, let lastAttempt else { return true }
+        return now.timeIntervalSince(lastAttempt) >= 10
+    }
+}
+
 /// Only property-list Data crosses WatchConnectivity. The version is part of the key so
 /// an unknown payload (or a failed decode) can never be interpreted as an idle message.
 protocol WatchTransfer: Codable, Equatable, Sendable {
@@ -61,6 +74,11 @@ struct WatchWorkoutSnapshot: WatchTransfer {
     }
 
     func isResting(at now: Date) -> Bool { remainingRestSeconds(at: now) > 0 }
+
+    // Application context survives a relaunch. Only join a recently confirmed workout.
+    func isFresh(paired: Bool, now: Date) -> Bool {
+        paired || abs(updatedAt.timeIntervalSince(now)) < 120
+    }
 }
 
 enum WatchWorkoutAction: WatchTransfer {
@@ -97,11 +115,46 @@ struct WatchCommand: WatchTransfer {
     let action: WatchWorkoutAction
     var setKey: String?
     var restID: String?
+    // Optional for compatibility with queued commands from older Watch builds.
+    var recordingDate: Date?
 
     func applies(to snapshot: WatchWorkoutSnapshot) -> Bool {
         action.sessionID == snapshot.sessionID
             && (setKey == nil || setKey == snapshot.setKey)
             && (restID == nil || restID == snapshot.restID)
+    }
+}
+
+/// A failed collection can restart for the same workout. Keep delayed reports from an
+/// earlier attempt from changing who saves the workout or delivers rest alerts.
+struct WatchRecordingHistory {
+    private(set) var recordedSessionIDs = Set<String>()
+    private var finished = Set<String>()
+    private var lastUpdate: [String: Date] = [:]
+
+    func isRecording(sessionID: String) -> Bool {
+        recordedSessionIDs.contains(sessionID) && !finished.contains(sessionID)
+    }
+
+    mutating func apply(_ command: WatchCommand, currentSessionID: String?) -> Bool {
+        guard let id = command.action.sessionID else { return false }
+        if let previous = lastUpdate[id], (command.recordingDate ?? .distantPast) <= previous { return false }
+        switch command.action {
+        case .watchRecordingStarted:
+            if finished.contains(id) {
+                guard command.recordingDate != nil, currentSessionID == id, !recordedSessionIDs.contains(id)
+                else { return false }
+                finished.remove(id)
+            }
+            recordedSessionIDs.insert(id)
+        case .watchRecordingEnded(_, let saved):
+            finished.insert(id)
+            if saved { recordedSessionIDs.insert(id) }
+            else { recordedSessionIDs.remove(id) }
+        default: return false
+        }
+        lastUpdate[id] = command.recordingDate
+        return true
     }
 }
 

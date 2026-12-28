@@ -2,10 +2,6 @@ import Combine
 import Foundation
 import HealthKit
 
-enum WatchSessionState: Sendable {
-    case idle, running, paused, ended
-}
-
 @MainActor
 final class WatchWorkoutManager: NSObject, ObservableObject {
     @Published private(set) var state: WatchSessionState = .idle
@@ -14,20 +10,24 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
     @Published private(set) var elapsedSeconds: TimeInterval = 0
     @Published private(set) var errorMessage: String?
     @Published private(set) var isFinishing = false
+    @Published private(set) var isRecording = false
+    @Published private var setup: Task<Void, Never>?
+
+    var expectsRecording: Bool { state.isActive && !simulated && !isFinishing && setup == nil }
 
     var onRecordingStarted: (() -> Void)?
     var onRecordingEnded: ((Bool) -> Void)?
     var onMetrics: ((Double?, Double) -> Void)?
-    private(set) var isRecording = false
 
     private let store = HKHealthStore()
     private var session: HKWorkoutSession?
     private var builder: HKLiveWorkoutBuilder?
-    private var startedAt = Date()
-    private var pausedAt: Date?
-    private var pausedSeconds: TimeInterval = 0
+    private(set) var startedAt = Date()
+    private(set) var pausedAt: Date?
+    private(set) var pausedSeconds: TimeInterval = 0
     private var ticker: Task<Void, Never>?
-    private var setup: Task<Void, Never>?
+    private var configuration: HKWorkoutConfiguration?
+    private var lastSetupAttempt: Date?
     private var saveOnEnd = true
     private var finalising = false
 
@@ -51,19 +51,26 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
         do {
             try await store.requestAuthorization(toShare: [workout, heart, active],
                 read: [workout, heart, active, HKQuantityType(.basalEnergyBurned)])
+            guard !Task.isCancelled else { return false }
             guard store.authorizationStatus(for: workout) == .sharingAuthorized else {
                 errorMessage = "Allow workout access in Health to save on Watch."
                 return false
             }
+            errorMessage = nil
             return true
         } catch {
+            guard !Task.isCancelled else { return false }
             errorMessage = error.localizedDescription
             return false
         }
     }
 
     func startWorkout(configuration: HKWorkoutConfiguration? = nil) {
-        guard (state == .idle || state == .ended), !isFinishing else { return }
+        guard !isFinishing else { return }
+        if state.isActive {
+            ensureSessionActive()
+            return
+        }
         heartRateBPM = nil
         activeCaloriesKcal = 0
         errorMessage = nil
@@ -74,39 +81,88 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
         state = .running
         saveOnEnd = true
         startClock()
-        guard !simulated else { return }
-        let config = configuration ?? HKWorkoutConfiguration()
-        if configuration == nil {
-            config.activityType = .traditionalStrengthTraining
-            config.locationType = .indoor
-        }
+        self.configuration = configuration
+        lastSetupAttempt = nil
+        ensureSessionActive()
+    }
+
+    func ensureSessionActive(becameActive: Bool = false) {
+        let now = Date()
+        let live = session.map { ![HKWorkoutSessionState.ended, .stopped, .notStarted].contains($0.state) } ?? false
+        guard state.shouldStartSession(isFinishing: isFinishing, simulated: simulated, hasLiveSession: live,
+                                       setupInFlight: setup != nil, lastAttempt: lastSetupAttempt,
+                                       now: now, becameActive: becameActive) else { return }
+        if session != nil { discardCollection() }
+        lastSetupAttempt = now
         setup = Task { @MainActor in
-            let authorised = await requestAuthorization()
-            guard authorised, !isFinishing else { return }
+            defer { if !Task.isCancelled { setup = nil } }
+            guard !Task.isCancelled, await requestAuthorization(), !isFinishing else { return }
             do {
+                let config = configuration ?? HKWorkoutConfiguration()
+                if configuration == nil {
+                    config.activityType = .traditionalStrengthTraining
+                    config.locationType = .indoor
+                }
                 let session = try HKWorkoutSession(healthStore: store, configuration: config)
-                let builder = session.associatedWorkoutBuilder()
-                self.session = session
-                self.builder = builder
-                builder.dataSource = HKLiveWorkoutDataSource(healthStore: store, workoutConfiguration: config)
-                session.delegate = self
-                builder.delegate = self
+                let builder = attach(session)
+                session.prepare()
                 session.startActivity(with: startedAt)
                 try await builder.beginCollection(at: startedAt)
+                guard session === self.session, !finalising else { return }
                 try await builder.addMetadata(["WerkOrigin": "watchOSLive"])
-                guard session === self.session else { return }
+                guard session === self.session, !finalising else { return }
                 if state == .paused { session.pause() }
+                errorMessage = nil
                 isRecording = true
                 onRecordingStarted?()
             } catch {
+                guard !Task.isCancelled, !finalising else { return }
                 errorMessage = error.localizedDescription
                 discardCollection()
             }
         }
     }
 
+    private func attach(_ session: HKWorkoutSession) -> HKLiveWorkoutBuilder {
+        let builder = session.associatedWorkoutBuilder()
+        self.session = session
+        self.builder = builder
+        configuration = session.workoutConfiguration
+        builder.dataSource = HKLiveWorkoutDataSource(healthStore: store, workoutConfiguration: session.workoutConfiguration)
+        session.delegate = self
+        builder.delegate = self
+        return builder
+    }
+
+    func recoverActiveSession() async {
+        guard !simulated, !isFinishing, session == nil else { return }
+        // A phone snapshot can arrive during launch, even before HealthKit requests recovery.
+        // Supersede pending authorisation and keep new starts behind the same setup guard.
+        setup?.cancel()
+        let recovery = Task { @MainActor in
+            defer { if !Task.isCancelled { setup = nil } }
+            guard let recovered = try? await store.recoverActiveWorkoutSession(), !Task.isCancelled else { return }
+            let builder = attach(recovered)
+            let now = Date()
+            startedAt = recovered.startDate ?? now
+            pausedSeconds = max(0, now.timeIntervalSince(startedAt) - builder.elapsedTime(at: now))
+            pausedAt = recovered.state == .paused ? now : nil
+            state = pausedAt == nil ? .running : .paused
+            // A phone clear can arrive while recovery is suspended. Honour its save/discard choice.
+            if !isFinishing { saveOnEnd = true }
+            errorMessage = nil
+            isRecording = true
+            updateClock(at: now)
+            if !isFinishing { startClock() }
+            onRecordingStarted?()
+        }
+        setup = recovery
+        await recovery.value
+    }
+
     private func startClock() {
         ticker?.cancel()
+        guard state == .running else { return }
         ticker = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 self?.updateClock(at: Date())
@@ -146,7 +202,7 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
     }
 
     func endWorkout(save: Bool = true) {
-        guard state == .running || state == .paused, !isFinishing else { return }
+        guard state.isActive, !isFinishing else { return }
         isFinishing = true
         saveOnEnd = save
         ticker?.cancel()
@@ -183,6 +239,8 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
     }
 
     private func discardCollection() {
+        setup?.cancel()
+        setup = nil
         builder?.discardWorkout()
         builder = nil
         session?.end()
@@ -197,6 +255,7 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
         session?.end()
         session = nil
         builder = nil
+        setup?.cancel()
         setup = nil
         state = .ended
         isRecording = false

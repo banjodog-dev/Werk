@@ -114,6 +114,73 @@ final class WatchWorkoutSyncTests: XCTestCase {
         XCTAssertNil(WatchStateReconciler.reconcile(current: nil, incoming: nil))
     }
 
+    func testSessionRetryRequiresAnActiveWorkoutAndNoPendingOrLiveSession() {
+        func retry(_ state: WatchSessionState, finishing: Bool = false, simulated: Bool = false,
+                   live: Bool = false, settingUp: Bool = false, age: TimeInterval? = nil,
+                   becameActive: Bool = false) -> Bool {
+            state.shouldStartSession(isFinishing: finishing, simulated: simulated, hasLiveSession: live,
+                                     setupInFlight: settingUp, lastAttempt: age.map { start.addingTimeInterval(-$0) },
+                                     now: start, becameActive: becameActive)
+        }
+
+        XCTAssertFalse(retry(.idle, becameActive: true))
+        XCTAssertFalse(retry(.ended, becameActive: true))
+        for state in [WatchSessionState.running, .paused] {
+            XCTAssertTrue(retry(state))
+            XCTAssertFalse(retry(state, age: 9.9))
+            XCTAssertTrue(retry(state, age: 10))
+            XCTAssertTrue(retry(state, age: 1, becameActive: true))
+            XCTAssertFalse(retry(state, finishing: true, becameActive: true))
+            XCTAssertFalse(retry(state, simulated: true, becameActive: true))
+            XCTAssertFalse(retry(state, live: true, becameActive: true))
+            XCTAssertFalse(retry(state, settingUp: true, becameActive: true))
+        }
+    }
+
+    func testFreshSyncCanJoinAnOlderWorkoutWithoutAcceptingStaleContext() {
+        var value = snapshot()
+        let now = value.updatedAt.addingTimeInterval(121)
+        XCTAssertFalse(value.isFresh(paired: false, now: now))
+        XCTAssertTrue(value.isFresh(paired: true, now: now))
+        value.updatedAt = now.addingTimeInterval(-120)
+        XCTAssertFalse(value.isFresh(paired: false, now: now))
+        value.updatedAt = now.addingTimeInterval(-119)
+        XCTAssertTrue(value.isFresh(paired: false, now: now))
+        value.updatedAt = now
+        XCTAssertTrue(value.isFresh(paired: false, now: now))
+    }
+
+    func testRestAlertSuppression() {
+        XCTAssertNil(NotificationManager.restAlertDelay(seconds: 85, watchHandlesRestAlerts: true))
+        XCTAssertEqual(NotificationManager.restAlertDelay(seconds: 85, watchHandlesRestAlerts: false), 85)
+        XCTAssertEqual(NotificationManager.restAlertDelay(seconds: 0, watchHandlesRestAlerts: false), 1)
+    }
+
+    func testRecordingRetryAndDelayedReports() throws {
+        var history = WatchRecordingHistory()
+        let initial = WatchCommand(action: .watchRecordingStarted(sessionID: id), recordingDate: start)
+        let failed = WatchCommand(action: .watchRecordingEnded(sessionID: id, savedToHealth: false),
+                                  recordingDate: start.addingTimeInterval(1))
+        let retry = WatchCommand(action: initial.action, recordingDate: start.addingTimeInterval(12))
+        let saved = WatchCommand(action: .watchRecordingEnded(sessionID: id, savedToHealth: true),
+                                 recordingDate: start.addingTimeInterval(60))
+        try checkTransfer(retry)
+        XCTAssertTrue(history.apply(initial, currentSessionID: id))
+        XCTAssertTrue(history.isRecording(sessionID: id))
+        XCTAssertFalse(history.isRecording(sessionID: "other"))
+        XCTAssertTrue(history.apply(failed, currentSessionID: id))
+        XCTAssertFalse(history.isRecording(sessionID: id))
+        XCTAssertFalse(history.recordedSessionIDs.contains(id))
+        XCTAssertFalse(history.apply(initial, currentSessionID: id))
+        XCTAssertFalse(history.apply(retry, currentSessionID: "other"))
+        XCTAssertTrue(history.apply(retry, currentSessionID: id))
+        XCTAssertFalse(history.apply(failed, currentSessionID: id))
+        XCTAssertTrue(history.isRecording(sessionID: id))
+        XCTAssertTrue(history.apply(saved, currentSessionID: nil))
+        XCTAssertFalse(history.isRecording(sessionID: id))
+        XCTAssertTrue(history.recordedSessionIDs.contains(id))
+    }
+
     func testPhoneSaveDecision() {
         let session = UUID()
         XCTAssertTrue(HealthKitManager.shouldSkipPhoneSave(sessionID: session,

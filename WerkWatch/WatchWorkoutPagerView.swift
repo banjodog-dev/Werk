@@ -283,6 +283,12 @@ private struct WorkoutControls: View {
                     .disabled(snapshot.isPaused || snapshot.totalExercises < 2 || snapshot.totalSets == 0)
                 }
                 ConnectionPill(connected: bridge.pairedWorkout && bridge.reachable)
+                if !bridge.demo, manager.expectsRecording, !manager.isRecording {
+                    Text("Not recording to Health — Werk may not stay on screen")
+                        .font(.caption2).foregroundStyle(Bento.amber)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 12)
+                }
                 if let error = manager.errorMessage {
                     Text(error).font(.caption2).foregroundStyle(Bento.amber)
                         .multilineTextAlignment(.center)

@@ -6,15 +6,24 @@ import UserNotifications
 /// notification the app schedules.
 enum NotificationManager {
     static let restID = "werk.rest.timer"
+    private static let watchAlertsKey = "werk.watchHandlesRestAlerts"
+
+    static var watchHandlesRestAlerts: Bool {
+        get { UserDefaults.standard.bool(forKey: watchAlertsKey) }
+        set { UserDefaults.standard.set(newValue, forKey: watchAlertsKey) }
+    }
+
+    static func restAlertDelay(seconds: Int, watchHandlesRestAlerts: Bool) -> TimeInterval? {
+        watchHandlesRestAlerts ? nil : TimeInterval(max(1, seconds))
+    }
 
     static func requestAuthorization() {
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
     }
 
     static func scheduleRestDone(after seconds: Int, nextExercise: String, id: String = restID) {
-        let center = UNUserNotificationCenter.current()
-        center.removePendingNotificationRequests(withIdentifiers: [id])
-        center.removeDeliveredNotifications(withIdentifiers: [id])
+        cancel(id: id)
+        guard let delay = restAlertDelay(seconds: seconds, watchHandlesRestAlerts: watchHandlesRestAlerts) else { return }
         let content = UNMutableNotificationContent()
         content.title = "Rest complete"
         content.body = nextExercise.isEmpty
@@ -24,8 +33,8 @@ enum NotificationManager {
         // A rest timer is a textbook time-sensitive alert: this breaks through Focus modes and
         // Scheduled Summary so it actually chimes the moment rest ends, even with the phone locked.
         content.interruptionLevel = .timeSensitive
-        let trigger = UNTimeIntervalNotificationTrigger(timeInterval: TimeInterval(max(1, seconds)), repeats: false)
-        center.add(UNNotificationRequest(identifier: id, content: content, trigger: trigger))
+        let trigger = UNTimeIntervalNotificationTrigger(timeInterval: delay, repeats: false)
+        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: id, content: content, trigger: trigger))
     }
 
     static func cancel(id: String = restID) {

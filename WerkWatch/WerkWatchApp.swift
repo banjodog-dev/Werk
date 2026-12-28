@@ -1,11 +1,27 @@
 import HealthKit
 import SwiftUI
+import UserNotifications
 import WatchKit
 
 @MainActor
-final class WatchAppDelegate: NSObject, WKApplicationDelegate {
+final class WatchAppDelegate: NSObject, WKApplicationDelegate, UNUserNotificationCenterDelegate {
+    func applicationDidFinishLaunching() {
+        UNUserNotificationCenter.current().delegate = self
+    }
+
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
+                                             willPresent notification: UNNotification) async
+    -> UNNotificationPresentationOptions {
+        let active = await MainActor.run { WKApplication.shared().applicationState == .active }
+        return active ? [] : [.banner, .sound]
+    }
+
     func handle(_ workoutConfiguration: HKWorkoutConfiguration) {
         WatchSessionBridge.shared.startFromPhone(workoutConfiguration)
+    }
+
+    func handleActiveWorkoutRecovery() {
+        Task { await WatchSessionBridge.shared.recoverActiveSession() }
     }
 }
 
@@ -13,6 +29,7 @@ final class WatchAppDelegate: NSObject, WKApplicationDelegate {
 struct WerkWatchApp: App {
     @WKApplicationDelegateAdaptor(WatchAppDelegate.self) private var delegate
     @ObservedObject private var bridge = WatchSessionBridge.shared
+    @Environment(\.scenePhase) private var scenePhase
 
     init() {
         #if DEBUG
@@ -39,6 +56,9 @@ struct WerkWatchApp: App {
             .ignoresSafeArea(.container, edges: .vertical)
             .foregroundStyle(Bento.ink)
             .tint(Bento.accent)
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .active { bridge.handleAppActive() }
+            }
         }
     }
 }

@@ -89,7 +89,11 @@ final class PhoneWorkoutSync {
     }
 
     private func handle(_ action: WatchWorkoutAction) {
-        if case .requestSync = action { refresh(force: true); return }
+        if case .requestSync = action {
+            if active == nil { bridge.resendCurrentState() }
+            else { refresh(force: true) }
+            return
+        }
         guard let (session, programme, context) = active, session.watchSessionID?.uuidString == action.sessionID,
               !session.isComplete, !session.isSkipped else { return }
         switch action {

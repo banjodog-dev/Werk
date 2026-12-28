@@ -65,10 +65,36 @@ final class WatchSessionBridge: NSObject, ObservableObject {
         pending.removeAll()
         for command in queue { deliver(command) }
         decode(connection.receivedApplicationContext)
-        if reachable {
-            if let recordingID, manager.isRecording { send(.watchRecordingStarted(sessionID: recordingID)) }
-            send(.requestSync)
+        requestSyncIfReachable()
+    }
+
+    private func requestSyncIfReachable() {
+        guard let connection, connection.activationState == .activated, connection.isReachable else { return }
+        if let recordingID, manager.isRecording { send(.watchRecordingStarted(sessionID: recordingID)) }
+        send(.requestSync)
+    }
+
+    func handleAppActive() {
+        guard !demo else { return }
+        requestSyncIfReachable()
+        if snapshot != nil, !manager.isFinishing { manager.ensureSessionActive(becameActive: true) }
+    }
+
+    func recoverActiveSession() async {
+        guard !demo else { return }
+        await manager.recoverActiveSession()
+        guard !manager.isFinishing else { return }
+        if !manager.isRecording {
+            // A snapshot received during recovery may still need a fresh session.
+            if snapshot != nil { manager.ensureSessionActive(becameActive: true) }
+        } else if pairedWorkout, let snapshot {
+            if snapshot.isPaused { manager.pause() } else { manager.resume() }
+        } else {
+            // Leave the placeholder replaceable when the phone syncs the actual workout.
+            showPlaceholder(startedAt: manager.startedAt, pausedAt: manager.pausedAt,
+                            pausedSeconds: manager.pausedSeconds)
         }
+        requestSyncIfReachable()
     }
 
     private func send(_ action: WatchWorkoutAction) {
@@ -77,6 +103,7 @@ final class WatchSessionBridge: NSObject, ObservableObject {
         switch action {
         case .logSet, .selectExercise: command.setKey = snapshot?.setKey
         case .skipRest, .addRest: command.restID = snapshot?.restID
+        case .watchRecordingStarted, .watchRecordingEnded: command.recordingDate = Date()
         default: break
         }
         deliver(command)
@@ -130,31 +157,31 @@ final class WatchSessionBridge: NSObject, ObservableObject {
     func startFromPhone(_ configuration: HKWorkoutConfiguration) {
         guard !demo, !standalone else { return }
         activate()
-        start(configuration: configuration)
+        if !manager.isFinishing { start(configuration: configuration) }
         send(.requestSync)
     }
 
     private func start(configuration: HKWorkoutConfiguration?) {
-        if snapshot == nil {
-            let now = Date()
-            snapshot = WatchWorkoutSnapshot(sessionID: UUID().uuidString, workoutName: "Strength Workout",
-                startedAt: now, isPaused: false, accumulatedPausedSeconds: 0, pausedAt: nil,
-                exerciseIndex: 0, totalExercises: 1, exerciseName: "Strength Workout", currentSetIndex: 1,
-                totalSets: 1, targetWeightKg: 0, targetReps: 8, targetRIR: nil, isTimedExercise: false,
-                restEndDate: nil, restTotalSeconds: nil, updatedAt: now)
-        }
+        if snapshot == nil { showPlaceholder(startedAt: Date()) }
         #if DEBUG
         if demo { manager.showDemo(resting: false, fresh: true); return }
         #endif
         manager.startWorkout(configuration: configuration)
     }
 
+    private func showPlaceholder(startedAt: Date, pausedAt: Date? = nil, pausedSeconds: TimeInterval = 0) {
+        snapshot = WatchWorkoutSnapshot(sessionID: UUID().uuidString, workoutName: "Strength Workout",
+            startedAt: startedAt, isPaused: pausedAt != nil, accumulatedPausedSeconds: pausedSeconds, pausedAt: pausedAt,
+            exerciseIndex: 0, totalExercises: 1, exerciseName: "Strength Workout", currentSetIndex: 1,
+            totalSets: 1, targetWeightKg: 0, targetReps: 8, targetRIR: nil, isTimedExercise: false,
+            restEndDate: nil, restTotalSeconds: nil, updatedAt: Date())
+    }
+
     private func receive(_ incoming: WatchWorkoutSnapshot) {
         guard !demo, !standalone, incoming.sessionID != dismissedID, incoming.updatedAt > lastUpdate,
               let next = WatchStateReconciler.reconcile(current: pairedWorkout ? snapshot : nil, incoming: incoming)
         else { return }
-        // Application context survives relaunch. Never start recording an old cached workout.
-        guard pairedWorkout || abs(next.updatedAt.timeIntervalSinceNow) < 120 else { return }
+        guard next.isFresh(paired: pairedWorkout, now: Date()) else { return }
         // The phone can move to a new session before the previous builder has saved.
         // Keep their sensor samples and recording acknowledgements separate.
         if pairedWorkout && next.sessionID != snapshot?.sessionID { finish(save: true) }
