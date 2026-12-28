@@ -23,6 +23,8 @@
         <string>Werk App Store</string>
         <key>com.banjodog.werk.widgets</key>
         <string>Werk Widgets App Store</string>
+        <key>com.banjodog.werk.watchkitapp</key>
+        <string>Werk Watch App Store</string>
     </dict>
     <key>uploadSymbols</key>
     <true/>

@@ -3,6 +3,7 @@ options:
   bundleIdPrefix: com.banjodog
   deploymentTarget:
     iOS: "26.0"
+    watchOS: "26.0"
   createIntermediateGroups: true
   developmentLanguage: en   # base copy is UK English; en-US overrides live in Localizable.xcstrings
   # en + en-GB must be EXPLICIT localizations: the catalog compiler emits no en.lproj for
@@ -12,8 +13,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "6.0"
-    MARKETING_VERSION: "1.2.2"
-    CURRENT_PROJECT_VERSION: 72   # build number — bump before each TestFlight upload
+    MARKETING_VERSION: "2.0"
+    CURRENT_PROJECT_VERSION: 81   # build number — bump before each TestFlight upload
     GENERATE_INFOPLIST_FILE: YES
     DEVELOPMENT_TEAM: BFVFN4P4M2   # "Ryan Hartigan" team — set here so it survives regeneration
     CODE_SIGN_STYLE: Automatic
@@ -47,10 +48,13 @@ targets:
       path: Werk/Info.plist
       properties:
         UIBackgroundModes: [audio]   # rest chime: playback session keeps the app alive while locked
+        UIAppFonts: [Fraunces72pt-SemiBold.ttf]   # Bento display-serif headers (Fraunces, OFL; see Werk/Fonts/Fraunces-OFL.txt)
         CFBundleURLTypes:
           - CFBundleURLName: com.banjodog.werk.workout
             CFBundleURLSchemes: [werk]
     dependencies:
+      - target: WerkWatch
+        embed: true
       - target: WerkWidgets   # embeds the widget extension (rest-timer Live Activity)
     settings:
       base:
@@ -61,15 +65,46 @@ targets:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         INFOPLIST_KEY_NSSupportsLiveActivities: YES   # lock-screen / Dynamic Island rest timer
         INFOPLIST_KEY_UIBackgroundModes: audio   # rest chime rides a playback session so it sounds while locked/silenced
-        INFOPLIST_KEY_UIUserInterfaceStyle: Dark
         INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight   # landscape enables Duo outer-display tent mode; the inner display ignores this key
         INFOPLIST_KEY_LSApplicationCategoryType: "public.app-category.healthcare-fitness"
         INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: NO   # only standard HTTPS — skips the per-build export-compliance prompt
-        INFOPLIST_KEY_NSHealthShareUsageDescription: "Werk can read your most recent bodyweight to set up your programme."
-        INFOPLIST_KEY_NSHealthUpdateUsageDescription: "Werk saves your completed workouts to Apple Health."
+        INFOPLIST_KEY_NSHealthShareUsageDescription: "Werk reads your bodyweight to set up your programme and checks your workouts to match effort ratings to the right session."
+        INFOPLIST_KEY_NSHealthUpdateUsageDescription: "Werk saves completed workouts and optional effort ratings to Apple Health."
         TARGETED_DEVICE_FAMILY: "1"
         SWIFT_EMIT_LOC_STRINGS: YES
         ENABLE_PREVIEWS: YES
+  WerkWatch:
+    type: application
+    platform: watchOS
+    sources:
+      - path: WerkWatch
+      - path: Werk/Watch/WatchWorkoutModels.swift
+      - path: Werk/Health/WorkoutEffortHealth.swift
+    entitlements:
+      path: WerkWatch/WerkWatch.entitlements
+      properties:
+        com.apple.developer.healthkit: true
+    info:
+      path: WerkWatch/Info.plist
+      properties:
+        CFBundleDisplayName: Werk
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        WKApplication: true
+        WKCompanionAppBundleIdentifier: com.banjodog.werk
+        WKBackgroundModes: [workout-processing]
+        NSHealthShareUsageDescription: "Werk reads live heart rate and active energy during training and matches effort ratings to your workouts."
+        NSHealthUpdateUsageDescription: "Werk saves strength workouts, heart rate, active calories and optional effort ratings to Apple Health."
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.banjodog.werk.watchkitapp
+        GENERATE_INFOPLIST_FILE: NO
+        SWIFT_VERSION: "6.0"
+        TARGETED_DEVICE_FAMILY: "4"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: NO
+        DEVELOPMENT_TEAM: BFVFN4P4M2
+        CODE_SIGN_STYLE: Automatic
   WerkWidgets:
     type: app-extension
     platform: iOS
@@ -117,3 +152,10 @@ schemes:
       targets:
         - WerkTests
       gatherCoverageData: true
+  WerkWatch:
+    build:
+      targets:
+        WerkWatch: all
+    run:
+      config: Debug
+      executable: WerkWatch

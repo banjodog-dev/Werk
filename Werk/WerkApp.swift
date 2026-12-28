@@ -7,7 +7,9 @@ import AVFoundation
 final class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
     func userNotificationCenter(_ center: UNUserNotificationCenter,
                                 willPresent notification: UNNotification) async
-    -> UNNotificationPresentationOptions { [.banner, .sound] }
+    -> UNNotificationPresentationOptions {
+        notification.request.identifier == NotificationManager.restID ? [] : [.banner, .sound]
+    }
 
     func userNotificationCenter(_ center: UNUserNotificationCenter,
                                 didReceive response: UNNotificationResponse,
@@ -89,6 +91,7 @@ struct WerkApp: App {
             WorkoutService.deduplicateTrainingProfiles(context: container.mainContext)
             WorkoutService.repairStoredPersonalRecordsIfNeeded(context: container.mainContext)
             RebuildService.refreshLegacyGuidance(context: container.mainContext)
+            PhoneWorkoutSync.shared.connect(context: container.mainContext)
         }
     }
 

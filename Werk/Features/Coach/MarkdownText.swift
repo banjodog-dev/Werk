@@ -45,7 +45,7 @@ struct MarkdownText: View {
         func flush() {
             if !para.isEmpty { out.append(.paragraph(para.joined(separator: " "))); para = [] }
         }
-        for raw in markdown.components(separatedBy: "\n") {
+        for raw in CoachCopy.display(markdown).components(separatedBy: "\n") {
             let line = raw.trimmingCharacters(in: .whitespaces)
             if line.isEmpty {
                 flush()

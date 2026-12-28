@@ -362,7 +362,7 @@ enum WorkoutService {
 
     /// One source of truth for schedule resolution. Maintenance-only travel sessions remain real,
     /// completed history, but deliberately leave their programme slot open.
-    private static func resolvesProgrammeSlot(_ session: WorkoutSession) -> Bool {
+    nonisolated static func resolvesProgrammeSlot(_ session: WorkoutSession) -> Bool {
         !session.isBonus && (session.isSkipped || (session.isComplete && session.countsTowardProgrammeWeek))
     }
 
@@ -548,6 +548,13 @@ enum WorkoutService {
         guard session.startedAt == nil, !session.isComplete, !session.isSkipped,
               RebuildService.canStart(session) else { return }
         let now = Date()
+        // Earlier versions prefilled drops on already staged workouts. Before the first
+        // start the ledger was never editable. Leave resumed sessions and history intact.
+        for row in session.sortedLogs where row.isDropContinuation && !row.completed && row.prescribedReps > 0 {
+            if row.actualReps == row.prescribedReps { row.actualReps = 0 }
+            row.prescribedReps = 0
+        }
+        session.watchSessionID = UUID()
         session.startedAt = now
         // Stamp the actual training day. `date` defaults to when the session row was first built
         // (which can be days earlier, when you first opened Today), so History/"last done" would
@@ -575,10 +582,12 @@ enum WorkoutService {
         guard let workoutID = WorkoutFlow.workoutID(for: session), let start = session.elapsedTimerStart else { return }
         RestActivityController.updateClock(workoutID: workoutID, elapsedStart: start,
                                            pausedAt: session.pausedAt, now: now)
+        PhoneWorkoutSync.shared.refresh()
     }
 
     /// Skip the current session: advance the sequence without logging or progressing any lifts.
     static func skip(_ session: WorkoutSession, programme: Programme, context: ModelContext) {
+        PhoneWorkoutSync.shared.finish(session, save: false)
         advanceWithoutPerformanceIfCurrent(session, programme: programme, context: context)
         clearOneOffs(programmeID: session.programmeID, dayIndex: session.dayIndex, context: context)
         session.countsTowardProgrammeWeek = !session.isBonus
@@ -618,6 +627,7 @@ enum WorkoutService {
                 context.insert(marker)
                 session = marker
             }
+            PhoneWorkoutSync.shared.finish(session, save: false)
             advanceWithoutPerformanceIfCurrent(session, programme: programme, context: context)
             clearOneOffs(programmeID: programme.uuid, dayIndex: day.dayIndex, context: context)
             session.isSkipped = true
@@ -631,6 +641,7 @@ enum WorkoutService {
     /// Cancel an in-progress session: discard it (and its set logs) entirely without advancing
     /// the sequence. The same workout comes back fresh next time — nothing logged or progressed.
     static func cancel(_ session: WorkoutSession, context: ModelContext) {
+        PhoneWorkoutSync.shared.finish(session, save: false)
         clearOneOffs(programmeID: session.programmeID, dayIndex: session.dayIndex, context: context)
         context.delete(session)
         try? context.save()
@@ -765,7 +776,7 @@ enum WorkoutService {
     /// Snap every prescription to its hardware's real weight step — cable stacks move in 2.5 kg
     /// pins and dumbbell racks in 2 kg pairs, but catalog data predating that rule left several
     /// cable/dumbbell movements on 1.25 kg micro-steps, and programmes copied those in at creation.
-    /// Re-rounds working loads (and any in-flight session's set loads) to the corrected step.
+    /// Re-rounds working loads and untouched in-flight sets to the corrected step.
     /// Cheap and idempotent, so it runs on every launch and also repairs future data drift.
     static func normalizeIncrements(_ programme: Programme, context: ModelContext,
                                     catalog: ExerciseCatalog = .shared) {
@@ -783,8 +794,7 @@ enum WorkoutService {
         }
         guard changed else { return }
 
-        // A pending session's set loads were seeded from the old increments — re-snap them too so
-        // today's sheet shows weights the machines can actually load. History stays untouched.
+        // Update pending targets and untouched sets, preserving any loads the athlete entered.
         let id = programme.uuid
         let pending = (try? context.fetch(FetchDescriptor<WorkoutSession>(
             predicate: #Predicate { $0.programmeID == id && !$0.isComplete }))) ?? []
@@ -792,8 +802,9 @@ enum WorkoutService {
             for log in (s.setLogs ?? []) {
                 guard let def = catalog.exercise(id: log.exerciseID), def.loadIncrementKg > 0 else { continue }
                 let inc = ProgrammeFactory.loadIncrement(def: def, units: programme.units)
-                log.prescribedLoad = Estimators.round(log.prescribedLoad, to: inc)
-                log.actualLoad = Estimators.round(log.actualLoad, to: inc)
+                let target = Estimators.round(log.prescribedLoad, to: inc)
+                if log.actualLoad == log.prescribedLoad { log.actualLoad = target }
+                log.prescribedLoad = target
             }
         }
         try? context.save()
@@ -1603,7 +1614,6 @@ enum WorkoutService {
         var currentLoad: Double
         var currentRepTarget: Int
         let repMin: Int
-        let repMax: Int
         var currentRIR: Double
         var sets: Int
         let loadIncrement: Double
@@ -1628,7 +1638,7 @@ enum WorkoutService {
         return SetSpec(order: p.order, exerciseID: p.exerciseID, exerciseName: p.exerciseName,
                        primaryMuscle: m.primary, secondaryMuscles: m.secondary, role: p.role,
                        currentLoad: p.currentLoad, currentRepTarget: p.currentRepTarget, repMin: p.repMin,
-                       repMax: p.repMax, currentRIR: p.currentRIR, sets: p.sets, loadIncrement: p.loadIncrement,
+                       currentRIR: p.currentRIR, sets: p.sets, loadIncrement: p.loadIncrement,
                        specialSet: p.specialSet, loadMode: p.loadMode, bodyweightFactor: p.bodyweightFactor,
                        unitCount: p.unitCount, metric: p.metric)
     }
@@ -1851,7 +1861,7 @@ enum WorkoutService {
         SetSpec(order: order, exerciseID: bp.exerciseID, exerciseName: bp.exerciseName,
                 primaryMuscle: bp.primaryMuscle, secondaryMuscles: bp.secondaryMuscles, role: bp.role,
                 currentLoad: load ?? bp.initialLoad, currentRepTarget: repTarget ?? bp.repMin, repMin: bp.repMin,
-                repMax: bp.repMax, currentRIR: bp.targetRIR, sets: bp.sets, loadIncrement: bp.loadIncrement,
+                currentRIR: bp.targetRIR, sets: bp.sets, loadIncrement: bp.loadIncrement,
                 specialSet: bp.specialSet, loadMode: bp.loadMode, bodyweightFactor: bp.bodyweightFactor,
                 unitCount: bp.unitCount, metric: bp.metric)
     }
@@ -1875,13 +1885,9 @@ enum WorkoutService {
 
     // MARK: - In-session edit cascade (edit a set → fill the sets below it)
 
-    private static func isReducedDrop(_ log: SetLog) -> Bool {
-        log.specialSet == .dropSet && !log.countsForProgression
-    }
-
     /// A non-counting continuation sub-set of an intensity cluster — a reduced drop OR a rest-pause
     /// burst. These aren't "sets" the athlete counts, aren't valid clone templates, and keep their
-    /// own to-failure rep target (reps never cascade into them). Load cascade is handled separately:
+    /// own rep inputs (reps never cascade into them). Load cascade is handled separately:
     /// drops re-derive a descending ladder (`recomputeDropLoads`), rest-pause bursts sit at the
     /// anchor's load and simply follow a load edit like a straight set.
     private static func isContinuation(_ log: SetLog) -> Bool {
@@ -1892,11 +1898,11 @@ enum WorkoutService {
     /// not-yet-completed working sets below (warm-ups and already-logged sets are left alone), then
     /// re-derives the drop ladder from the top load. No-op when editing a warm-up or a reduced drop.
     static func cascadeLoad(in sets: [SetLog], from edited: SetLog, increment: Double) {
-        guard !edited.isWarmup, !isReducedDrop(edited) else { return }
+        guard !edited.isWarmup, !edited.isDropContinuation else { return }
         let working = sets.filter { !$0.isWarmup }.sorted { $0.setIndex < $1.setIndex }
         guard let idx = working.firstIndex(where: { $0 === edited }) else { return }
         let load = edited.actualLoad
-        for set in working[(idx + 1)...] where !set.completed && !isReducedDrop(set) {
+        for set in working[(idx + 1)...] where !set.completed && !set.isDropContinuation {
             if set.actualLoad != load { set.actualLoad = load }
         }
         recomputeDropLoads(in: sets, increment: increment)
@@ -1928,7 +1934,7 @@ enum WorkoutService {
     }
 
     /// Reps counterpart of `cascadeLoad`. Cluster sub-sets (reduced drops, rest-pause bursts) keep
-    /// their own to-failure rep target, so reps never cascade into (or out of) them.
+    /// their own rep inputs, so reps never cascade into (or out of) them.
     static func cascadeReps(in sets: [SetLog], from edited: SetLog) {
         guard !edited.isWarmup, !isContinuation(edited) else { return }
         let working = sets.filter { !$0.isWarmup }.sorted { $0.setIndex < $1.setIndex }
@@ -1944,7 +1950,7 @@ enum WorkoutService {
         let working = sets.filter { !$0.isWarmup }.sorted { $0.setIndex < $1.setIndex }
         guard let topIdx = working.firstIndex(where: { $0.specialSet == .dropSet && $0.countsForProgression }) else { return }
         var load = working[topIdx].actualLoad
-        for set in working[(topIdx + 1)...] where isReducedDrop(set) {
+        for set in working[(topIdx + 1)...] where set.isDropContinuation {
             load = nextDropLoad(load, increment: increment)
             if !set.completed && set.actualLoad != load { set.actualLoad = load }
         }
@@ -2017,7 +2023,7 @@ enum WorkoutService {
             for _ in 0..<dropSetDropCount {
                 dropLoad = nextDropLoad(dropLoad, increment: s.loadIncrement)
                 guard dropLoad >= s.loadIncrement, dropLoad < s.currentLoad else { break }
-                result.append(make(load: dropLoad, reps: s.repMax, warmup: false,
+                result.append(make(load: dropLoad, reps: 0, warmup: false,
                                    special: .dropSet, countsForProgression: false))
             }
         }
@@ -2257,8 +2263,8 @@ enum WorkoutService {
                 row.countsForProgression = false
                 row.prescribedLoad = load
                 row.actualLoad = load
-                row.prescribedReps = p.repMax
-                row.actualReps = p.repMax
+                row.prescribedReps = 0
+                row.actualReps = 0
             }
         case .restPause:
             let burstReps = max(3, p.repMin / 2)
@@ -2480,7 +2486,7 @@ enum WorkoutService {
         // lighter ratio (mirrors makeSets' 0.9×) rather than being flattened up to the top weight.
         let hasTopSet = slot.contains { $0.specialSet == .topSetBackoff }
         let backoffLoad = Estimators.round(newLoad * 0.9, to: inc)
-        for row in slot where !row.isWarmup && !row.completed && !isReducedDrop(row) && row.loadMode != .bodyweight {
+        for row in slot where !row.isWarmup && !row.completed && !row.isDropContinuation && row.loadMode != .bodyweight {
             let value = (hasTopSet && row.specialSet == .backoff) ? backoffLoad : newLoad
             row.actualLoad = value
             row.prescribedLoad = value
@@ -3148,7 +3154,7 @@ enum WorkoutService {
     /// on a freshly-built, never-started session would advance the programme on auto-filled rows.
     static func canComplete(_ session: WorkoutSession) -> Bool {
         guard session.startedAt != nil, !session.isComplete, !session.isSkipped else { return false }
-        return session.sortedLogs.contains { !$0.isWarmup && $0.completed }
+        return session.sortedLogs.contains { !$0.isWarmup && $0.completed && !$0.needsDropReps }
     }
 
     /// A standing prescription represents the furthest resolved point for one training day. An
@@ -3221,6 +3227,11 @@ enum WorkoutService {
     static func complete(_ session: WorkoutSession, programme: Programme, context: ModelContext,
                          travelDisposition: TravelCompletionDisposition = .programmeSlot) -> SessionSummary? {
         guard canComplete(session) else { return nil }
+        PhoneWorkoutSync.shared.finish(session, save: true)
+        // An older client can have ticked a cleared field. Exclude it before tallying work.
+        for row in session.sortedLogs where row.completed && row.needsDropReps {
+            row.toggleCompletion()
+        }
         // Do not trust a badge cached by an older build (or a stale async UI baseline). The current
         // session is not complete yet, so this lifetime fetch excludes it and gives a clean baseline.
         restampPersonalRecords(in: session, histories: exerciseHistories(for: programme, context: context))

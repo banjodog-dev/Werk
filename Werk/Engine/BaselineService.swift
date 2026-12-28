@@ -191,11 +191,24 @@ enum BaselineService {
                 // for matching standing exercises are refreshed; warm-ups scale with their lift.
                 for item in suggestions where item.prescription.day?.dayIndex == session.dayIndex {
                     let p = item.prescription
+                    var dropLoad = item.load
                     for log in session.sortedLogs where log.order == p.order && log.exerciseID == p.exerciseID {
-                        let ratio = item.previousLoad > 0 ? log.prescribedLoad / item.previousLoad : 0
-                        let load = log.isWarmup ? rounded(item.load * ratio, mode: p.loadMode, increment: p.loadIncrement) : item.load
-                        log.prescribedLoad = load; log.actualLoad = load
-                        if !log.isWarmup { log.prescribedReps = p.repMin; log.actualReps = p.repMin }
+                        let load: Double
+                        if log.isWarmup {
+                            let ratio = item.previousLoad > 0 ? log.prescribedLoad / item.previousLoad : 0
+                            load = rounded(item.load * ratio, mode: p.loadMode, increment: p.loadIncrement)
+                        } else if log.isDropContinuation {
+                            dropLoad = WorkoutService.nextDropLoad(dropLoad, increment: p.loadIncrement)
+                            load = dropLoad
+                            log.prescribedReps = 0
+                            log.actualReps = 0
+                        } else {
+                            load = item.load
+                            log.prescribedReps = p.repMin
+                            log.actualReps = p.repMin
+                        }
+                        log.prescribedLoad = load
+                        log.actualLoad = load
                     }
                 }
                 session.date = now

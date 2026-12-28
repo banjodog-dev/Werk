@@ -21,6 +21,41 @@ final class WorkoutFlowTests: XCTestCase {
         return session
     }
 
+    func testReadOnlyEffortUsesPrescriptionAndCompletionPreservesExistingRIR() {
+        let log = SetLog()
+        log.prescribedRIR = 4.5
+        log.rir = 4.5
+        XCTAssertEqual(WorkoutPreviewMetrics.targetEffort(log), "RIR 4.5")
+        XCTAssertTrue(log.toggleCompletion())
+        XCTAssertEqual(log.rir, 4.5)
+        log.rir = 1
+        XCTAssertTrue(log.toggleCompletion())
+        XCTAssertTrue(log.toggleCompletion())
+        XCTAssertEqual(log.rir, 1)
+        XCTAssertEqual(WorkoutPreviewMetrics.targetEffort(log), "RIR 4.5")
+        log.prescribedRIR = 4
+        log.prescribedRIRUpperBound = 5
+        XCTAssertEqual(WorkoutPreviewMetrics.targetEffort(log), "RIR 4–5")
+    }
+
+    func testPreviewCountsPrimarySetsWithoutFillingBlankDrops() {
+        let rows = session(exercises: 1, sets: 3).sortedLogs
+        rows[0].isWarmup = true
+        rows[0].prescribedRIR = 5
+        rows[1].specialSetRaw = SpecialSet.dropSet.rawValue
+        rows[2].specialSetRaw = SpecialSet.dropSet.rawValue
+        rows[2].countsForProgression = false
+        rows[2].prescribedReps = 0
+        rows[2].actualReps = 0
+        let preview = WorkoutPreviewMetrics(logs: rows, prescriptions: [:])
+        XCTAssertEqual(preview.lifts, 1)
+        XCTAssertEqual(preview.sets, 1)
+        XCTAssertEqual(preview.effort, "RIR 2")
+        // 60s setup + two 8-rep sets + 45s warm-up rest + 30s drop, with no rest before the drop.
+        XCTAssertEqual(preview.minutes, 4)
+        XCTAssertTrue(rows[2].needsDropReps)
+    }
+
     func testEveryCompletionPatternKeepsFocusThenMovesForwardAndWraps() {
         let s = session()
         let rows = s.sortedLogs
@@ -98,6 +133,22 @@ final class WorkoutFlowTests: XCTestCase {
         XCTAssertTrue(cue.preview?.contains("BW") == true)
         XCTAssertTrue(cue.preview?.contains(Format.hold(45)) == true)
         XCTAssertFalse(cue.preview?.contains("× 45") == true)
+    }
+
+    func testDropCueOmitsEmptyRepsAndShowsEnteredReps() throws {
+        let s = session(exercises: 1, sets: 2)
+        let p = Programme()
+        s.sortedLogs.first?.completed = true
+        let drop = try XCTUnwrap(s.sortedLogs.last)
+        drop.specialSetRaw = SpecialSet.dropSet.rawValue
+        drop.countsForProgression = false
+        drop.actualReps = 0
+        drop.prescribedReps = 0
+        let cue = WorkoutFlow.cue(in: s, programme: p, displayUnits: .kg)
+        XCTAssertEqual(cue.setLabel, "Drop set")
+        XCTAssertEqual(cue.preview, "Lift 0 · 40 kg")
+        drop.enteredReps = 9
+        XCTAssertEqual(WorkoutFlow.cue(in: s, programme: p, displayUnits: .kg).preview, "Lift 0 · 40 kg × 9")
     }
 
     func testCueUpdatesAfterUndoEditsRemovedExercisesAndSetCountChanges() throws {
@@ -224,20 +275,25 @@ final class WorkoutFlowTests: XCTestCase {
     func testFocusSurvivesBackupAndOlderBackupsDefaultToProgrammeOrder() throws {
         let schema = Schema([TrainingProfile.self, Programme.self, TrainingDay.self, ExercisePrescription.self, WorkoutSession.self, SetLog.self])
         let c = ModelContext(try ModelContainer(for: schema, configurations: [ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)]))
-        let s = session(); s.focusedExerciseOrder = 2; s.focusedSetIndex = 1; c.insert(s); try c.save()
+        let s = session(); s.focusedExerciseOrder = 2; s.focusedSetIndex = 1
+        XCTAssertTrue(s.moveExercise(from: 1, to: 0))
+        c.insert(s); try c.save()
         let backup = try XCTUnwrap(BackupService.export(context: c))
         try BackupService.restore(from: backup, context: c)
         var restored = try XCTUnwrap(c.fetch(FetchDescriptor<WorkoutSession>()).first)
         XCTAssertEqual(restored.focusedExerciseOrder, 2)
         XCTAssertEqual(restored.focusedSetIndex, 1)
+        XCTAssertEqual(restored.exerciseSequence, [1, 0, 2])
         XCTAssertEqual(WorkoutFlow.nextSet(in: restored)?.order, 2)
         var json = try XCTUnwrap(JSONSerialization.jsonObject(with: backup) as? [String: Any])
         var sessions = try XCTUnwrap(json["sessions"] as? [[String: Any]])
         sessions[0].removeValue(forKey: "focusedExerciseOrder")
+        sessions[0].removeValue(forKey: "exerciseOrderJSON")
         sessions[0].removeValue(forKey: "focusedSetIndex"); json["sessions"] = sessions
         try BackupService.restore(from: JSONSerialization.data(withJSONObject: json), context: c)
         restored = try XCTUnwrap(c.fetch(FetchDescriptor<WorkoutSession>()).first)
         XCTAssertNil(restored.focusedExerciseOrder)
+        XCTAssertEqual(restored.exerciseSequence, [0, 1, 2])
         XCTAssertEqual(WorkoutFlow.nextSet(in: restored)?.order, 0)
     }
 }

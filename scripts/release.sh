@@ -45,7 +45,7 @@ if ! security find-identity -v -p codesigning | grep -q "Apple Distribution: .*(
   exit 1
 fi
 PROFILE_DIR="$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"
-for profile in "Werk App Store" "Werk Widgets App Store"; do
+for profile in "Werk App Store" "Werk Widgets App Store" "Werk Watch App Store"; do
   if ! grep -lqa "<string>$profile</string>" "$PROFILE_DIR"/*.mobileprovision 2>/dev/null; then
     echo "!! Provisioning profile '$profile' is not installed in $PROFILE_DIR." >&2
     exit 1

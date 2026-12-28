@@ -51,49 +51,174 @@ struct ProgrammeAdaptation: Identifiable, Sendable {
     let isPersonalRecord: Bool
 }
 
-/// Everything the Programme tab needs from workout history, built once on a background
-/// SwiftData actor. Keeping this as a Sendable value prevents relationship faults from leaking into
-/// SwiftUI's body evaluation, where they used to be repeated for every card on the screen.
+/// One point per session and movement. PRs are stamped on demonstrated sets, so the
+/// session may contain a record even when its highest estimated 1RM came from another set.
+struct LiftTrend: Identifiable, Sendable {
+    struct Point: Sendable {
+        let date: Date
+        let e1rm: Double
+        let hasRecord: Bool
+    }
+
+    let exercise: String
+    let points: [Point]
+    var id: String { exercise }
+
+    static func series(in sessions: [WorkoutSession]) -> [LiftTrend] {
+        var grouped: [String: [Point]] = [:]
+        for session in sessions where session.isComplete {
+            var best: [String: Double] = [:]
+            var records = Set<String>()
+            for log in session.setLogs ?? [] where log.completed && !log.isWarmup {
+                let value = log.e1RM
+                if value > best[log.exerciseName, default: 0] { best[log.exerciseName] = value }
+                if log.isPR { records.insert(log.exerciseName) }
+            }
+            for (name, value) in best where value > 0 {
+                grouped[name, default: []].append(Point(date: session.date, e1rm: value,
+                                                       hasRecord: records.contains(name)))
+            }
+        }
+        return grouped.map { name, points in
+            LiftTrend(exercise: name, points: points.sorted { $0.date < $1.date })
+        }.sorted { lhs, rhs in
+            lhs.points.count == rhs.points.count ? lhs.exercise < rhs.exercise : lhs.points.count > rhs.points.count
+        }
+    }
+}
+
+/// Shared by the Log volume list and recovery map. Keep the direct set count separate
+/// from recovery-adjusted credits, which include secondary muscles and decay over time.
+struct WeeklyMuscleVolume: Sendable {
+    let direct: [Muscle: Int]
+    let credits: [Muscle: Double]
+
+    init(sessions: [WorkoutSession], programme: Programme, now: Date) {
+        var counts: [Muscle: Int] = [:]
+        let windowStart = Calendar.current.date(byAdding: .day, value: -7, to: now) ?? now
+
+        // Last-resort attribution for rows logged before `SetLog` snapshotted its own muscles and
+        // whose exercise isn't in the catalog either. Note this CANNOT see a one-off custom
+        // movement from a completed session — completing a session deletes its one-off
+        // prescriptions — which is exactly why the snapshot on the log is the primary source now.
+        var prescribed: [String: (primary: Muscle, secondary: [Muscle])] = [:]
+        for day in programme.sortedDays {
+            for p in day.sortedPrescriptions where prescribed[p.exerciseID] == nil {
+                prescribed[p.exerciseID] = (p.primaryMuscle, p.secondaryMuscles)
+            }
+        }
+
+        var sets: [Muscle: Double] = [:]
+        for session in sessions where session.isComplete && session.date >= windowStart {
+            let ageHours = max(0, now.timeIntervalSince(session.startedAt ?? session.date) / 3600)
+            for log in session.setLogs ?? [] where log.completed && !log.isWarmup {
+                guard let m = Self.muscles(for: log, prescribed: prescribed) else { continue }
+                counts[m.primary, default: 0] += 1
+                // Effective-set credit for THIS set: load, effort and hold time all feed in, so a
+                // 60 s weighted plank and a sandbagged set of curls no longer both count as "1".
+                let credit = MuscleFatigue.setCredit(metric: log.metric, loadMode: log.loadMode,
+                                                     reps: log.actualReps, rir: log.rir,
+                                                     effectiveLoad: log.effectiveLoad,
+                                                     bodyweightBaseLoad: log.bodyweightBaseLoad)
+                guard credit > 0 else { continue }
+                sets[m.primary, default: 0] += credit * MuscleFatigue.decay(ageHours: ageHours, group: m.primary.group)
+                // Defensive: a list that repeats the primary (or itself) would credit that muscle
+                // twice for one set. Catalog data doesn't, but AI-classified and restored data can.
+                var credited: Set<Muscle> = [m.primary]
+                for s in m.secondary where credited.insert(s).inserted {
+                    sets[s, default: 0] += credit * MuscleFatigue.secondaryShare
+                        * MuscleFatigue.decay(ageHours: ageHours, group: s.group)
+                }
+            }
+        }
+
+        direct = counts
+        credits = sets
+    }
+
+    /// Which muscles a logged set worked.
+    ///
+    /// Order matters. The set's OWN snapshot wins: it records what was actually performed, survives
+    /// the one-off prescription being deleted and the programme template being edited, and is right
+    /// even for a this-session swap (where the prescription still names the old movement). The
+    /// catalog is next, for rows logged before the snapshot existed. The programme's prescriptions
+    /// are the last resort. A set that resolves nowhere is skipped — unchanged from before, but it
+    /// is now a genuinely rare case rather than the norm for anything typed in by hand.
+    private static func muscles(for log: SetLog,
+                                prescribed: [String: (primary: Muscle, secondary: [Muscle])])
+    -> (primary: Muscle, secondary: [Muscle])? {
+        if let primary = log.primaryMuscle {
+            return (primary, log.secondaryMuscles)
+        }
+        if let def = ExerciseCatalog.shared.exercise(id: log.exerciseID) {
+            return (def.primaryMuscle, def.secondaryMuscles)
+        }
+        return prescribed[log.exerciseID]
+    }
+}
+
+/// The workout list needs session flags only. Never fault in set logs to open Block.
+struct ProgrammeSchedule {
+    enum Status: Int {
+        case upcoming, next, skipped, travel, completed
+    }
+
+    let week: Int
+    let nextDayIndex: Int?
+    let isComplete: Bool
+    let resolvedCount: Int
+    private let results: [Int: [Int: Status]]
+
+    init(programme: Programme, sessions: [WorkoutSession]) {
+        let indices = programme.sortedDays.map(\.dayIndex)
+        let totalWeeks = max(1, programme.totalWeeks)
+        var results: [Int: [Int: Status]] = [:]
+        for session in sessions where WorkoutService.resolvesProgrammeSlot(session)
+            && (1...totalWeeks).contains(session.week) && indices.contains(session.dayIndex) {
+            let status: Status = session.isSkipped ? .skipped : session.isTravel ? .travel : .completed
+            // A real workout wins if duplicate sessions also include a skip or travel cover.
+            let existing = results[session.week]?[session.dayIndex] ?? .upcoming
+            if status.rawValue > existing.rawValue {
+                results[session.week, default: [:]][session.dayIndex] = status
+            }
+        }
+        self.results = results
+        resolvedCount = results.values.reduce(0) { $0 + $1.count }
+        let current = (1...totalWeeks).first { (results[$0]?.count ?? 0) < indices.count }
+        week = current ?? totalWeeks
+        isComplete = current == nil && !indices.isEmpty
+        let currentResults = results[current ?? totalWeeks] ?? [:]
+        nextDayIndex = indices.first { currentResults[$0] == nil }
+    }
+
+    func result(week: Int, dayIndex: Int) -> Status? {
+        results[week]?[dayIndex]
+    }
+
+    func status(for dayIndex: Int) -> Status {
+        result(week: week, dayIndex: dayIndex) ?? (dayIndex == nextDayIndex ? .next : .upcoming)
+    }
+
+    func resolvedCount(in week: Int) -> Int { results[week]?.count ?? 0 }
+}
+
+/// The more expensive history used by Plan details is read only when the sheet is open.
 struct ProgrammeDashboardSnapshot: Sendable {
     let insight: ProgrammeInsightSnapshot
     let adaptations: [ProgrammeAdaptation]
-    let resolvedWeeks: Set<Int>
-    let weekPlan: WorkoutService.WeekPlan?
-    let skippedDayIndices: Set<Int>
 }
 
 @MainActor
 enum ProgrammeInsights {
-    private struct Slot: Hashable {
-        let week: Int
-        let dayIndex: Int
-    }
-
     nonisolated static func snapshot(programme: Programme, sessions: [WorkoutSession], now: Date = Date())
     -> ProgrammeInsightSnapshot {
         let days = programme.sortedDays
-        let dayIndices = Set(days.map(\.dayIndex))
         let totalWeeks = max(1, programme.totalWeeks)
         let totalSlots = totalWeeks * days.count
-
-        let resolved = Set(sessions.compactMap { session -> Slot? in
-            guard (session.isSkipped || (session.isComplete && session.countsTowardProgrammeWeek)),
-                  (1...totalWeeks).contains(session.week),
-                  dayIndices.contains(session.dayIndex) else { return nil }
-            return Slot(week: session.week, dayIndex: session.dayIndex)
-        })
-
-        var next: Slot?
-        outer: for week in 1...totalWeeks {
-            for day in days where !resolved.contains(Slot(week: week, dayIndex: day.dayIndex)) {
-                next = Slot(week: week, dayIndex: day.dayIndex)
-                break outer
-            }
-        }
-
-        let isComplete = next == nil && totalSlots > 0
-        let currentWeek = min(next?.week ?? totalWeeks, totalWeeks)
-        let currentDayIndex = next?.dayIndex ?? days.first?.dayIndex ?? 0
+        let schedule = ProgrammeSchedule(programme: programme, sessions: sessions)
+        let isComplete = schedule.isComplete
+        let currentWeek = schedule.week
+        let currentDayIndex = schedule.nextDayIndex ?? days.first?.dayIndex ?? 0
         let position = programme.position(week: currentWeek)
 
         let blockSessions = sessions.filter {
@@ -136,7 +261,7 @@ enum ProgrammeInsights {
             programme.position(week: $0).isDeload
         }) {
             sessionsUntilDeload = (currentWeek..<deloadWeek).reduce(0) { count, week in
-                count + days.filter { !resolved.contains(Slot(week: week, dayIndex: $0.dayIndex)) }.count
+                count + days.count - schedule.resolvedCount(in: week)
             }
         } else {
             sessionsUntilDeload = nil
@@ -159,7 +284,7 @@ enum ProgrammeInsights {
         let forecastPace = scheduledCadence >= 0.25 ? scheduledCadence : Double(max(1, days.count))
         let projectedFinish = isComplete ? nil : calendar.date(
             byAdding: .day,
-            value: Int(ceil(Double(max(0, totalSlots - resolved.count)) / forecastPace * 7)),
+            value: Int(ceil(Double(max(0, totalSlots - schedule.resolvedCount)) / forecastPace * 7)),
             to: now
         )
 
@@ -167,9 +292,9 @@ enum ProgrammeInsights {
             currentWeek: currentWeek,
             currentDayIndex: currentDayIndex,
             currentBlock: position.blockNumber,
-            resolvedSlots: resolved.count,
+            resolvedSlots: schedule.resolvedCount,
             totalSlots: totalSlots,
-            sessionsRemaining: max(0, totalSlots - resolved.count),
+            sessionsRemaining: max(0, totalSlots - schedule.resolvedCount),
             sessionsUntilDeload: sessionsUntilDeload,
             completedWorkoutsInBlock: blockSessions.count,
             liftsAdvancedInBlock: advancedExerciseIDs.count,
@@ -271,56 +396,7 @@ enum ProgrammeInsights {
         let changes = allAdaptations.filter { $0.kind != .hold }
         let adaptations = Array((changes + allAdaptations.filter { $0.kind == .hold }).prefix(5))
 
-        let days = programme.sortedDays
-        let dayIndices = Set(days.map(\.dayIndex))
-        let resolvedWeeks = Set((1...max(1, programme.totalWeeks)).filter { week in
-            let resolvedDays = Set(sessions.compactMap { session -> Int? in
-                guard session.week == week,
-                      session.isSkipped || (session.isComplete && session.countsTowardProgrammeWeek),
-                      dayIndices.contains(session.dayIndex) else { return nil }
-                return session.dayIndex
-            })
-            return !dayIndices.isEmpty && resolvedDays.count == dayIndices.count
-        })
-
-        let currentResolvers = sessions.filter {
-            $0.week == insight.currentWeek
-                && ($0.isSkipped || ($0.isComplete && $0.countsTowardProgrammeWeek))
-        }
-        let skippedDayIndices = Set(currentResolvers.filter(\.isSkipped).map(\.dayIndex))
-        let weekPlan: WorkoutService.WeekPlan?
-        if insight.isComplete {
-            weekPlan = nil
-        } else {
-            let schedules = days.map { day -> WorkoutService.DaySchedule in
-                let resolvers = currentResolvers.filter { $0.dayIndex == day.dayIndex }
-                let lastCompleted = sessions.lazy
-                    .filter { $0.dayIndex == day.dayIndex && $0.isComplete && !$0.isTravel && !$0.isBonus }
-                    .map(\.date).max()
-                return WorkoutService.DaySchedule(
-                    dayIndex: day.dayIndex,
-                    name: day.name,
-                    resolvedThisWeek: !resolvers.isEmpty,
-                    resolvedByTravel: !resolvers.isEmpty && resolvers.allSatisfy(\.isTravel),
-                    lastCompleted: lastCompleted
-                )
-            }
-            let recommended = schedules.first { !$0.resolvedThisWeek }?.dayIndex
-                ?? insight.currentDayIndex
-            weekPlan = WorkoutService.WeekPlan(
-                week: insight.currentWeek,
-                recommendedDayIndex: recommended,
-                days: schedules
-            )
-        }
-
-        return ProgrammeDashboardSnapshot(
-            insight: insight,
-            adaptations: adaptations,
-            resolvedWeeks: resolvedWeeks,
-            weekPlan: weekPlan,
-            skippedDayIndices: skippedDayIndices
-        )
+        return ProgrammeDashboardSnapshot(insight: insight, adaptations: adaptations)
     }
 }
 
@@ -342,5 +418,27 @@ actor ProgrammeDashboardReader {
         sessionDescriptor.relationshipKeyPathsForPrefetching = [\WorkoutSession.setLogs]
         let sessions = (try? modelContext.fetch(sessionDescriptor)) ?? []
         return ProgrammeInsights.dashboard(programme: programme, sessions: sessions, now: now)
+    }
+}
+
+/// The visible block can be shorter than a full wave at the end of the plan.
+/// Essentials and Rebuild each have a single continuous timeline.
+struct TrainingBlock {
+    let weeks: ClosedRange<Int>
+    let week: Int
+    var length: Int { weeks.count }
+
+    init(programme: Programme, week: Int) {
+        let total = max(1, programme.totalWeeks)
+        let current = min(total, max(1, week))
+        if programme.isRebuild || programme.isEssentials {
+            weeks = 1...total
+            self.week = current
+        } else {
+            let position = programme.position(week: current)
+            let first = current - position.weekInBlock + 1
+            weeks = first...min(total, first + position.accumulationWeeksInBlock)
+            self.week = position.weekInBlock
+        }
     }
 }

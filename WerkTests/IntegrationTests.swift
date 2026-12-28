@@ -1,4 +1,5 @@
 import XCTest
+import SwiftUI
 import SwiftData
 @testable import Werk
 
@@ -1023,6 +1024,8 @@ final class IntegrationTests: XCTestCase {
         XCTAssertEqual(topLoad, target.load, accuracy: 0.001)
         let drops = dropRows.filter { !$0.countsForProgression }
         XCTAssertFalse(drops.isEmpty)
+        XCTAssertTrue(drops.allSatisfy { $0.prescribedReps == 0 && $0.enteredReps == nil })
+        XCTAssertEqual(counting.first?.actualReps, px.currentRepTarget)
         XCTAssertTrue(drops.allSatisfy { $0.actualLoad < target.load }, "drops are lighter than the top set")
         // Strictly descending.
         let loads = dropRows.map(\.actualLoad)
@@ -1038,6 +1041,84 @@ final class IntegrationTests: XCTestCase {
         }
         WorkoutService.complete(session, programme: programme, context: context)
         XCTAssertGreaterThan(px.currentLoad, target.load, "cleared ceiling on the top set ⇒ load progresses despite low-rep drops")
+    }
+
+    func testStagedDropClusterStaysBlankAndDescendingAfterBaselineReset() throws {
+        let context = try makeContext()
+        let programme = WorkoutService.insert(ProgrammeFactory.make(input: input), into: context)
+        let day = try XCTUnwrap(programme.sortedDays.first)
+        let p = try XCTUnwrap(day.sortedPrescriptions.first { $0.metric == .reps && $0.loadMode == .total })
+        p.specialSetRaw = SpecialSet.dropSet.rawValue
+        p.loadIncrement = 2.5
+        p.currentLoad = 100
+        let session = WorkoutService.build(day: day, programme: programme, week: 1, context: context)
+        let drops = session.workingSets(forOrder: p.order).filter(\.isDropContinuation)
+        XCTAssertEqual(drops.count, 2)
+        let suggestions = BaselineService.preview(programme: programme, context: context).map { item in
+            BaselineService.Suggestion(prescription: item.prescription, dayName: item.dayName,
+                previousLoad: item.previousLoad, load: item.prescription === p ? 50 : item.load, reason: item.reason)
+        }
+        try BaselineService.apply(suggestions, programme: programme, context: context)
+        XCTAssertEqual(drops.map(\.actualLoad), [40, 32.5])
+        XCTAssertTrue(drops.allSatisfy { $0.needsDropReps && $0.prescribedReps == 0 })
+
+        // Simulate an unstarted session staged by an older build.
+        for row in drops {
+            row.prescribedReps = 20
+            row.actualReps = 20
+        }
+        WorkoutService.start(session, context: context)
+        XCTAssertTrue(drops.allSatisfy { $0.needsDropReps && $0.prescribedReps == 0 })
+    }
+
+    func testConvertedDropRequiresRepsAndBlankSurvivesBackup() throws {
+        let context = try makeContext()
+        let programme = WorkoutService.insert(ProgrammeFactory.make(input: input), into: context)
+        let day = try XCTUnwrap(programme.sortedDays.first)
+        let p = try XCTUnwrap(day.sortedPrescriptions.first { $0.metric == .reps && $0.loadMode == .total })
+        p.specialSetRaw = SpecialSet.none.rawValue
+        p.currentLoad = 50
+        p.loadIncrement = 2.5
+        p.repMax = 20
+        let session = WorkoutService.build(day: day, programme: programme, week: 1, context: context)
+        WorkoutService.start(session, context: context)
+        WorkoutService.convertTechnique(order: p.order, to: .dropSet, in: session,
+                                        programme: programme, context: context)
+        WorkoutService.adjustReps(order: p.order, to: 10, in: session, context: context)
+        let rows = session.workingSets(forOrder: p.order)
+        let anchor = try XCTUnwrap(rows.last { $0.countsForProgression })
+        XCTAssertEqual(anchor.actualReps, 10)
+        let drops = rows.filter(\.isDropContinuation)
+        XCTAssertEqual(drops.count, 2)
+        let first = try XCTUnwrap(drops.first)
+        let second = try XCTUnwrap(drops.last)
+        XCTAssertTrue(drops.allSatisfy { $0.prescribedReps == 0 && $0.enteredReps == nil })
+        XCTAssertFalse(first.toggleCompletion())
+        XCTAssertFalse(first.completed)
+        XCTAssertFalse(WorkoutService.canComplete(session))
+        XCTAssertTrue(anchor.toggleCompletion())
+        first.enteredReps = 6
+        XCTAssertTrue(first.toggleCompletion())
+        first.enteredReps = nil
+        XCTAssertEqual(first.actualReps, 6, "clearing during an edit cannot zero completed work")
+        XCTAssertFalse(second.toggleCompletion())
+        XCTAssertEqual(second.e1RM, 0)
+        XCTAssertEqual(second.recordE1RM, 0)
+        let summary = try XCTUnwrap(WorkoutService.complete(session, programme: programme, context: context))
+        XCTAssertEqual(summary.setsCompleted, 2)
+        XCTAssertEqual(summary.totalVolume, anchor.effectiveLoad * 10 + first.effectiveLoad * 6, accuracy: 0.001)
+        let history = try XCTUnwrap(WorkoutService.exerciseHistories(for: programme, context: context)[p.exerciseID])
+        XCTAssertEqual(history.lastDrops, 1)
+        XCTAssertEqual(history.lastSets.map(\.reps), [10])
+
+        let data = try XCTUnwrap(BackupService.export(context: context))
+        let restored = try makeContext()
+        try BackupService.restore(from: data, context: restored)
+        let saved = try XCTUnwrap(restored.fetch(FetchDescriptor<WorkoutSession>()).first)
+        let savedDrops = saved.workingSets(forOrder: p.order).filter(\.isDropContinuation)
+        XCTAssertEqual(savedDrops.map(\.actualReps), [6, 0])
+        XCTAssertEqual(savedDrops.map(\.completed), [true, false])
+        XCTAssertTrue(savedDrops.last?.needsDropReps == true)
     }
 
     func testDropSetCanBecomeRestPauseAfterTwoFullSetsWithoutLosingWork() throws {
@@ -1085,6 +1166,9 @@ final class IntegrationTests: XCTestCase {
                        "the final full-load anchor remains a normal Set")
         XCTAssertEqual(restPauseRows.filter { !$0.countsForProgression }.count, 2,
                        "only the two short continuation rows are labelled R-P")
+        XCTAssertTrue(restPauseRows.filter { !$0.countsForProgression }.allSatisfy {
+            $0.actualReps == max(3, px.repMin / 2) && $0.prescribedReps == $0.actualReps
+        })
         XCTAssertEqual(after.filter(\.countsForProgression).count, 3,
                        "conversion must not change the number of full working sets")
 
@@ -1379,23 +1463,77 @@ final class IntegrationTests: XCTestCase {
 
 @MainActor
 final class ThemePreferenceTests: XCTestCase {
+    func testEveryPaletteUsesTheSameTypographyAndLegibleColours() {
+        let preferences = ThemePreferences.shared
+        let original = preferences.selection
+        let stored = UserDefaults.standard.object(forKey: ThemePreferences.storageKey)
+        defer {
+            preferences.selection = original
+            UserDefaults.standard.set(stored, forKey: ThemePreferences.storageKey)
+        }
+
+        let header = Font.custom("Fraunces72pt-SemiBold", size: 32, relativeTo: .title)
+        let number = Font.system(size: 30, weight: .light, design: .default).monospacedDigit()
+        XCTAssertEqual(Set(AppTheme.allCases.map(\.rawValue)),
+                       ["bento", "atelier", "classic", "slate", "spice", "prism"])
+        for theme in AppTheme.allCases {
+            preferences.selection = theme
+            XCTAssertEqual(AppTheme(rawValue: theme.rawValue), theme)
+            XCTAssertFalse(theme.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            XCTAssertEqual(Theme.headerFont(size: 32), header, theme.name)
+            XCTAssertEqual(Theme.heroNumberFont(size: 30), number, theme.name)
+
+            let palette = theme.palette
+            XCTAssertEqual(Theme.colorScheme, theme == .atelier ? .light : .dark)
+            XCTAssertEqual(Theme.accent, palette.accent)
+            XCTAssertEqual(Theme.card, palette.card)
+            XCTAssertEqual(Theme.record, palette.amber)
+            XCTAssertNotEqual(palette.canvasTop, palette.background)
+            XCTAssertNotEqual(palette.card, palette.background)
+            XCTAssertGreaterThan(palette.glowOpacity, palette.glowFade)
+            XCTAssertGreaterThan(palette.glowFade, 0)
+
+            for surface in [Theme.background, Theme.card] {
+                for colour in [Theme.ink, Theme.secondaryText, Theme.accent, Theme.steel, Theme.record, Theme.sage] {
+                    XCTAssertGreaterThanOrEqual(contrast(colour, surface), 4.5,
+                                                "\(theme.name) · \(colour) on \(surface)")
+                }
+            }
+        }
+    }
+
+    private func contrast(_ first: Color, _ second: Color) -> Double {
+        func luminance(_ colour: Color) -> Double {
+            let rgb = colour.resolve(in: EnvironmentValues())
+            return 0.2126 * Double(rgb.linearRed) + 0.7152 * Double(rgb.linearGreen) + 0.0722 * Double(rgb.linearBlue)
+        }
+        let a = luminance(first), b = luminance(second)
+        return (max(a, b) + 0.05) / (min(a, b) + 0.05)
+    }
+
     func testThemeSelectionPersistsAcrossInstances() throws {
         let suite = "ThemePreferenceTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let preferences = ThemePreferences(defaults: defaults)
-        XCTAssertEqual(preferences.selection, .classic)
+        XCTAssertEqual(preferences.selection, .bento)
+        XCTAssertEqual(ThemePreferences.storageKey, "appearance.theme.v3")
+        XCTAssertEqual(AppTheme.bento.name, "Bento")
+        XCTAssertEqual(AppTheme.bento.colorScheme, .dark)
         for theme in AppTheme.allCases {
             preferences.selection = theme
             XCTAssertEqual(ThemePreferences(defaults: defaults).selection, theme)
         }
     }
 
-    func testUnknownSavedThemeFallsBackToClassic() throws {
+    func testOldAndUnknownThemesFallBackToBento() throws {
         let suite = "ThemePreferenceTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set("atelier", forKey: "appearance.theme.v2")
+        XCTAssertEqual(ThemePreferences(defaults: defaults).selection, .bento)
         defaults.set("removed-theme", forKey: ThemePreferences.storageKey)
-        XCTAssertEqual(ThemePreferences(defaults: defaults).selection, .classic)
+        XCTAssertEqual(ThemePreferences(defaults: defaults).selection, .bento)
+        XCTAssertEqual(ThemePreferences(defaults: defaults, fallback: .classic).selection, .classic)
     }
 }

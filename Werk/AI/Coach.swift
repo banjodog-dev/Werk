@@ -9,6 +9,14 @@ enum Features {
     static let coachLiveEdits = true
 }
 
+/// Older summaries, design notes and service errors can include a provider credit.
+/// Normalise it only for display so saved history and backups stay intact.
+enum CoachCopy {
+    static func display(_ text: String) -> String {
+        text.replacingOccurrences(of: "Claude", with: "AI", options: .caseInsensitive)
+    }
+}
+
 /// Builds the grounding text that both the programme-summary screen and the in-workout coach feed
 /// to Claude: the full designed programme plus the inputs that shaped it. Kept in one place so the
 /// assistant and the explainer always describe the athlete identically.
@@ -30,7 +38,7 @@ enum CoachContext {
         if let reset = programme.baselineResetAt {
             lines.append("- Baseline reset on \(reset.formatted(date: .abbreviated, time: .omitted)). Current loads are a fresh starting point. Earlier records must not be used as targets to regain or automatic load increases.")
         }
-        lines.append("- Designed by: \(programme.designSource == .ai ? "Claude (AI)" : programme.designSource == .template ? "built-in template" : "unknown")")
+        lines.append("- Designed by: \(programme.designSource == .ai ? "AI" : programme.designSource == .template ? "built-in template" : "unknown")")
 
         if let p = profile {
             lines.append("")
@@ -444,6 +452,7 @@ final class WorkoutCoach: ObservableObject {
     let starters: [String]
 
     private let system: String
+    private let allowsLiveEdits: Bool
     private let programme: Programme
     private let profile: TrainingProfile?
     private let session: WorkoutSession?
@@ -462,26 +471,31 @@ final class WorkoutCoach: ObservableObject {
         self.catalog = catalog
         self.applyHandler = apply
         self.starters = Self.starters(for: session, programme: programme)
+        // Rebuild uses its own readiness and substitution controls.
+        let allowsLiveEdits = session != nil && !programme.isRebuild && Features.coachLiveEdits
+        self.allowsLiveEdits = allowsLiveEdits
         var sys = """
-        You are the athlete's personal strength & hypertrophy coach, available during their workout. \
+        You are the athlete's personal strength & hypertrophy coach in Werk. \
         Answer their questions clearly and concisely (a few sentences unless they ask for more). You \
         have full knowledge of their programme and the inputs behind it, shown below — use it to give \
         personalised answers (e.g. why an exercise was chosen, how to perform a movement, sensible \
         swaps or stretches). If asked about something medical or an injury, give general guidance and \
         suggest seeing a professional. Be encouraging and practical.
 
-        The athlete is partway through TODAY'S SESSION (shown below). Treat "today", "this workout", \
-        "these exercises", warm-ups and cool-downs as referring to THAT session specifically — answer \
-        for it directly with its actual exercises. Don't list other days or ask which day they're \
-        doing unless they explicitly ask about a different day.
-
         \(CoachContext.describe(programme: programme, profile: profile, currentSession: session))
         """
         if let session {
-            let exclude = Set(session.sortedLogs.map(\.exerciseID))
+            sys += "\n\nTreat today, this workout, these exercises, warm-ups and cool-downs as referring to TODAY'S SESSION. Answer for its actual exercises unless asked about a different day."
             sys += "\n\n" + CoachContext.liveState(session, units: programme.units)
+        } else {
+            sys += "\n\nAnswer about the programme as a whole. No workout is selected. Ask which day the athlete means if needed."
+        }
+        if allowsLiveEdits, let session {
+            let exclude = Set(session.sortedLogs.map(\.exerciseID))
             sys += "\n\n" + CoachContext.swapMenu(input: input, exclude: exclude, catalog: catalog)
             sys += "\n\n" + Self.toolGuidance
+        } else {
+            sys += "\n\nThis chat is read-only. Never claim to have changed the programme or workout."
         }
         self.system = sys
     }
@@ -517,8 +531,8 @@ final class WorkoutCoach: ObservableObject {
     /// Build example questions from today's session so they reference real exercises on screen.
     private static func starters(for session: WorkoutSession?, programme: Programme) -> [String] {
         guard let session else {
-            return ["What's a good warm-up for today?",
-                    "Cool-down stretches after this?",
+            return ["How is my week structured?",
+                    "How do my loads progress?",
                     "Why these exercises for me?"]
         }
         let names = CoachContext.workingExerciseNames(session)
@@ -542,12 +556,11 @@ final class WorkoutCoach: ObservableObject {
         // Transcript stays PURE text turns — tool_use blocks aren't echoed back, so there's no
         // tool_result obligation; the post-apply receipt keeps continuity.
         let history = messages.map { ChatTurn(role: $0.role, content: $0.text) }
-        let hasSession = session != nil
         Task {
             var client = AnthropicClient(endpoint: endpoint)
             client.model = "claude-sonnet-5"   // fast/cheap for the interactive loop; design stays Opus
             do {
-                if hasSession && Features.coachLiveEdits {
+                if allowsLiveEdits {
                     let (reply, calls) = try await client.converse(
                         system: system, messages: history, tools: CoachTools.live(), maxTokens: 700)
                     receive(text: reply, calls: calls)

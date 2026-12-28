@@ -2,64 +2,53 @@ import SwiftUI
 
 import Observation
 
-enum AppTheme: String, CaseIterable, Identifiable {
-    case classic, slate, spice, prism
+enum AppTheme: String, CaseIterable, Identifiable, Sendable {
+    case bento, atelier, classic, slate, spice, prism
     var id: String { rawValue }
     var name: String {
         switch self {
+        case .bento: "Bento"
+        case .atelier: "Atelier"
         case .classic: "Classic"
         case .slate: "Slate"
         case .spice: "Spice"
         case .prism: "Prism"
         }
     }
-    var colorScheme: ColorScheme { self == .classic ? .dark : .light }
-    var accent: Color {
+    var palette: ThemePalette {
         switch self {
-        case .classic: Color(red: 0.44, green: 0.86, blue: 0.51)
-        case .slate: Color(red: 0.19, green: 0.35, blue: 0.51)
-        case .spice: Color(red: 0.76, green: 0.22, blue: 0.10)
-        case .prism: Color(red: 0.36, green: 0.24, blue: 0.67)
+        case .bento: .bento
+        case .atelier: .atelier
+        case .classic: .classic
+        case .slate: .slate
+        case .spice: .spice
+        case .prism: .prism
         }
     }
-    var background: Color {
-        switch self {
-        case .classic: Color(red: 0.035, green: 0.045, blue: 0.05)
-        case .slate: Color(red: 0.97, green: 0.965, blue: 0.95)
-        case .spice: Color(red: 0.99, green: 0.975, blue: 0.97)
-        case .prism: Color(red: 0.95, green: 0.95, blue: 0.99)
-        }
-    }
-    var text: Color {
-        switch self {
-        case .classic: .white
-        case .slate: Color(red: 0.16, green: 0.18, blue: 0.20)
-        case .spice: Color(red: 0.29, green: 0.10, blue: 0.17)
-        case .prism: Color(red: 0.16, green: 0.15, blue: 0.29)
-        }
-    }
-    var secondaryText: Color {
-        switch self {
-        case .classic: .white.opacity(0.55)
-        case .slate: Color(red: 0.43, green: 0.45, blue: 0.46)
-        case .spice: Color(red: 0.46, green: 0.37, blue: 0.39)
-        case .prism: Color(red: 0.39, green: 0.38, blue: 0.49)
-        }
-    }
+    var colorScheme: ColorScheme { palette.colorScheme }
+    var accent: Color { palette.accent }
+    var background: Color { palette.background }
+    var text: Color { palette.ink }
+    var secondaryText: Color { palette.secondaryText }
 }
 
 /// Observation updates colour consumers in place, preserving workout and navigation state.
 @MainActor @Observable
 final class ThemePreferences {
     static let shared = ThemePreferences()
-    static let storageKey = "appearance.theme"
+    static let storageKey = "appearance.theme.v3"
     @ObservationIgnored private let defaults: UserDefaults
     var selection: AppTheme {
         didSet { defaults.set(selection.rawValue, forKey: Self.storageKey) }
     }
-    init(defaults: UserDefaults = .standard) {
+
+    convenience init() {
+        self.init(defaults: .standard, fallback: .bento)
+    }
+
+    init(defaults: UserDefaults, fallback: AppTheme = .bento) {
         self.defaults = defaults
-        selection = AppTheme(rawValue: defaults.string(forKey: Self.storageKey) ?? "") ?? .classic
+        selection = AppTheme(rawValue: defaults.string(forKey: Self.storageKey) ?? "") ?? fallback
     }
 }
 
@@ -67,22 +56,43 @@ final class ThemePreferences {
 @MainActor
 enum Theme {
     static var selected: AppTheme { ThemePreferences.shared.selection }
+    static var palette: ThemePalette { selected.palette }
     static var colorScheme: ColorScheme { selected.colorScheme }
     static var accent: Color { selected.accent }
-    static var record: Color { selected == .classic ? .cyan : Color(red: 0.55, green: 0.36, blue: 0.16) }
+    static var steel: Color { palette.steel }
+    static var amber: Color { palette.amber }
+    static var copper: Color { palette.copper }
+    static var sage: Color { palette.sage }
+    static var record: Color { amber }
     static var background: Color { selected.background }
-    static var card: Color { selected == .classic ? Color(red: 0.078, green: 0.088, blue: 0.093) : .white }
+    static var card: Color { palette.card }
     static var cardSolid: Color { card }
-    static var text: Color { selected.text }
-    static var cardStroke: Color { text.opacity(0.08) }
-    static var rir: Color { accent }
+    static var elevated: Color { palette.elevated }
+    static var actionFill: Color { palette.actionFill }
+    static var actionStroke: Color { palette.actionStroke }
+    static var hairline: Color { palette.hairline }
+    static var cardStroke: Color { hairline }
+    static var ink: Color { selected.text }
+    static var text: Color { ink }
     static var secondaryText: Color { selected.secondaryText }
+    static var inkForeground: Color { background }
+    static var vermilion: Color { accent }
+    static var rir: Color { accent }
+    static var primaryFill: AnyShapeStyle { AnyShapeStyle(ink) }
+    static var primaryForeground: Color { background }
+    static var accentFill: AnyShapeStyle { AnyShapeStyle(accent) }
 
-    static var accentFill: AnyShapeStyle {
-        selected == .prism
-            ? AnyShapeStyle(LinearGradient(colors: [accent, Color(red: 0.19, green: 0.37, blue: 0.57)],
-                                           startPoint: .topLeading, endPoint: .bottomTrailing))
-            : AnyShapeStyle(accent)
+    static func displayFont(size: CGFloat) -> Font {
+        .system(size: size, weight: .bold, design: .default)
+    }
+
+    static func headerFont(size: CGFloat) -> Font {
+        .custom("Fraunces72pt-SemiBold", size: size, relativeTo: .title)
+    }
+
+    static var microLabelFont: Font { .system(size: 11, weight: .semibold) }
+    static func heroNumberFont(size: CGFloat) -> Font {
+        .system(size: size, weight: .light, design: .default).monospacedDigit()
     }
 
     /// The subtle pride keyline — six-stripe flag, reads as a hairline unless you look closely.
@@ -128,60 +138,120 @@ struct Keyline: View {
     }
 }
 
-/// Stationary pools of colour show through Prism's translucent cards.
+/// Keep the atmosphere behind scrolling content and native bars.
 struct ThemeCanvas: View {
     var body: some View {
-        ZStack {
-            Theme.background
-            if Theme.selected == .prism {
-                GeometryReader { proxy in
-                    RadialGradient(colors: [Color(red: 0.77, green: 0.68, blue: 0.98).opacity(0.65), .clear],
-                                   center: .topLeading, startRadius: 0, endRadius: proxy.size.height * 0.72)
-                    RadialGradient(colors: [Color(red: 0.60, green: 0.86, blue: 0.92).opacity(0.62), .clear],
-                                   center: .trailing, startRadius: 0, endRadius: proxy.size.height * 0.6)
-                    RadialGradient(colors: [Color(red: 0.98, green: 0.76, blue: 0.86).opacity(0.52), .clear],
-                                   center: .bottomLeading, startRadius: 0, endRadius: proxy.size.height * 0.5)
-                }
+        PaletteCanvas(palette: Theme.palette)
+            .ignoresSafeArea()
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+}
+
+private struct PaletteCanvas: View {
+    let palette: ThemePalette
+
+    var body: some View {
+        palette.background.overlay {
+            GeometryReader { proxy in
+                let radius = max(proxy.size.width, proxy.size.height)
+                LinearGradient(stops: [
+                    .init(color: palette.canvasTop, location: 0),
+                    .init(color: palette.canvasMiddle, location: 0.38),
+                    .init(color: palette.background, location: 1)
+                ], startPoint: .top, endPoint: .bottom)
+                RadialGradient(colors: [palette.topGlow, .clear],
+                               center: .topLeading, startRadius: 0, endRadius: radius * 0.76)
+                RadialGradient(colors: [palette.bottomGlow, .clear],
+                               center: .bottomTrailing, startRadius: 0, endRadius: radius * 0.67)
             }
         }
-        .ignoresSafeArea()
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
     }
 }
 
 private struct WerkSurface: ViewModifier {
+    let palette: ThemePalette
     let cornerRadius: CGFloat
-    let outlined: Bool
+    var glow: Color? = nil
+    var glowAlignment: UnitPoint = .topLeading
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius)
-        if Theme.selected == .prism && !reduceTransparency {
-            content
-                // The canvas is already a soft gradient. A translucent fill keeps its colour
-                // without a live backdrop blur for every scrolling card. Keep shadows off the
-                // content subtree too: large cards contain text, charts and native input fields.
-                .background {
-                    shape.fill(LinearGradient(colors: [.white.opacity(0.64), .white.opacity(0.44)],
-                                              startPoint: .topLeading, endPoint: .bottomTrailing))
+        let edge = palette.edge
+        content
+            .background {
+                shape.fill(palette.card.opacity(reduceTransparency ? 1 : 0.78))
+                if let glow {
+                    GeometryReader { proxy in
+                        shape.fill(RadialGradient(
+                            colors: [glow.opacity(palette.glowOpacity), glow.opacity(palette.glowFade), .clear],
+                            center: glowAlignment, startRadius: 0, endRadius: min(320, proxy.size.width)))
+                    }
                 }
-                .overlay(shape.strokeBorder(
-                    LinearGradient(colors: [.white.opacity(0.95), .white.opacity(0.25), Color.white.opacity(0.7)],
-                                   startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 1))
-        } else {
-            content.background(Theme.card, in: shape)
-                .overlay(shape.strokeBorder(outlined ? Theme.cardStroke : .clear, lineWidth: 1))
+            }
+            .overlay(shape.strokeBorder(
+                LinearGradient(colors: [edge.opacity(0.15), edge.opacity(0.07), edge.opacity(0.05)],
+                               startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 1))
+    }
+}
+
+struct ThemeSwatch: View {
+    let palette: ThemePalette
+
+    var body: some View {
+        let tile = RoundedRectangle(cornerRadius: 9)
+        HStack(spacing: 4) {
+            Circle().fill(palette.ink)
+            Circle().fill(palette.accent)
+            Circle().fill(palette.amber)
         }
+        .frame(width: 35, height: 9)
+        .padding(6)
+        .modifier(WerkSurface(palette: palette, cornerRadius: 6, glow: palette.steel))
+        .frame(width: 61, height: 35)
+        .background { PaletteCanvas(palette: palette) }
+        .clipShape(tile)
+        .overlay(tile.strokeBorder(palette.hairline))
+        .accessibilityHidden(true)
     }
 }
 
 extension View {
-    func werkCard(cornerRadius: CGFloat = 16) -> some View {
-        modifier(WerkSurface(cornerRadius: cornerRadius, outlined: true))
+    @MainActor @ViewBuilder
+    func bentoCard(glow: Color? = nil, alignment glowAlignment: UnitPoint = .topLeading,
+                   cornerRadius: CGFloat = 18, enabled: Bool = true) -> some View {
+        if enabled {
+            modifier(WerkSurface(palette: Theme.palette, cornerRadius: cornerRadius, glow: glow,
+                                 glowAlignment: glowAlignment))
+        } else {
+            self
+        }
     }
+
+    @MainActor
+    func microLabel(_ colour: Color = Theme.secondaryText) -> some View {
+        font(Theme.microLabelFont).textCase(.uppercase).tracking(1.1)
+            .monospacedDigit().foregroundStyle(colour)
+    }
+
+    @MainActor
+    func werkCard(cornerRadius: CGFloat = 18) -> some View {
+        modifier(WerkSurface(palette: Theme.palette, cornerRadius: cornerRadius))
+    }
+
+    @MainActor
     func werkSurface(cornerRadius: CGFloat = 14) -> some View {
-        modifier(WerkSurface(cornerRadius: cornerRadius, outlined: false))
+        werkCard(cornerRadius: cornerRadius)
+    }
+
+    func werkGlassSurface(cornerRadius: CGFloat, interactive: Bool = false) -> some View {
+        glassEffect(interactive ? .regular.interactive() : .regular,
+                    in: RoundedRectangle(cornerRadius: cornerRadius))
+    }
+
+    func werkGlassPill(interactive: Bool = false) -> some View {
+        glassEffect(interactive ? .regular.interactive() : .regular, in: Capsule())
     }
 }
 
@@ -196,6 +266,7 @@ extension Font {
 /// A short, interruptible press response. No idle animation or delayed action dispatch.
 struct WerkPressStyle: ButtonStyle {
     var filled = false
+    var dimsWhenDisabled = true
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.isEnabled) private var isEnabled
 
@@ -205,7 +276,7 @@ struct WerkPressStyle: ButtonStyle {
             .padding(.vertical, filled ? 8 : 0)
             .background(Theme.accent.opacity(filled ? 0.10 : 0), in: Capsule())
             .scaleEffect(configuration.isPressed && !reduceMotion ? 0.97 : 1)
-            .opacity(!isEnabled ? 0.45 : configuration.isPressed ? 0.78 : 1)
+            .opacity(!isEnabled && dimsWhenDisabled ? 0.45 : configuration.isPressed ? 0.78 : 1)
             .animation(reduceMotion ? nil : .spring(response: 0.24, dampingFraction: 0.78),
                        value: configuration.isPressed)
     }

@@ -557,7 +557,10 @@ struct OnboardingQuestionnaire: View {
         Task {
             let (blueprint, source) = await ProgrammeDesigner().design(input: snapshot)
             await MainActor.run {
-                let label: String = { if case .fallback(let reason) = source { return reason } ; return "Designed by Claude." }()
+                let label: String = switch source {
+                case .ai: "Designed with AI."
+                case .fallback(let reason): CoachCopy.display(reason)
+                }
                 switch mode {
                 case .create:
                     if resetBaseline {

@@ -18,6 +18,7 @@ struct RootView: View {
                 OnboardingView()
             }
         }
+        .monospacedDigit()
         .tint(Theme.accent)
         .onChange(of: Theme.selected) { NavBarStyle.apply() }
         .preferredColorScheme(Theme.colorScheme)
@@ -62,7 +63,7 @@ struct MainTabView: View {
     @State private var navigation = NotificationNavigation.shared
     @State private var selection: Int = {
         #if DEBUG
-        return DebugSeed.initialTab
+        return min(max(DebugSeed.initialTab, 0), 2)
         #else
         return 0
         #endif
@@ -76,14 +77,14 @@ struct MainTabView: View {
     var body: some View {
         TabView(selection: $selection) {
             TodayView(programme: programme)
-                .tabItem { Label("Today", systemImage: "figure.strengthtraining.traditional") }.tag(0)
+                .tabItem { Label("Train", systemImage: "figure.strengthtraining.traditional") }.tag(0)
             ProgrammeView(programme: programme)
-                .tabItem { Label("Programme", systemImage: "calendar") }.tag(1)
+                .tabItem { Label("Block", systemImage: "calendar") }.tag(1)
             HistoryView(programme: programme)
-                .tabItem { Label("Progress", systemImage: "chart.line.uptrend.xyaxis") }.tag(2)
-            SettingsView()
-                .tabItem { Label("Settings", systemImage: "gearshape") }.tag(3)
+                .tabItem { Label("Log", systemImage: "list.bullet.rectangle.portrait") }.tag(2)
         }
+        // Keep the same wash behind the native bars during tab changes.
+        .background { ThemeCanvas() }
         // A scroll in either split pane must not resize the shared tab bar/safe area.
         .tabBarMinimizeBehavior(
             WerkLayout.columnCount(forContainerWidth: containerWidth) == 2 ? .never : .automatic)

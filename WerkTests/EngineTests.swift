@@ -870,17 +870,33 @@ final class SetEditCascadeTests: XCTestCase {
         XCTAssertEqual(drop2.actualLoad, 75, accuracy: 0.001)  // round(95*0.8=76, 2.5)
     }
 
-    func testRepsCascadeButDropsKeepTheirTarget() {
+    func testRepsCascadeSkipsBothBlankAndEnteredDrops() {
         let s0 = set(1, load: 50, reps: 8)
         let s1 = set(2, load: 50, reps: 5)
-        let drop = set(3, load: 40, reps: 20, special: .dropSet, counts: false)
-        let sets = [s0, s1, drop]
+        let drop = set(3, load: 40, reps: 0, special: .dropSet, counts: false)
+        let entered = set(4, load: 32, reps: 7, special: .dropSet, counts: false)
+        let sets = [s0, s1, drop, entered]
 
         s0.actualReps = 10
         WorkoutService.cascadeReps(in: sets, from: s0)
 
         XCTAssertEqual(s1.actualReps, 10, "reps fill down to normal working sets")
-        XCTAssertEqual(drop.actualReps, 20, "reduced drop keeps its to-failure target")
+        XCTAssertNil(drop.enteredReps)
+        XCTAssertEqual(entered.actualReps, 7)
+    }
+
+    func testOnlyAdjacentDropsOfTheSameMovementJoinTheCluster() {
+        let plain = set(0, load: 50)
+        let anchor = set(1, load: 50, special: .dropSet)
+        let first = set(2, load: 40, special: .dropSet, counts: false)
+        let second = set(3, load: 32, special: .dropSet, counts: false)
+        XCTAssertFalse(anchor.continuesDropCluster(after: plain))
+        XCTAssertTrue(first.continuesDropCluster(after: anchor))
+        XCTAssertTrue(second.continuesDropCluster(after: first))
+        XCTAssertFalse(plain.continuesDropCluster(after: second))
+        XCTAssertFalse(anchor.continuesDropCluster(after: second))
+        first.exerciseID = "swapped"
+        XCTAssertFalse(second.continuesDropCluster(after: first))
     }
 
     func testEditingAWarmupOrReducedDropDoesNotCascade() {
