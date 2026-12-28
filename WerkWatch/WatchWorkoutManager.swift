@@ -30,6 +30,8 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
     private var lastSetupAttempt: Date?
     private var saveOnEnd = true
     private var finalising = false
+    private var finishingID: String?
+    private var recentWorkouts: [String: HKWorkout] = [:]
 
     private var simulated: Bool {
         #if targetEnvironment(simulator)
@@ -48,9 +50,10 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
         let workout = HKObjectType.workoutType()
         let heart = HKQuantityType(.heartRate)
         let active = HKQuantityType(.activeEnergyBurned)
+        let effort = HKQuantityType(.workoutEffortScore)
         do {
-            try await store.requestAuthorization(toShare: [workout, heart, active],
-                read: [workout, heart, active, HKQuantityType(.basalEnergyBurned)])
+            try await store.requestAuthorization(toShare: [workout, heart, active, effort],
+                read: [workout, heart, active, effort, HKQuantityType(.basalEnergyBurned)])
             guard !Task.isCancelled else { return false }
             guard store.authorizationStatus(for: workout) == .sharingAuthorized else {
                 errorMessage = "Allow workout access in Health to save on Watch."
@@ -201,8 +204,9 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
         updateClock(at: date)
     }
 
-    func endWorkout(save: Bool = true) {
+    func endWorkout(sessionID: String, save: Bool) {
         guard state.isActive, !isFinishing else { return }
+        finishingID = sessionID
         isFinishing = true
         saveOnEnd = save
         ticker?.cancel()
@@ -224,9 +228,19 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
         var saved = false
         if saveOnEnd {
             do {
+                // The phone may only have paired after collection started.
+                if let finishingID {
+                    try? await builder.addMetadata([WorkoutEffortHealth.sessionKey: finishingID])
+                }
                 try await builder.endCollection(at: date)
                 // A locked watch may withhold the returned sample even on success.
-                _ = try await builder.finishWorkout()
+                if let workout = try await builder.finishWorkout(), let id = finishingID {
+                    recentWorkouts[id] = workout
+                    Task {
+                        try? await Task.sleep(for: WorkoutEffortHealth.retention)
+                        recentWorkouts[id] = nil
+                    }
+                }
                 saved = true
             } catch {
                 errorMessage = error.localizedDescription
@@ -236,6 +250,18 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
             builder.discardWorkout()
         }
         complete(saved: saved)
+    }
+
+    func applyEffort(_ effort: WatchEffort) {
+        let workout = recentWorkouts.removeValue(forKey: effort.sessionID)
+        guard !simulated, let score = effort.score else { return }
+        Task {
+            if let workout {
+                await WorkoutEffortHealth.relate(score, to: workout, in: store)
+            } else if let synced = await WorkoutEffortHealth.watchWorkout(sessionID: effort.sessionID, in: store) {
+                await WorkoutEffortHealth.relate(score, to: synced, in: store)
+            }
+        }
     }
 
     private func discardCollection() {
@@ -252,6 +278,7 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
     }
 
     private func complete(saved: Bool) {
+        finishingID = nil
         session?.end()
         session = nil
         builder = nil

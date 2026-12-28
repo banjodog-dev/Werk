@@ -20,6 +20,9 @@ final class WorkoutSession {
     var programmeID: String = ""    // PersistentIdentifier-free link by a stable UUID string
     // Separate from SwiftData's local PersistentIdentifier. Assigned when training starts.
     var watchSessionID: UUID? = nil
+    var effortScore: Int? = nil
+    var effortAnswered: Bool = false
+    var finishedOnWatch: Bool = false
     var startedAt: Date? = nil       // when the overall workout timer was started
     var pausedAt: Date? = nil
     var endedAt: Date? = nil

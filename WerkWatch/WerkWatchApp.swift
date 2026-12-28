@@ -46,7 +46,10 @@ struct WerkWatchApp: App {
         WindowGroup {
             ZStack {
                 Bento.background.ignoresSafeArea()
-                if let snapshot = bridge.snapshot {
+                if let prompt = bridge.effortPrompt {
+                    WatchEffortView(answer: bridge.answerEffort)
+                        .id(prompt.sessionID)
+                } else if let snapshot = bridge.snapshot {
                     WatchWorkoutPagerView(bridge: bridge, snapshot: snapshot)
                 } else {
                     WatchIdleView(bridge: bridge, manager: bridge.manager)

@@ -14,7 +14,16 @@ final class WatchSessionBridge: NSObject, ObservableObject {
     @Published private(set) var pairedWorkout = false
     @Published private(set) var waitingForSet = false
     private var connection: WCSession?
-    private var pending: [WatchCommand] = []
+    private var pending: [any WatchTransfer] = []
+    struct Finish {
+        let sessionID: String
+        let paired: Bool
+        let decision: EffortDecision
+    }
+    @Published private(set) var effortPrompt: Finish?
+    private var finishing: Finish?
+    private var earlyEffort: WatchEffort?
+    private var answeredIDs = Set<String>()
     private var lastUpdate = Date.distantPast
     private var lastMetrics = Date.distantPast
     private var recordingID: String?
@@ -34,7 +43,9 @@ final class WatchSessionBridge: NSObject, ObservableObject {
                 self.recordingID = nil
                 self.send(.watchRecordingEnded(sessionID: id, savedToHealth: saved))
             }
-            if let next = self.nextWorkout, self.manager.state == .ended {
+            guard self.manager.state == .ended else { return }
+            self.showEffortIfNeeded()
+            if let next = self.nextWorkout {
                 self.nextWorkout = nil
                 self.receive(next)
             }
@@ -109,7 +120,7 @@ final class WatchSessionBridge: NSObject, ObservableObject {
         deliver(command)
     }
 
-    private func deliver(_ command: WatchCommand) {
+    private func deliver(_ command: any WatchTransfer) {
         guard let connection, connection.activationState == .activated else {
             pending.append(command)
             return
@@ -122,14 +133,16 @@ final class WatchSessionBridge: NSObject, ObservableObject {
 
     // WCSession invokes its error handler off the main actor. Only the Sendable
     // command crosses the actor boundary, never the property-list dictionary.
-    nonisolated private static func retry(_ command: WatchCommand) -> @Sendable (Error) -> Void {
+    nonisolated private static func retry(_ command: any WatchTransfer) -> @Sendable (Error) -> Void {
         { _ in Task { @MainActor in shared.queue(command) } }
     }
 
-    private func queue(_ command: WatchCommand) {
-        switch command.action {
-        case .requestSync, .liveMetrics: return
-        default: break
+    private func queue(_ command: any WatchTransfer) {
+        if let command = command as? WatchCommand {
+            switch command.action {
+            case .requestSync, .liveMetrics: return
+            default: break
+            }
         }
         guard let connection, connection.activationState == .activated else {
             pending.append(command)
@@ -212,6 +225,8 @@ final class WatchSessionBridge: NSObject, ObservableObject {
             Task { @MainActor in self.receive(state) }
         } else if let clear = WatchWorkoutClear(transferDictionary: payload) {
             Task { @MainActor in self.receive(clear) }
+        } else if let effort = WatchEffort(transferDictionary: payload) {
+            Task { @MainActor in self.receive(effort) }
         }
     }
 
@@ -281,17 +296,55 @@ final class WatchSessionBridge: NSObject, ObservableObject {
         if let state = snapshot, pairedWorkout {
             send(save ? .endWorkout(sessionID: state.sessionID) : .discardWorkout(sessionID: state.sessionID))
         }
-        finish(save: save)
+        finish(save: save, origin: .watch)
     }
 
-    private func finish(save: Bool) {
+    private func finish(save: Bool, origin: WatchEffort.Device = .phone) {
+        guard let id = snapshot?.sessionID else { return }
         restAlert?.cancel()
-        if pairedWorkout { dismissedID = snapshot?.sessionID }
-        manager.endWorkout(save: save)
+        if pairedWorkout { dismissedID = id }
+        finishing = save ? Finish(sessionID: id, paired: pairedWorkout,
+                                  decision: EffortDecision(finishedOn: origin)) : nil
+        if !save { earlyEffort = nil }
+        manager.endWorkout(sessionID: id, save: save)
         snapshot = nil
         pairedWorkout = false
         standalone = false
         waitingForSet = false
+    }
+
+    // Called after finalisation, including the simulated finish with no HKWorkout.
+    private func showEffortIfNeeded() {
+        guard let finish = finishing else { return }
+        finishing = nil
+        if let effort = earlyEffort, effort.sessionID == finish.sessionID {
+            earlyEffort = nil
+            manager.applyEffort(effort)
+        } else if finish.decision.shouldPrompt(on: .watch) {
+            effortPrompt = finish
+        }
+    }
+
+    func answerEffort(_ score: Int?) {
+        guard let prompt = effortPrompt else { return }
+        effortPrompt = nil
+        answeredIDs.insert(prompt.sessionID)
+        let effort = WatchEffort(sessionID: prompt.sessionID, score: score.map(EffortScale.clamp), origin: .watch)
+        if !demo {
+            manager.applyEffort(effort)
+            if prompt.paired { deliver(effort) }
+        }
+    }
+
+    private func receive(_ effort: WatchEffort) {
+        guard !demo, effort.origin == .phone, answeredIDs.insert(effort.sessionID).inserted else { return }
+        if effortPrompt?.sessionID == effort.sessionID { effortPrompt = nil }
+        // Connectivity messages and the application-context clear can arrive in either order.
+        if snapshot?.sessionID == effort.sessionID || finishing?.sessionID == effort.sessionID {
+            earlyEffort = effort
+        } else {
+            manager.applyEffort(effort)
+        }
     }
 
     #if DEBUG
@@ -331,5 +384,9 @@ extension WatchSessionBridge: WCSessionDelegate {
 
     nonisolated func session(_ session: WCSession, didReceiveMessage message: [String: Any]) {
         decode(message)
+    }
+
+    nonisolated func session(_ session: WCSession, didReceiveUserInfo userInfo: [String: Any]) {
+        decode(userInfo)
     }
 }

@@ -309,8 +309,21 @@ struct TodayView: View {
                 }
             }
         }
-        .sheet(item: $completion) {
-            SessionSummaryView(summary: $0.summary, reflection: $0.reflection, programme: programme)
+        .sheet(item: $completion) { result in
+            if let summary = result.summary {
+                SessionSummaryView(session: result.session, summary: summary,
+                                   reflection: result.reflection, programme: programme)
+            } else {
+                // The programme day may have been removed since training started.
+                WorkoutEffortPicker(session: result.session)
+                    .padding(20)
+                    .presentationDetents([.medium])
+                    .presentationBackground(Theme.background)
+                    .preferredColorScheme(Theme.colorScheme)
+                    .onChange(of: result.session.effortAnswered) { _, answered in
+                        if answered { completion = nil }
+                    }
+            }
         }
         .sheet(isPresented: $showBonusSetup) {
             BonusSetupView(underTrained: WorkoutService.underTrainedMuscles(in: programme)) { generateBonus($0) }
@@ -356,6 +369,8 @@ struct TodayView: View {
 
     private func finish(_ finished: WorkoutSession,
                         travelDisposition: WorkoutService.TravelCompletionDisposition = .programmeSlot) {
+        guard WorkoutService.canComplete(finished) else { return }
+        if finished.watchSessionID == nil { finished.watchSessionID = UUID() }
         RestActivityController.end()
         let result = WorkoutService.complete(finished, programme: programme, context: context,
                                              travelDisposition: travelDisposition)
@@ -365,7 +380,9 @@ struct TodayView: View {
         session = nil
         selectedDayIndex = nil
         showTravelCompletionChoice = false
-        if let result { completion = CompletionResult(summary: result, reflection: reflection) }
+        if result != nil || finished.effortDecision.shouldPrompt(on: .phone) {
+            completion = CompletionResult(session: finished, summary: result, reflection: reflection)
+        }
         reloadToken += 1
     }
 
@@ -2955,7 +2972,8 @@ private struct ContinuationCueBar: View {
 /// both in lockstep (never the summary before the reflection is ready).
 private struct CompletionResult: Identifiable {
     let id = UUID()
-    let summary: WorkoutService.SessionSummary
+    let session: WorkoutSession
+    let summary: WorkoutService.SessionSummary?
     let reflection: ReflectionContext?
 }
 
@@ -2977,7 +2995,52 @@ struct ReflectionContext {
     let onReflection: @MainActor (String) -> Void
 }
 
+private struct WorkoutEffortPicker: View {
+    let session: WorkoutSession
+    @Environment(\.modelContext) private var context
+    @State private var selection = 5.0
+
+    private var score: Int { Int(selection.rounded()) }
+
+    private func answer(_ score: Int?) {
+        session.recordEffort(EffortDecision(finishedOn: .phone, answered: true, score: score), context: context)
+    }
+
+    var body: some View {
+        VStack(spacing: 12) {
+            HStack {
+                Text("Workout effort").foregroundStyle(Theme.text)
+                Spacer()
+                Text("\(score) · \(EffortScale.label(for: score))")
+                    .monospacedDigit().foregroundStyle(Theme.accent)
+            }
+            .font(.headline)
+            Slider(value: $selection, in: 1...10, step: 1) {
+                Text("Workout effort")
+            } minimumValueLabel: {
+                Text("1")
+            } maximumValueLabel: {
+                Text("10")
+            }
+            .tint(Theme.accent)
+            .accessibilityValue("\(score) out of 10, \(EffortScale.label(for: score))")
+            HStack(spacing: 12) {
+                Button("Skip") { answer(nil) }
+                    .buttonStyle(.bordered).tint(Theme.secondaryText)
+                Button { answer(score) } label: {
+                    Text("Save").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent).tint(Theme.accent)
+            }
+            .controlSize(.large)
+        }
+        .padding(16)
+        .werkCard()
+    }
+}
+
 private struct SessionSummaryView: View {
+    let session: WorkoutSession
     let summary: WorkoutService.SessionSummary
     var reflection: ReflectionContext? = nil
     /// The programme to write an accepted adjustment onto. Nil disables the offers entirely.
@@ -2998,6 +3061,12 @@ private struct SessionSummaryView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 26) {
+                    if session.effortDecision.shouldPrompt(on: .phone) {
+                        WorkoutEffortPicker(session: session)
+                    } else if let score = session.effortScore {
+                        Text("Effort \(score) · \(EffortScale.label(for: score))")
+                            .font(.subheadline.weight(.semibold)).foregroundStyle(Theme.accent)
+                    }
                     HStack(spacing: 18) {
                         stat("\(summary.setsCompleted)/\(summary.totalSets)", "sets")
                         stat(Format.duration(summary.durationSeconds), "time")

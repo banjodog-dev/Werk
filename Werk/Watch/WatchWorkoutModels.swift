@@ -32,6 +32,54 @@ extension WatchTransfer {
     }
 }
 
+enum EffortScale {
+    static func clamp(_ score: Int) -> Int { min(10, max(1, score)) }
+
+    static func label(for score: Int) -> String {
+        switch clamp(score) {
+        case 1...3: "Easy"
+        case 4...6: "Moderate"
+        case 7...8: "Hard"
+        default: "All Out"
+        }
+    }
+}
+
+struct WatchEffort: WatchTransfer {
+    enum Device: String, Codable, Sendable { case phone, watch }
+
+    static let transferKey = "werk.effort.v1"
+    let sessionID: String
+    let score: Int?   // nil is an explicit skip
+    let origin: Device
+}
+
+/// The device that ends training asks the question. The device that saved the
+/// workout owns the Health write, even when the answer arrives first.
+struct EffortDecision: Equatable, Sendable {
+    enum PhoneWrite { case none, local, relay, fallback }
+
+    let finishedOn: WatchEffort.Device
+    var answered = false
+    var score: Int?
+
+    func shouldPrompt(on device: WatchEffort.Device) -> Bool {
+        !answered && finishedOn == device
+    }
+
+    func receiving(_ effort: WatchEffort, on device: WatchEffort.Device, sessionID: String) -> Self? {
+        guard !answered, effort.sessionID == sessionID, effort.origin != device else { return nil }
+        return Self(finishedOn: effort.origin, answered: true, score: effort.score.map(EffortScale.clamp))
+    }
+
+    func phoneWrite(watchRecorded: Bool, watchReachable: Bool) -> PhoneWrite {
+        guard answered, score != nil else { return .none }
+        guard watchRecorded else { return .local }
+        guard finishedOn == .phone else { return .none } // Watch already handled its own answer
+        return watchReachable ? .relay : .fallback
+    }
+}
+
 struct WatchWorkoutSnapshot: WatchTransfer {
     static let transferKey = "werk.snapshot.v1"
 

@@ -16,6 +16,7 @@ final class PhoneWorkoutSync {
 
     func connect(context: ModelContext) {
         bridge.onAction = { [weak self] action in self?.handle(action) }
+        bridge.onEffort = { Self.receiveEffort($0, context: context) }
         timer.onCountdownChange = { [weak self] in self?.refresh() }
         if let id = UserDefaults.standard.string(forKey: activeKey),
            let session = (try? context.fetch(FetchDescriptor<WorkoutSession>()))?.first(where: {
@@ -32,6 +33,16 @@ final class PhoneWorkoutSync {
             bridge.pushSnapshot(nil)
         }
         bridge.activate()
+    }
+
+    // The answer can precede endWorkout or follow the clear by hours.
+    static func receiveEffort(_ effort: WatchEffort, context: ModelContext) {
+        guard let id = UUID(uuidString: effort.sessionID) else { return }
+        let query = FetchDescriptor<WorkoutSession>(predicate: #Predicate { $0.watchSessionID == id })
+        guard let session = try? context.fetch(query).first, !session.isSkipped,
+              let decision = session.effortDecision.receiving(effort, on: .phone, sessionID: id.uuidString)
+        else { return }
+        session.recordEffort(decision, context: context)
     }
 
     func bind(_ session: WorkoutSession, programme: Programme, context: ModelContext, launch: Bool = false) {
@@ -131,6 +142,11 @@ final class PhoneWorkoutSync {
             timer.skip()
             let save: Bool
             if case .endWorkout = action { save = true } else { save = false }
+            if save {
+                // Travel and Rebuild can defer completion until a later visit to Today.
+                session.finishedOnWatch = true
+                try? context.save()
+            }
             if save && !WorkoutService.canComplete(session) {
                 // Never advance an untouched programme slot. Preserve any warm-ups or
                 // partial entries so the athlete can review them on iPhone.
@@ -162,6 +178,23 @@ final class PhoneWorkoutSync {
                                                 nextSet: card.preview, workoutID: id)
         }
         refresh(force: true)
+    }
+}
+
+extension WorkoutSession {
+    var effortDecision: EffortDecision {
+        EffortDecision(finishedOn: finishedOnWatch ? .watch : .phone,
+                       answered: effortAnswered, score: effortScore)
+    }
+
+    @MainActor
+    func recordEffort(_ decision: EffortDecision, context: ModelContext) {
+        guard !effortAnswered, decision.answered else { return }
+        effortAnswered = true
+        finishedOnWatch = decision.finishedOn == .watch
+        effortScore = decision.score.map(EffortScale.clamp)
+        try? context.save()
+        HealthKitManager.shared.applyEffort(for: self)
     }
 }
 

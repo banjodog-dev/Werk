@@ -12,6 +12,7 @@ final class PhoneWatchBridge: NSObject, ObservableObject {
     @Published private var recordings = WatchRecordingHistory()
     var watchRecordedSessionIDs: Set<String> { recordings.recordedSessionIDs }
     var onAction: ((WatchWorkoutAction) -> Void)?
+    var onEffort: ((WatchEffort) -> Void)?
 
     private var connection: WCSession?
     private var snapshot: WatchWorkoutSnapshot?
@@ -33,6 +34,23 @@ final class PhoneWatchBridge: NSObject, ObservableObject {
 
     func isRecording(sessionID: String) -> Bool {
         recordings.isRecording(sessionID: sessionID)
+    }
+
+    // Effort must never replace the active snapshot or clear in application context.
+    func relayEffort(_ effort: WatchEffort, failed: @escaping @MainActor @Sendable () -> Void) {
+        guard let connection, connection.activationState == .activated, connection.isReachable else {
+            failed()
+            return
+        }
+        connection.sendMessage(effort.toTransferDictionary(), replyHandler: nil) { @Sendable _ in
+            Task { @MainActor in failed() }
+        }
+    }
+
+    func queueEffort(_ effort: WatchEffort) {
+        guard let connection, connection.activationState == .activated, connection.isPaired,
+              connection.isWatchAppInstalled else { return }
+        connection.transferUserInfo(effort.toTransferDictionary())
     }
 
     private func updateRestAlerts() {
@@ -123,6 +141,10 @@ final class PhoneWatchBridge: NSObject, ObservableObject {
     }
 
     nonisolated private func decode(_ dictionary: [String: Any]) {
+        if let effort = WatchEffort(transferDictionary: dictionary) {
+            Task { @MainActor in self.onEffort?(effort) }
+            return
+        }
         guard let command = WatchCommand(transferDictionary: dictionary)
             ?? WatchWorkoutAction(transferDictionary: dictionary).map({ WatchCommand(action: $0) }) else { return }
         Task { @MainActor in self.receive(command) }

@@ -251,6 +251,50 @@ private func clockLabel(_ seconds: Int) -> String {
     String(format: "%02d:%02d", seconds / 60, seconds % 60)
 }
 
+struct WatchEffortView: View {
+    let answer: (Int?) -> Void
+    @State private var score = 5
+
+    var body: some View {
+        WatchPage { size in
+            VStack(spacing: size.spacing) {
+                Text("Workout effort")
+                    .font(.headline).foregroundStyle(Bento.secondary)
+                HStack(spacing: 4) {
+                    adjust(-1)
+                    Text("\(score)")
+                        .font(.system(size: size.scaled(36, 48), weight: .bold, design: .rounded))
+                        .monospacedDigit().lineLimit(1).minimumScaleFactor(0.65)
+                        .frame(maxWidth: .infinity)
+                        .accessibilityLabel("\(score) out of 10")
+                    adjust(1)
+                }
+                .frame(maxHeight: .infinity)
+                Text(EffortScale.label(for: score))
+                    .font(.headline).foregroundStyle(Bento.accent)
+                HStack(spacing: 5) {
+                    Button("Skip") { answer(nil) }
+                        .buttonStyle(WatchButtonStyle(height: size.actionHeight))
+                    Button("Save") { answer(score) }
+                        .buttonStyle(WatchButtonStyle(colour: Bento.accent, height: size.actionHeight))
+                }
+            }
+        }
+    }
+
+    private func adjust(_ delta: Int) -> some View {
+        let next = EffortScale.clamp(score + delta)
+        return Button { score = next } label: {
+            Image(systemName: delta < 0 ? "minus" : "plus")
+        }
+        .buttonStyle(WatchButtonStyle(height: 44))
+        .frame(width: 44)
+        .accessibilityLabel(delta < 0 ? "Decrease effort" : "Increase effort")
+        .disabled(score == next)
+        .opacity(score == next ? 0.4 : 1)
+    }
+}
+
 private struct WorkoutControls: View {
     @ObservedObject var bridge: WatchSessionBridge
     @ObservedObject var manager: WatchWorkoutManager
